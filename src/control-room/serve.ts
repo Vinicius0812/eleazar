@@ -12,6 +12,7 @@ import { PullRequestService } from "../core/pull-requests.js";
 import { GhPullRequestInspector } from "../adapters/gh-pull-requests.js";
 import { TaskFileExplorer } from "./file-explorer.js";
 import { ProjectTerminals } from "./project-terminal.js";
+import { CommitSuggestionService } from "./commit-suggestion.js";
 
 const port = Number(process.env.ELEAZAR_CONTROL_ROOM_PORT ?? "4317");
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("ELEAZAR_CONTROL_ROOM_PORT deve ser uma porta valida.");
@@ -21,7 +22,8 @@ store.recoverInterruptedExecutions("Host local reiniciado; execucao interrompida
 // ELEAZAR_CONTROL_ROOM_WORKTREES=off keeps every task running directly in its folder.
 const isolate = process.env.ELEAZAR_CONTROL_ROOM_WORKTREES?.toLowerCase() !== "off";
 const service = createLocalControlRoomService(store, isolate ? { worktreeRoot: join(process.cwd(), ".eleazar", "worktrees") } : {});
-const actions = new OutboundActionService(store, new GitRepositoryPublisher());
+const publisher = new GitRepositoryPublisher();
+const actions = new OutboundActionService(store, publisher);
 actions.recoverInterrupted();
 const pullRequests = new PullRequestService(store, new GhPullRequestInspector());
 // Open pull requests are re-read periodically so the board follows CI and reviews. 0 disables it.
@@ -37,7 +39,8 @@ const providers = new ProviderStatusService(orchestrator, service);
 // Automatico reads the account limit and the operator's daily budget before choosing a provider.
 orchestrator.router.useQuota((provider) => providers.quotaSignal(provider));
 const terminals = new ProjectTerminals(service);
-const server = createControlRoomServer(service, executor, providers, actions, pullRequests, new TaskFileExplorer(service), terminals);
+const server = createControlRoomServer(service, executor, providers, actions, pullRequests, new TaskFileExplorer(service), terminals,
+  new CommitSuggestionService(store, publisher, orchestrator));
 // The shells belong to this host: they end with it.
 for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => { void terminals.closeAll().finally(() => process.exit(0)); });
 server.listen(port, "127.0.0.1", () => {

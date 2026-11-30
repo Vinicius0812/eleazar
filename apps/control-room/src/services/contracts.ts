@@ -102,14 +102,17 @@ export interface ExplorerListing { root: ExplorerRoot; path: string; entries: Ex
 export interface ExplorerChange { path: string; previousPath: string | null; kind: ExplorerChangeKind; additions: number | null; deletions: number | null; preexisting?: boolean; }
 export interface ExplorerSearch { root: ExplorerRoot; query: string; paths: string[]; truncated: boolean; }
 export interface ExplorerChanges { root: ExplorerRoot; changes: ExplorerChange[]; warnings: string[]; }
-export interface ExplorerFile { root: ExplorerRoot; path: string; exists: boolean; size: number | null; binary: boolean; content: string | null; tooLarge: boolean; change: ExplorerChange | null; diff: string | null; diffTruncated: boolean; }
+export interface ExplorerSaveInput { content: string; revision: string; }
+export interface ExplorerFile { root: ExplorerRoot; path: string; exists: boolean; size: number | null; binary: boolean; content: string | null; tooLarge: boolean; change: ExplorerChange | null; diff: string | null; diffTruncated: boolean; revision: string | null; editUnavailable: string | null; }
 
 /** A bash shell the host runs in one of the project's folders. */
 export interface TerminalSession { id: string; projectId: string; directoryId: string; root: string; cwd: string; shell: string; startedAt: string; busy: boolean; exitCode: number | null; closed: boolean; }
 export interface TerminalEvent { sessionId: string; sequence: number; id: string; kind: "input" | "stdout" | "stderr" | "done" | "exit"; text?: string; exitCode?: number | null; cwd?: string; createdAt: string; }
 export interface TerminalStreamOptions { afterId?: string | undefined; signal: AbortSignal; onEvent(event: TerminalEvent): void; }
 
+export type { CommitSuggestion } from "../../../../src/core/commit-message.js";
 export interface ControlRoomClient {
+  suggestCommit(taskId: string): Promise<import("../../../../src/core/commit-message.js").CommitSuggestion>;
   getSnapshot(): Promise<ControlRoomSnapshot>;
   getExecutionDetail(executionId: string): Promise<ExecutionDetail>;
   getProviderStatuses(refresh?: boolean): Promise<ProviderStatus[]>;
@@ -151,6 +154,7 @@ export interface ControlRoomClient {
   listTaskFiles(taskId: string, directoryId: string, path?: string): Promise<ExplorerListing>;
   getTaskChanges(taskId: string, directoryId: string): Promise<ExplorerChanges>;
   getTaskFile(taskId: string, directoryId: string, path: string): Promise<ExplorerFile>;
+  saveTaskFile(taskId: string, directoryId: string, path: string, input: ExplorerSaveInput): Promise<ExplorerFile>;
   searchTaskFiles(taskId: string, directoryId: string, query: string): Promise<ExplorerSearch>;
   pinTask(taskId: string, pinned: boolean): Promise<Task>;
   listSkills(): Promise<Skill[]>;
@@ -181,6 +185,7 @@ export interface ControlRoomClient {
   listProjectFiles(projectId: string, directoryId: string, path?: string): Promise<ExplorerListing>;
   getProjectChanges(projectId: string, directoryId: string): Promise<ExplorerChanges>;
   getProjectFile(projectId: string, directoryId: string, path: string): Promise<ExplorerFile>;
+  saveProjectFile(projectId: string, directoryId: string, path: string, input: ExplorerSaveInput): Promise<ExplorerFile>;
   searchProjectFiles(projectId: string, directoryId: string, query: string): Promise<ExplorerSearch>;
 }
 export const priorityOrder: Record<Priority, number> = { critical: 0, high: 1, normal: 2, low: 3 };

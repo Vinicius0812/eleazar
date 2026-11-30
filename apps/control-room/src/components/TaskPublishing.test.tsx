@@ -21,10 +21,113 @@ describe("TaskPublishing", () => {
     render(<TaskPublishing task={task} actions={[]} busy={false} locked={false} {...on} />);
     expect(screen.getByText("eleazar/t-task1")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Commit" }));
-    await userEvent.type(screen.getByLabelText("Mensagem do commit"), "Adiciona nota");
+    await userEvent.click(screen.getByRole("button", { name: "Montar passo a passo" }));
+    expect(screen.getByLabelText("Tipo")).toHaveFocus();
+    await userEvent.selectOptions(screen.getByLabelText("Tipo"), "docs");
+    await userEvent.click(screen.getByRole("button", { name: "Continuar" }));
+    expect(screen.getByLabelText("Escopo (opcional)")).toHaveFocus();
+    await userEvent.type(screen.getByLabelText("Escopo (opcional)"), "(inválido)");
+    expect(screen.getByRole("button", { name: "Continuar" })).toBeDisabled();
+    expect(screen.getByRole("alert")).toHaveTextContent("sem parênteses");
+    await userEvent.clear(screen.getByLabelText("Escopo (opcional)"));
+    await userEvent.type(screen.getByLabelText("Escopo (opcional)"), "readme");
+    await userEvent.click(screen.getByRole("button", { name: "Continuar" }));
+    await userEvent.type(screen.getByLabelText("Resumo"), "Adiciona nota");
+    await userEvent.click(screen.getByRole("button", { name: "Voltar" }));
+    expect(screen.getByLabelText("Escopo (opcional)")).toHaveValue("readme");
+    expect(screen.getByLabelText("Escopo (opcional)")).toHaveFocus();
+    await userEvent.click(screen.getByRole("button", { name: "Continuar" }));
+    expect(screen.getByLabelText("Resumo")).toHaveValue("Adiciona nota");
+    await userEvent.click(screen.getByRole("button", { name: "Continuar" }));
+    await userEvent.type(screen.getByLabelText("Detalhes (um por linha, até 12)"), "Explica uso");
+    await userEvent.click(screen.getByRole("button", { name: "Revisar mensagem" }));
+    const preview = screen.getByLabelText("Mensagem do commit").textContent!;
     await userEvent.click(screen.getByRole("button", { name: "Revisar antes de executar" }));
-    expect(on.onRequest).toHaveBeenCalledWith({ kind: "commit", title: "Adiciona nota" });
+    expect(on.onRequest).toHaveBeenCalledWith({ kind: "commit", title: "📝 docs(readme): Adiciona nota", body: expect.stringMatching(/^- Explica uso\n\n\[.+\] Branch: eleazar\/t-task1$/) });
+    expect(preview).toBe([on.onRequest.mock.calls[0]![0].title, on.onRequest.mock.calls[0]![0].body].join("\n\n"));
     expect(on.onDecide).not.toHaveBeenCalled();
+  });
+
+  it("only requests a suggestion after a click, supports editing and retains the draft after registration fails", async () => {
+    const on = handlers();
+    on.onRequest.mockImplementation(() => { throw new Error("Falha ao registrar"); });
+    const onSuggest = vi.fn(async () => ({ provider: "fake", draft: { type: "fix", scope: "PHP 8.5", summary: "remove funções descontinuadas", details: ["Atualiza testes"] } }));
+    render(<TaskPublishing task={task} actions={[]} busy={false} locked={false} {...on} onSuggest={onSuggest} />);
+    await userEvent.click(screen.getByRole("button", { name: "Commit" }));
+    expect(onSuggest).not.toHaveBeenCalled();
+    expect(screen.getByText(/título da tarefa e estatísticas resumidas/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Sugerir mensagem completa" }));
+    expect(screen.getByLabelText("Mensagem do commit")).toHaveTextContent("🐛 fix(PHP 8.5): remove funções descontinuadas");
+    expect(on.onRequest).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Editar mensagem por etapas" }));
+    expect(screen.getByLabelText("Tipo")).toHaveValue("fix");
+    await userEvent.click(screen.getByRole("button", { name: "Continuar" }));
+    await userEvent.click(screen.getByRole("button", { name: "Continuar" }));
+    await userEvent.clear(screen.getByLabelText("Resumo"));
+    await userEvent.type(screen.getByLabelText("Resumo"), "corrige compatibilidade");
+    await userEvent.click(screen.getByRole("button", { name: "Continuar" }));
+    await userEvent.click(screen.getByRole("button", { name: "Revisar mensagem" }));
+    await userEvent.click(screen.getByRole("button", { name: "Revisar antes de executar" }));
+    expect(screen.getByRole("alert")).toHaveTextContent("Falha ao registrar");
+    expect(screen.getByLabelText("Mensagem do commit")).toHaveTextContent("corrige compatibilidade");
+    expect(on.onDecide).not.toHaveBeenCalled();
+    expect(onSuggest).toHaveBeenCalledOnce();
+  });
+
+  it("handles a failed suggestion and continues manually with the keyboard", async () => {
+    const onSuggest = vi.fn(async () => { throw new Error("Provedor indisponível"); });
+    render(<TaskPublishing task={task} actions={[]} busy={false} locked={false} {...handlers()} onSuggest={onSuggest} />);
+    await userEvent.click(screen.getByRole("button", { name: "Commit" }));
+    await userEvent.click(screen.getByRole("button", { name: "Sugerir mensagem completa" }));
+    expect(screen.getByRole("alert")).toHaveTextContent("Provedor indisponível");
+    screen.getByRole("button", { name: "Montar passo a passo" }).focus();
+    await userEvent.keyboard("{Enter}");
+    expect(screen.getByLabelText("Tipo")).toHaveFocus();
+  });
+
+  it("offers an optional push only after completed commit and still requires its own review and approval", async () => {
+    const on = handlers();
+    render(<TaskPublishing task={task} actions={[action({ status: "completed" })]} busy={false} locked={false} {...on} />);
+    expect(on.onRequest).not.toHaveBeenCalled();
+    expect(on.onDecide).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Revisar push" }));
+    expect(on.onRequest).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Revisar antes de executar" }));
+    expect(on.onRequest).toHaveBeenCalledWith({ kind: "push" });
+    expect(on.onDecide).not.toHaveBeenCalled();
+  });
+
+  it.each(["failed", "rejected", "running"] as const)("does not chain a push after %s commit", (status) => {
+    render(<TaskPublishing task={task} actions={[action({ status })]} busy={false} locked={false} {...handlers()} />);
+    expect(screen.queryByRole("button", { name: "Revisar push" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Enviar branch" })).toBeInTheDocument();
+  });
+
+  it("allows dismissing the push offer without publishing", async () => {
+    const on = handlers();
+    render(<TaskPublishing task={task} actions={[action({ status: "completed" })]} busy={false} locked={false} {...on} />);
+    await userEvent.click(screen.getByRole("button", { name: "Agora não" }));
+    expect(screen.queryByRole("button", { name: "Revisar push" })).not.toBeInTheDocument();
+    expect(on.onRequest).not.toHaveBeenCalled();
+  });
+
+  it("moves from the same commit draft through pending approval to a successful push offer", async () => {
+    const on = handlers();
+    const onSuggest = async () => ({ provider: "fake", draft: { type: "fix", scope: "", summary: "corrige teste", details: [] } });
+    const props = { task, busy: false, locked: false, ...on, onSuggest };
+    const view = render(<TaskPublishing {...props} actions={[]} />);
+    await userEvent.click(screen.getByRole("button", { name: "Commit" }));
+    await userEvent.click(screen.getByRole("button", { name: "Sugerir mensagem completa" }));
+    await userEvent.click(screen.getByRole("button", { name: "Revisar antes de executar" }));
+    view.rerender(<TaskPublishing {...props} actions={[action()]} />);
+    expect(screen.getByRole("group", { name: "Aprovação: Commit" })).toHaveFocus();
+    await userEvent.click(screen.getByRole("button", { name: "Aprovar e executar" }));
+    expect(on.onDecide).toHaveBeenCalledWith("action-1", "approve");
+    view.rerender(<TaskPublishing {...props} actions={[action({ status: "completed" })]} />);
+    expect(screen.queryByRole("form", { name: "Assistente de commit" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Revisar push" })).toBeInTheDocument();
+    expect(screen.getByRole("group", { name: "Próximo passo após commit" })).toHaveFocus();
+    expect(on.onRequest).toHaveBeenCalledOnce();
   });
 
   it("mostra o que a ação pendente fará e envia a decisão do operador", async () => {

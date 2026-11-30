@@ -85,6 +85,8 @@ export interface AgentVerification {
 }
 
 export interface AgentRunRequest {
+  /** Text-only helpers must fail closed when a provider cannot disable its tools. */
+  tools?: "deny";
   prompt: string;
   cwd: string;
   model?: string;

@@ -1,10 +1,12 @@
-import { lstat, open, readdir, realpath } from "node:fs/promises";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { lstat, open, readdir, realpath, unlink } from "node:fs/promises";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync, renameSync, type Stats } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 
 import { runProcess } from "../adapters/process-runner.js";
 import { gitEnvironment } from "../core/git-environment.js";
 import type { ControlRoomService } from "../core/control-room-service.js";
-import type { LocalProjectDirectory } from "../core/control-room.js";
+import type { ExplorerSaveInput, LocalProjectDirectory } from "../core/control-room.js";
 
 /** Git's well-known empty tree: the base of a repository that has no commit yet. */
 const emptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
@@ -64,6 +66,8 @@ export type ExplorerScope = string | { projectId: string };
 export interface ExplorerChanges { root: ExplorerRoot; changes: ExplorerChange[]; warnings: string[]; }
 
 export interface ExplorerFile {
+  revision: string | null;
+  editUnavailable: string | null;
   root: ExplorerRoot;
   path: string;
   exists: boolean;
@@ -79,12 +83,13 @@ export interface ExplorerFile {
 }
 
 /**
- * Read-only view of the files a task works on. It never writes to the folder or to Git, and only
- * serves paths inside the task's scope directories (symbolic links pointing outside are refused).
+ * Scoped file access. Edits replace existing UTF-8 text atomically after optimistic validation.
+ * Git metadata and symbolic links are never editable; no operation writes to Git.
  */
 export class TaskFileExplorer {
   /** A tree expansion asks for the same status many times in a row; a short cache keeps large repositories responsive. */
   readonly #cache = new Map<string, { expires: number; value: Promise<ExplorerChanges> }>();
+  readonly #saving = new Set<string>();
 
   constructor(private readonly service: ControlRoomService, private readonly cacheMs = 2_000) {}
 
@@ -122,7 +127,7 @@ export class TaskFileExplorer {
     const changes = root.isGitRepository ? (await this.collect(root)).changes : [];
     const prefix = segments.length ? `${segments.join("/")}/` : "";
     const dirents = (await readdir(absolute, { withFileTypes: true }))
-      .filter((item) => !(segments.length === 0 && item.name === ".git"));
+      .filter((item) => item.name.toLowerCase() !== ".git");
     dirents.sort((left, right) => Number(right.isDirectory()) - Number(left.isDirectory()) || left.name.localeCompare(right.name, "pt-BR", { sensitivity: "base" }));
     const truncated = dirents.length > maxExplorerEntries;
     const entries = await Promise.all(dirents.slice(0, maxExplorerEntries).map(async (item): Promise<ExplorerEntry> => {
@@ -191,12 +196,26 @@ export class TaskFileExplorer {
     if (!info && !change) throw notFound("Arquivo nao encontrado.");
 
     let content: string | null = null;
+    let revision: string | null = null;
+    let editUnavailable: string | null = null;
     let binary = false;
     const tooLarge = Boolean(info && info.size > maxPreviewBytes);
     if (info && !tooLarge) {
       const bytes = await readHead(absolute, maxPreviewBytes);
       binary = looksBinary(bytes);
-      if (!binary) content = bytes.toString("utf8");
+      if (!binary) {
+        try { content = decodeUtf8(bytes); }
+        catch { editUnavailable = "Codificação não UTF-8; abra este arquivo no editor externo."; content = bytes.toString("utf8"); }
+        if (!editUnavailable) {
+          try {
+            const snapshot = readEditable(root.path, segments);
+            content = snapshot.content;
+            revision = snapshot.revision;
+            editUnavailable = mixedEndings(content) ? "Quebras de linha mistas; edição indisponível para preservar o formato original." : null;
+            if (editUnavailable) revision = null;
+          } catch (error) { editUnavailable = error instanceof Error ? error.message : "Arquivo indisponível para edição."; }
+        }
+      }
     } else if (info) {
       binary = looksBinary(await readHead(absolute, 8_000));
     }
@@ -212,7 +231,56 @@ export class TaskFileExplorer {
       }
       if (diff !== null && diff.length > maxDiffChars) { diff = diff.slice(0, maxDiffChars); diffTruncated = true; }
     }
-    return { root, path: relativePath, exists: Boolean(info), size: info?.size ?? null, binary, content, tooLarge, change, diff, diffTruncated };
+    return { root, path: relativePath, exists: Boolean(info), size: info?.size ?? null, binary, content, tooLarge, change, diff, diffTruncated, revision, editUnavailable };
+  }
+
+  async save(scope: ExplorerScope, directoryId: string, path: string, input: ExplorerSaveInput): Promise<ExplorerFile> {
+    if (typeof input.content !== "string" || typeof input.revision !== "string" || !/^[a-f0-9]{64}$/.test(input.revision)) throw new Error("Informe o conteúdo e a revisão original do arquivo.");
+    if (Buffer.byteLength(input.content, "utf8") > maxPreviewBytes || input.content.includes("\0") || decodeUtf8(Buffer.from(input.content, "utf8")) !== input.content) throw new Error("Conteúdo inválido ou acima do limite de edição (512 KB).");
+    const root = this.root(scope, directoryId);
+    const segments = safeSegments(path);
+    if (!segments.length) throw new Error("Informe o caminho do arquivo.");
+    const absolute = resolve(root.path, ...segments);
+    const key = process.platform === "win32" ? absolute.toLowerCase() : absolute;
+    if (this.#saving.has(key)) throw conflict("Este arquivo já está sendo salvo. Aguarde e tente novamente.");
+    this.#saving.add(key);
+    let temporary: string | null = null;
+    try {
+      this.assertIdle(root.path);
+      const before = readEditable(root.path, segments);
+      if (before.revision !== input.revision) throw conflict("O arquivo ou a pasta mudou desde a leitura. Copie seu rascunho e recarregue o arquivo antes de tentar novamente.");
+      if (mixedEndings(before.content)) throw new Error("Quebras de linha mistas não podem ser editadas aqui.");
+      const eol = before.content.includes("\r\n") ? "\r\n" : "\n";
+      const content = (before.content.startsWith("\uFEFF") ? "\uFEFF" : "") + input.content.replace(/^\uFEFF/, "").replace(/\r\n|\r|\n/g, eol);
+      const bytes = Buffer.from(content, "utf8");
+      if (bytes.length > maxPreviewBytes) throw new Error("Conteúdo acima do limite de edição (512 KB).");
+      temporary = join(dirname(before.absolute), `.eleazar-edit-${randomUUID()}.tmp`);
+      const handle = await open(temporary, "wx", before.mode & 0o777);
+      try { await handle.writeFile(bytes); await handle.chmod(before.mode & 0o777); await handle.sync(); } finally { await handle.close(); }
+      // Keep the final check and replacement in one host turn: dispatch cannot acquire a lease between them.
+      this.assertIdle(root.path);
+      const staged = readEditable(root.path, [...segments.slice(0, -1), parse(temporary).base]);
+      if (staged.content !== content || (staged.mode & 0o777) !== (before.mode & 0o777)) throw conflict("O arquivo temporário mudou. O arquivo original foi preservado.");
+      if (this.root(scope, directoryId).path !== root.path || readEditable(root.path, segments).revision !== input.revision) throw conflict("O arquivo ou a pasta mudou durante a edição. Seu rascunho foi mantido; copie-o e recarregue.");
+      renameSync(temporary, before.absolute);
+      temporary = null;
+      this.#cache.clear();
+      return await this.file(scope, directoryId, path);
+    } finally {
+      if (temporary) await unlink(temporary).catch(() => undefined);
+      this.#saving.delete(key);
+    }
+  }
+
+  private assertIdle(rootPath: string): void {
+    const target = realpathSync.native(rootPath);
+    for (const task of this.service.listTasks().filter((item) => item.dispatchLease)) {
+      for (const root of this.roots(task.id)) {
+        let active: string;
+        try { active = realpathSync.native(root.path); } catch { active = resolve(root.path); }
+        if (within(target, active) || within(active, target)) throw conflict("Um agente está trabalhando neste diretório. Aguarde o turno terminar antes de salvar.");
+      }
+    }
   }
 
   private root(scope: ExplorerScope, directoryId: string): ExplorerRoot {
@@ -281,7 +349,8 @@ export function safeSegments(path: string): string[] {
   if (isAbsolute(path) || /^[a-zA-Z]:/.test(path) || path.startsWith("\\\\")) throw new Error("Use um caminho relativo a pasta da tarefa.");
   const segments = path.split(/[\\/]+/).filter((segment) => segment && segment !== ".");
   if (segments.some((segment) => segment === "..")) throw new Error("Caminho fora da pasta da tarefa.");
-  if (segments[0]?.toLowerCase() === ".git") throw new Error("Os metadados do Git nao sao exibidos pelo explorador.");
+  if (segments.some((segment) => segment.replace(/[. ]+$/, "").toLowerCase() === ".git" || segment.toLowerCase() === ".git")) throw new Error("Os metadados do Git nao sao exibidos pelo explorador.");
+  if (segments.some((segment) => /[:\x00-\x1f<>"|?*]/.test(segment) || /[. ]$/.test(segment) || /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(segment))) throw new Error("Caminho invalido: aliases do Windows e fluxos alternativos não são permitidos.");
   return segments;
 }
 
@@ -292,9 +361,69 @@ async function insideRoot(rootPath: string, segments: string[], mustExist: boole
   const real = await realpath(absolute).catch(() => null);
   if (!real && mustExist) throw notFound("Caminho nao encontrado.");
   const checked = real ?? resolve(realRoot, ...segments);
-  const rest = relative(realRoot, checked);
-  if (rest === ".." || rest.startsWith(`..${sep}`) || isAbsolute(rest)) throw new Error("Caminho fora da pasta da tarefa.");
+  if (!within(realRoot, checked)) throw new Error("Caminho fora da pasta da tarefa.");
   return absolute;
+}
+
+function within(parent: string, child: string): boolean {
+  const rest = relative(parent, child);
+  return rest !== ".." && !rest.startsWith(`..${sep}`) && !isAbsolute(rest);
+}
+function identity(info: Stats): string { return `${info.dev}:${info.ino}:${info.birthtimeMs}`; }
+function fileIdentity(info: Stats): string { return `${identity(info)}:${info.size}:${info.mtimeMs}:${info.ctimeMs}:${info.mode}`; }
+
+/** Check every component, including parents of a registered root, to refuse links and junctions. */
+function checkedPath(rootPath: string, segments: string[]): { absolute: string; rootIdentity: string } {
+  const root = resolve(rootPath);
+  const drive = parse(root).root;
+  const rootParts = root.slice(drive.length).split(sep).filter(Boolean);
+  safeSegments(rootParts.join("/"));
+  const parts = [...rootParts, ...segments];
+  const identities: string[] = [identity(lstatSync(drive))];
+  let current = drive;
+  for (let index = 0; index < parts.length; index += 1) {
+    current = join(current, parts[index]!);
+    const info = lstatSync(current);
+    if (info.isSymbolicLink()) throw new Error("Links simbólicos e junctions não são permitidos no explorador.");
+    if (index < parts.length - 1 && !info.isDirectory()) throw new Error("Um componente do caminho não é uma pasta.");
+    if (index < rootParts.length) identities.push(identity(info));
+  }
+  const realRoot = realpathSync.native(root);
+  safeSegments(realRoot.slice(parse(realRoot).root.length).split(sep).join("/"));
+  const absolute = resolve(root, ...segments);
+  let real: string | null;
+  try { real = realpathSync.native(absolute); } catch { real = null; }
+  if (real) safeSegments(real.slice(parse(real).root.length).split(sep).join("/"));
+  if (real && !within(realRoot, real)) throw new Error("Caminho fora da pasta da tarefa.");
+  return { absolute: real ?? absolute, rootIdentity: `${realRoot}\0${identities.join("/")}` };
+}
+
+function decodeUtf8(bytes: Uint8Array): string { return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes); }
+function mixedEndings(content: string): boolean { return /\r(?!\n)/.test(content) || content.includes("\r\n") && /(?<!\r)\n/.test(content); }
+
+function readEditable(rootPath: string, segments: string[]): { absolute: string; content: string; revision: string; mode: number } {
+  const checked = checkedPath(rootPath, segments);
+  const before = lstatSync(checked.absolute);
+  if (!before.isFile() || before.size > maxPreviewBytes) throw new Error("Somente arquivos de texto existentes de até 512 KB podem ser editados.");
+  const handle = openSync(checked.absolute, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  try {
+    const info = fstatSync(handle);
+    if (!info.isFile() || fileIdentity(info) !== fileIdentity(before)) throw conflict("O arquivo mudou durante a leitura. Recarregue-o.");
+    const buffer = Buffer.alloc(maxPreviewBytes + 1);
+    let length = 0;
+    while (length < buffer.length) {
+      const bytesRead = readSync(handle, buffer, length, buffer.length - length, length);
+      if (!bytesRead) break;
+      length += bytesRead;
+    }
+    const after = fstatSync(handle);
+    const rechecked = checkedPath(rootPath, segments);
+    if (length > maxPreviewBytes || length !== info.size || fileIdentity(info) !== fileIdentity(after) || fileIdentity(info) !== fileIdentity(lstatSync(checked.absolute)) || checked.rootIdentity !== rechecked.rootIdentity) throw conflict("O arquivo ou a pasta mudou durante a leitura. Recarregue-o.");
+    const bytes = buffer.subarray(0, length);
+    if (bytes.includes(0)) throw new Error("Arquivos binários não podem ser editados.");
+    const content = decodeUtf8(bytes);
+    return { absolute: checked.absolute, content, mode: info.mode, revision: createHash("sha256").update(checked.rootIdentity).update("\0" + segments.join("/") + "\0" + fileIdentity(info) + "\0").update(bytes).digest("hex") };
+  } finally { closeSync(handle); }
 }
 
 async function readHead(path: string, bytes: number): Promise<Buffer> {
@@ -365,3 +494,4 @@ function notFound(message: string): Error {
   error.statusCode = 404;
   return error;
 }
+function conflict(message: string): Error { return Object.assign(new Error(message), { statusCode: 409 }); }

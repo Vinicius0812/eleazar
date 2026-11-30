@@ -53,7 +53,7 @@ function handle(message) {
       options?.settings?.permissions?.blockReadsOutsideWorkingDirectories !== true ||
       options?.settings?.permissions?.blockWritesOutsideWorkingDirectories !== true ||
       !options?.settings?.permissions?.ask?.includes("Edit") || !options?.settings?.permissions?.ask?.includes("Write") ||
-      JSON.stringify(options?.tools) !== JSON.stringify(["Read", "Glob", "Grep", "Edit", "Write"]) ||
+      !(JSON.stringify(options?.tools) === JSON.stringify(["Read", "Glob", "Grep", "Edit", "Write"]) || JSON.stringify(options?.tools) === "[]" && JSON.stringify(options?.mcpServers) === "{}") ||
       options?.sandbox !== undefined || params.mcpServers?.length !== 0) {
       return send({ id, error: { code: -32602, message: "Unsafe Claude policy" } });
     }

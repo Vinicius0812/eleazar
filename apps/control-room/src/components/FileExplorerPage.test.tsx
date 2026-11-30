@@ -1,14 +1,16 @@
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { ControlRoomClient, ExplorerRoot } from "../services/contracts.js";
-import { FileExplorerPage, fileExplorerHash, fileExplorerRoute, parseDiff } from "./FileExplorerPage.js";
+import type { ControlRoomClient, ExplorerFile, ExplorerRoot } from "../services/contracts.js";
+import { FileExplorerPage, fileExplorerHash, fileExplorerRoute, parseDiff, projectExplorerSource } from "./FileExplorerPage.js";
+import { syntaxLanguage, SyntaxText } from "./SyntaxText.js";
 
 afterEach(() => { cleanup(); window.location.hash = ""; });
 
 const worktree: ExplorerRoot = { directoryId: "d1", name: "App", path: "C:\\eleazar\\.eleazar\\worktrees\\t1\\app", mode: "worktree", branch: "eleazar/tarefa-1", isGitRepository: true, base: "abc123" };
 const plain: ExplorerRoot = { directoryId: "d2", name: "Docs", path: "C:\\docs", mode: "direct", branch: null, isGitRepository: false, base: null };
+function file(path: string, content = "oi\n"): ExplorerFile { return { root: worktree, path, exists: true, size: content.length, binary: false, content, tooLarge: false, change: null, diff: null, diffTruncated: false, revision: "a".repeat(64), editUnavailable: null }; }
 
 function fakeClient(): ControlRoomClient {
   return {
@@ -22,11 +24,105 @@ function fakeClient(): ControlRoomClient {
         { name: "leia.md", path: "leia.md", type: "file" as const, size: 3, change: null, changedBelow: 0 }] }
       : { root: worktree, path, truncated: false, entries: [{ name: "novo.ts", path: "src/novo.ts", type: "file" as const, size: 10, change: "untracked" as const, changedBelow: 0 }] }),
     searchTaskFiles: vi.fn(async (_task: string, _directory: string, query: string) => ({ root: worktree, query, paths: ["src/profundo/alvo.ts"], truncated: false })),
-    getTaskFile: vi.fn(async (_task: string, _directory: string, path: string) => ({ root: worktree, path, exists: true, size: 3, binary: false, content: "oi\n", tooLarge: false, change: null, diff: null, diffTruncated: false }))
+    getTaskFile: vi.fn(async (_task: string, _directory: string, path: string) => file(path)),
+    saveTaskFile: vi.fn(async (_task: string, _directory: string, path: string, input: { content: string }) => file(path, input.content))
   } as unknown as ControlRoomClient;
 }
 
 describe("FileExplorerPage", () => {
+  it("edita com foco, salva por Ctrl+S e atualiza as alterações", async () => {
+    const client = fakeClient(); const user = userEvent.setup();
+    render(<FileExplorerPage client={client} task={undefined} project={undefined} initial={{ taskId: "t1" }} onBack={() => undefined} />);
+    await user.click(await screen.findByRole("button", { name: "Editar arquivo" }));
+    const editor = screen.getByRole("textbox", { name: "Editando src/novo.ts" });
+    expect(editor).toHaveFocus();
+    await user.clear(editor); await user.type(editor, "const teste = 2;{Enter}");
+    await user.keyboard("{Control>}s{/Control}");
+    expect(await screen.findByRole("status")).toHaveTextContent("Arquivo salvo");
+    expect(client.saveTaskFile).toHaveBeenCalledWith("t1", "d1", "src/novo.ts", { content: "const teste = 2;\n", revision: "a".repeat(64) });
+    expect(screen.getByRole("region", { name: "Conteúdo do arquivo" })).toHaveTextContent("const teste = 2;");
+    expect(client.getTaskChanges).toHaveBeenCalledTimes(2);
+  });
+
+  it("mantém e permite copiar o rascunho após conflito; cancelar é explícito", async () => {
+    const client = fakeClient(); const user = userEvent.setup();
+    vi.mocked(client.saveTaskFile).mockRejectedValue(new Error("O arquivo mudou; copie o rascunho e recarregue."));
+    render(<FileExplorerPage client={client} task={undefined} project={undefined} initial={{ taskId: "t1" }} onBack={() => undefined} />);
+    await user.click(await screen.findByRole("button", { name: "Editar arquivo" }));
+    const editor = screen.getByRole("textbox", { name: "Editando src/novo.ts" });
+    await user.clear(editor); await user.type(editor, "rascunho");
+    const unloading = new Event("beforeunload", { cancelable: true }); window.dispatchEvent(unloading); expect(unloading.defaultPrevented).toBe(true);
+    await user.click(screen.getByRole("button", { name: "Salvar" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("O arquivo mudou"); expect(editor).toHaveValue("rascunho");
+    const copy = vi.spyOn(navigator.clipboard, "writeText");
+    await user.click(screen.getByRole("button", { name: "Copiar rascunho" })); expect(copy).toHaveBeenCalledWith("rascunho");
+    await user.click(screen.getByRole("button", { name: "Cancelar edição" }));
+    expect(screen.queryByRole("textbox", { name: "Editando src/novo.ts" })).not.toBeInTheDocument();
+    const clean = new Event("beforeunload", { cancelable: true }); window.dispatchEvent(clean); expect(clean.defaultPrevented).toBe(false);
+  });
+
+  it("recupera o rascunho ao navegar para outro arquivo e ao reabrir a página", async () => {
+    const client = fakeClient(); const user = userEvent.setup();
+    const props = { client, task: undefined, project: undefined, initial: { taskId: "t1" }, onBack: () => undefined };
+    const first = render(<FileExplorerPage {...props} />);
+    await user.click(await screen.findByRole("button", { name: "Editar arquivo" }));
+    await user.type(screen.getByRole("textbox", { name: "Editando src/novo.ts" }), "rascunho preservado");
+    await user.click(screen.getByRole("tab", { name: "Todos os arquivos" }));
+    await user.click(within(screen.getByRole("tree")).getByRole("button", { name: "leia.md" }));
+    expect(await screen.findByRole("button", { name: "Editar arquivo" })).toBeInTheDocument();
+    first.unmount();
+    render(<FileExplorerPage {...props} />);
+    expect(await screen.findByRole("textbox", { name: "Editando src/novo.ts" })).toHaveValue("oi\nrascunho preservado");
+    await user.click(screen.getByRole("button", { name: "Cancelar edição" }));
+  });
+
+  it("mantém a edição aberta se a atualização de leitura falha", async () => {
+    const client = fakeClient(); const user = userEvent.setup();
+    render(<FileExplorerPage client={client} task={undefined} project={undefined} initial={{ taskId: "t1" }} onBack={() => undefined} />);
+    await user.click(await screen.findByRole("button", { name: "Editar arquivo" }));
+    await user.type(screen.getByRole("textbox", { name: "Editando src/novo.ts" }), "rascunho");
+    vi.mocked(client.getTaskFile).mockRejectedValueOnce(new Error("Leitura temporariamente indisponível"));
+    await user.click(screen.getByRole("button", { name: "Atualizar" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Leitura temporariamente indisponível");
+    expect(screen.getByRole("textbox", { name: "Editando src/novo.ts" })).toHaveValue("oi\nrascunho");
+    await user.click(screen.getByRole("button", { name: "Cancelar edição" }));
+  });
+
+  it("não troca o arquivo selecionado quando um save anterior termina depois da navegação", async () => {
+    const client = fakeClient(); const user = userEvent.setup(); let finish!: (file: ExplorerFile) => void;
+    vi.mocked(client.saveTaskFile).mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+    render(<FileExplorerPage client={client} task={undefined} project={undefined} initial={{ taskId: "t1" }} onBack={() => undefined} />);
+    await user.click(await screen.findByRole("button", { name: "Editar arquivo" }));
+    await user.type(screen.getByRole("textbox", { name: "Editando src/novo.ts" }), "alterado");
+    await user.click(screen.getByRole("button", { name: "Salvar" }));
+    await user.click(screen.getByRole("tab", { name: "Todos os arquivos" }));
+    await user.click(within(screen.getByRole("tree")).getByRole("button", { name: "leia.md" }));
+    await screen.findByRole("button", { name: "Editar arquivo" });
+    await act(async () => { finish(file("src/novo.ts", "salvo anteriormente")); });
+    expect(screen.getByRole("region", { name: "Conteúdo do arquivo" })).toHaveTextContent("oi");
+    expect(screen.getByTitle("leia.md")).toBeInTheDocument();
+    expect(screen.queryByText("salvo anteriormente")).not.toBeInTheDocument();
+  });
+
+  it("usa o mesmo editor para os arquivos do projeto", async () => {
+    const client = fakeClient(); const user = userEvent.setup();
+    client.getProjectFileRoots = async () => [worktree]; client.listProjectFiles = vi.fn(async (_id, _directory, path = "") => ({ root: worktree, path, entries: [], truncated: false }));
+    client.getProjectChanges = async () => ({ root: worktree, changes: [], warnings: [] }); client.getProjectFile = async (_id, _directory, path) => file(path);
+    client.saveProjectFile = vi.fn(async (_id, _directory, path, input) => file(path, input.content));
+    client.searchProjectFiles = async (_id, _directory, query) => ({ root: worktree, query, paths: [], truncated: false });
+    render(<FileExplorerPage client={client} source={projectExplorerSource(client, "p1")} task={undefined} project={undefined} initial={{ taskId: "p1", directoryId: "d1", path: "a.php" }} onBack={() => undefined} />);
+    await user.click(await screen.findByRole("button", { name: "Editar arquivo" }));
+    await user.type(screen.getByRole("textbox", { name: "Editando a.php" }), "texto"); await user.click(screen.getByRole("button", { name: "Salvar" }));
+    expect(await screen.findByRole("status")).toHaveTextContent("Arquivo salvo"); expect(client.saveProjectFile).toHaveBeenCalledWith("p1", "d1", "a.php", expect.objectContaining({ content: "oi\ntexto" }));
+    expect(client.saveTaskFile).not.toHaveBeenCalled();
+  });
+
+  it("seleciona a linguagem pela extensão do nome e renderiza HTML como texto seguro", () => {
+    for (const path of ["constructor", "x.constructor", "x.__proto__", "folder.ts/file", "semextensão"]) expect(syntaxLanguage(path)).toBe("Texto simples");
+    for (const [ext, language] of [["ts", "TypeScript"], ["js", "JavaScript"], ["json", "JSON"], ["html", "HTML"], ["css", "CSS"], ["php", "PHP"], ["py", "Python"]]) expect(syntaxLanguage(`a.${ext}`)).toBe(language);
+    const { container } = render(<SyntaxText text={'<img src="x" onerror="alert(1)">'} path="a.html" />);
+    expect(container.querySelector("img")).toBeNull(); expect(container.textContent).toBe('<img src="x" onerror="alert(1)">'); expect(container.querySelector(".syntax-tag")).not.toBeNull();
+  });
   it("navega pela arvore completa, abre o conteudo e troca de diretorio", async () => {
     const client = fakeClient();
     const user = userEvent.setup();

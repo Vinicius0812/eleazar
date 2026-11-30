@@ -7,12 +7,13 @@ import type { ControlRoomTaskExecutor } from "./task-executor.js";
 import type { ProviderStatusService } from "./provider-status.js";
 import type { OutboundActionService } from "../core/outbound-actions.js";
 import type { PullRequestService } from "../core/pull-requests.js";
-import { TaskFileExplorer } from "./file-explorer.js";
+import { maxPreviewBytes, TaskFileExplorer } from "./file-explorer.js";
 import type { ProjectTerminals, TerminalEvent } from "./project-terminal.js";
 import { findProjectIcon } from "./project-icon.js";
 import { SkillCatalog } from "../core/skill-catalog.js";
 import { applyImport, exportBundle, parseBundle, previewImport, type BundleFile, type ConflictChoice } from "../core/catalog-bundle.js";
 import { createZip, readZip } from "../adapters/zip.js";
+import type { CommitSuggestionService } from "./commit-suggestion.js";
 
 const uiOrigins = new Set([
   "http://127.0.0.1:5173", "http://localhost:5173",
@@ -20,10 +21,10 @@ const uiOrigins = new Set([
 ]);
 
 /** A small, local JSON API intended for the future React Control Room UI. */
-export function createControlRoomServer(service: ControlRoomService, executor?: ControlRoomTaskExecutor, providers?: ProviderStatusService, actions?: OutboundActionService, pullRequests?: PullRequestService, explorer: TaskFileExplorer = new TaskFileExplorer(service), terminals?: ProjectTerminals): Server {
+export function createControlRoomServer(service: ControlRoomService, executor?: ControlRoomTaskExecutor, providers?: ProviderStatusService, actions?: OutboundActionService, pullRequests?: PullRequestService, explorer: TaskFileExplorer = new TaskFileExplorer(service), terminals?: ProjectTerminals, suggestions?: CommitSuggestionService): Server {
   return createServer(async (request, response) => {
     try {
-      await route(service, executor, providers, actions, pullRequests, explorer, terminals, request, response);
+      await route(service, executor, providers, actions, pullRequests, explorer, terminals, request, response, suggestions);
     } catch (error) {
       const message = error instanceof Error ? error.message : "Erro interno.";
       const status = error instanceof Error ? (error as Error & { statusCode?: number }).statusCode : undefined;
@@ -32,7 +33,7 @@ export function createControlRoomServer(service: ControlRoomService, executor?: 
   });
 }
 
-async function route(service: ControlRoomService, executor: ControlRoomTaskExecutor | undefined, providers: ProviderStatusService | undefined, actions: OutboundActionService | undefined, pullRequests: PullRequestService | undefined, explorer: TaskFileExplorer, terminals: ProjectTerminals | undefined, request: IncomingMessage, response: ServerResponse): Promise<void> {
+async function route(service: ControlRoomService, executor: ControlRoomTaskExecutor | undefined, providers: ProviderStatusService | undefined, actions: OutboundActionService | undefined, pullRequests: PullRequestService | undefined, explorer: TaskFileExplorer, terminals: ProjectTerminals | undefined, request: IncomingMessage, response: ServerResponse, suggestions?: CommitSuggestionService): Promise<void> {
   const method = request.method ?? "GET";
   const url = new URL(request.url ?? "/", "http://127.0.0.1");
   assertSafeLocalRequest(request);
@@ -96,6 +97,11 @@ async function route(service: ControlRoomService, executor: ControlRoomTaskExecu
   }
   // Read-only file explorer of a task: its worktree, or the project folder when it runs in place.
   const filesMatch = /^\/api\/control-room\/tasks\/([^/]+)\/(files\/roots|files\/content|files\/search|files|changes)$/.exec(url.pathname);
+  if (method === "POST" && filesMatch?.[1] && filesMatch[2] === "files/content") {
+    const body = await readBody(request, maxPreviewBytes * 6 + 1_024);
+    if (typeof body.content !== "string" || typeof body.path !== "string") throw new Error("Informe o caminho e o conteúdo do arquivo.");
+    return json(response, 200, await explorer.save(decodeURIComponent(filesMatch[1]), stringField(body, "directoryId"), body.path, { content: body.content, revision: stringField(body, "revision") }));
+  }
   if (method === "GET" && filesMatch?.[1] && filesMatch[2]) {
     const taskId = decodeURIComponent(filesMatch[1]);
     if (filesMatch[2] === "files/roots") return json(response, 200, explorer.roots(taskId));
@@ -200,6 +206,11 @@ async function route(service: ControlRoomService, executor: ControlRoomTaskExecu
   }
   // The same read-only explorer over the project's own folders.
   const projectFilesMatch = /^\/api\/control-room\/projects\/([^/]+)\/(files\/roots|files\/content|files\/search|files|changes)$/.exec(url.pathname);
+  if (method === "POST" && projectFilesMatch?.[1] && projectFilesMatch[2] === "files/content") {
+    const body = await readBody(request, maxPreviewBytes * 6 + 1_024);
+    if (typeof body.content !== "string" || typeof body.path !== "string") throw new Error("Informe o caminho e o conteúdo do arquivo.");
+    return json(response, 200, await explorer.save({ projectId: decodeURIComponent(projectFilesMatch[1]) }, stringField(body, "directoryId"), body.path, { content: body.content, revision: stringField(body, "revision") }));
+  }
   if (method === "GET" && projectFilesMatch?.[1] && projectFilesMatch[2]) {
     const scope = { projectId: decodeURIComponent(projectFilesMatch[1]) };
     if (projectFilesMatch[2] === "files/roots") return json(response, 200, explorer.projectRoots(scope.projectId));
@@ -329,6 +340,12 @@ async function route(service: ControlRoomService, executor: ControlRoomTaskExecu
   if (method === "POST" && worktreeMatch?.[1]) {
     await readBody(request);
     return json(response, 200, await service.removeTaskWorktrees(worktreeMatch[1]));
+  }
+  const suggestionMatch = /^\/api\/control-room\/tasks\/([^/]+)\/commit-suggestion$/.exec(url.pathname);
+  if (method === "POST" && suggestionMatch?.[1]) {
+    await readBody(request, 1_024);
+    if (!suggestions) throw new Error("Sugestões não configuradas neste host. Continue manualmente.");
+    return json(response, 200, await suggestions.suggest(decodeURIComponent(suggestionMatch[1])));
   }
   const taskActionsMatch = /^\/api\/control-room\/tasks\/([^/]+)\/actions$/.exec(url.pathname);
   if (taskActionsMatch?.[1] && (method === "GET" || method === "POST")) {

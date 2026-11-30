@@ -888,6 +888,7 @@ export function App({ client }: { client: ControlRoomClient }) {
                    followUp={selectedTaskFinished && selectedRun ? <TaskFollowUp busy={busy} resumesSession={selectedRun.transport === "acp" && Boolean(selectedRun.sessionId)}
                      onSend={(prompt) => void mutate(() => client.sendTaskMessage(selectedTask.id, prompt), "Mensagem enviada ao agente.")} /> : undefined}
                    publishing={selectedTask.branch ? <TaskPublishing task={selectedTask} actions={selectedActions} busy={busy} pullRequests={(data?.pullRequests ?? []).filter((item) => item.taskId === selectedTask.id)}
+                     onSuggest={() => client.suggestCommit(selectedTask.id)}
                      onRefreshPullRequests={() => void mutate(async () => { const result = await client.refreshPullRequests(selectedTask.id); if (result.warnings[0]) throw new Error(result.warnings[0]); return result; }, "Pull request atualizado.")} locked={!selectedTaskFinished}
                      onRequest={(input) => void mutate(() => client.requestTaskAction(selectedTask.id, input), "Ação registrada. Revise o que será feito e aprove para executar.")}
                      onDecide={(actionId, decision) => void mutate(() => client.decideTaskAction(actionId, decision), decision === "approve" ? "Ação aprovada; confira o resultado abaixo." : "Ação rejeitada.")}

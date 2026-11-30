@@ -43,6 +43,19 @@ function client() {
 }
 
 describe("Claude ACP stdio", () => {
+  it("opens a tool-free session and denies any unexpected permission request", async () => {
+    const permission = vi.fn(() => "allow");
+    const result = await client().run({ cwd: process.cwd(), prompt: "TEXT_ONLY", tools: "deny", onPermission: permission });
+    expect(result).toMatchObject({ status: "success", response: "Claude partial denied" });
+    expect(permission).not.toHaveBeenCalled();
+  });
+
+  it("fails closed for ACP providers without a tool-free policy before starting a process", async () => {
+    const resolveRuntime = vi.fn(async () => { throw new Error("must not launch"); });
+    const codex = new CodexAcpClient({ entryPath: "unused", resolveRuntime });
+    expect(await codex.run({ cwd: process.cwd(), prompt: "private", tools: "deny" })).toMatchObject({ status: "error", response: "", error: expect.stringContaining("sem ferramentas") });
+    expect(resolveRuntime).not.toHaveBeenCalled();
+  });
   it("announces models and load capability with restrictive policy", async () => {
     const info = await client().inspect(process.cwd());
     expect(info).toMatchObject({ agentName: "fake-claude", capabilities: { loadSession: true }, sessionId: "claude-session",

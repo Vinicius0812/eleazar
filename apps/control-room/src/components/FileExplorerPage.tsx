@@ -2,7 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { ArrowLeft, ChevronDown, ChevronRight, File, FileDiff, FileText, Folder, FolderOpen, GitCompare, RefreshCw } from "lucide-react";
 
 import { LoadingOverlay } from "./LoadingOverlay.js";
-import type { ControlRoomClient, ExplorerChanges, ExplorerChange, ExplorerChangeKind, ExplorerEntry, ExplorerFile, ExplorerListing, ExplorerRoot, ExplorerSearch, Project, Task } from "../services/contracts.js";
+import { ExplorerFileEditor } from "./ExplorerFileEditor.js";
+import { syntaxLanguage, syntaxLines, SyntaxText } from "./SyntaxText.js";
+import type { ControlRoomClient, ExplorerChanges, ExplorerChange, ExplorerChangeKind, ExplorerEntry, ExplorerFile, ExplorerListing, ExplorerRoot, ExplorerSaveInput, ExplorerSearch, Project, Task } from "../services/contracts.js";
 
 const changeLabel: Record<ExplorerChangeKind, string> = { added: "Adicionado", modified: "Alterado", deleted: "Removido", renamed: "Renomeado", untracked: "Novo, não rastreado" };
 const changeLetter: Record<ExplorerChangeKind, string> = { added: "A", modified: "M", deleted: "D", renamed: "R", untracked: "U" };
@@ -40,6 +42,7 @@ export interface ExplorerSource {
   list(directoryId: string, path: string): Promise<ExplorerListing>;
   changes(directoryId: string): Promise<ExplorerChanges>;
   file(directoryId: string, path: string): Promise<ExplorerFile>;
+  save(directoryId: string, path: string, input: ExplorerSaveInput): Promise<ExplorerFile>;
   search(directoryId: string, query: string): Promise<ExplorerSearch>;
 }
 
@@ -49,6 +52,7 @@ export function taskExplorerSource(client: ControlRoomClient, taskId: string): E
     list: (directoryId, path) => client.listTaskFiles(taskId, directoryId, path),
     changes: (directoryId) => client.getTaskChanges(taskId, directoryId),
     file: (directoryId, path) => client.getTaskFile(taskId, directoryId, path),
+    save: (directoryId, path, input) => client.saveTaskFile(taskId, directoryId, path, input),
     search: (directoryId, query) => client.searchTaskFiles(taskId, directoryId, query),
   };
 }
@@ -59,6 +63,7 @@ export function projectExplorerSource(client: ControlRoomClient, projectId: stri
     list: (directoryId, path) => client.listProjectFiles(projectId, directoryId, path),
     changes: (directoryId) => client.getProjectChanges(projectId, directoryId),
     file: (directoryId, path) => client.getProjectFile(projectId, directoryId, path),
+    save: (directoryId, path, input) => client.saveProjectFile(projectId, directoryId, path, input),
     search: (directoryId, query) => client.searchProjectFiles(projectId, directoryId, query),
   };
 }
@@ -100,6 +105,9 @@ export function FileExplorerPage({ client, task, project, initial, onBack, tabs,
   const [error, setError] = useState("");
   const [fileError, setFileError] = useState("");
   const generation = useRef(0);
+  const fileRequest = useRef(0);
+  const selection = useRef({ directoryId, selected });
+  selection.current = { directoryId, selected };
 
   const root = roots?.find((item) => item.directoryId === directoryId);
 
@@ -145,16 +153,18 @@ export function FileExplorerPage({ client, task, project, initial, onBack, tabs,
   const loadFile = useCallback(async (path: string, quiet = false) => {
     if (!directoryId) return;
     const current = generation.current;
+    const request = ++fileRequest.current;
+    const active = () => current === generation.current && request === fileRequest.current && selection.current.directoryId === directoryId && selection.current.selected === path;
     if (!quiet) { setFileLoading(true); setFileError(""); }
     try {
       const loaded = await source.file(directoryId, path);
-      if (current !== generation.current) return;
+      if (!active()) return;
       setFile(loaded);
       if (!quiet) setView(loaded.diff !== null ? "diff" : "content");
     } catch (reason) {
-      if (current === generation.current) { setFile(null); setFileError(message(reason)); }
+      if (active()) { if (quiet) setError(message(reason)); else { setFile(null); setFileError(message(reason)); } }
     } finally {
-      if (!quiet && current === generation.current) setFileLoading(false);
+      if (active()) setFileLoading(false);
     }
   }, [source, directoryId]);
 
@@ -352,11 +362,21 @@ export function FileExplorerPage({ client, task, project, initial, onBack, tabs,
                     <button className={view === "content" ? "active" : ""} aria-pressed={view === "content"} disabled={!file.exists} title={!file.exists ? "O arquivo foi removido" : undefined} onClick={() => setView("content")}><FileText size={14} aria-hidden="true" /> Conteúdo</button>
                   </div>
                 </div>
-                {view === "diff" && file.diff !== null ? <DiffView diff={file.diff} truncated={file.diffTruncated} binary={file.binary} />
+                <ExplorerFileEditor key={`${file.root.path}\0${file.path}`} file={file} locked={Boolean(task?.dispatchLease)}
+                  save={(input) => source.save(directoryId!, file.path, input)} onSaved={(saved) => {
+                    if (selection.current.directoryId !== directoryId) return;
+                    void loadChanges();
+                    for (const path of expanded) void loadDirectory(path);
+                    if (selection.current.selected !== saved.path) return;
+                    fileRequest.current += 1; setFileLoading(false);
+                    setFile(saved); setView(saved.diff !== null ? "diff" : "content");
+                  }}>
+                {view === "diff" && file.diff !== null ? <DiffView diff={file.diff} path={file.path} truncated={file.diffTruncated} binary={file.binary} />
                   : file.binary ? <p className="explorer-note">Arquivo binário{file.size !== null ? ` (${formatSize(file.size)})` : ""}; o conteúdo não é exibido.</p>
                   : file.tooLarge ? <p className="explorer-note">Arquivo grande demais para a prévia ({formatSize(file.size ?? 0)}). Abra-o no editor.</p>
-                  : file.content !== null ? <ContentView content={file.content} />
+                  : file.content !== null ? <ContentView content={file.content} path={file.path} />
                   : <p className="explorer-note">O arquivo foi removido nesta tarefa.</p>}
+                </ExplorerFileEditor>
               </>
             ) : null}
           </section>
@@ -424,7 +444,7 @@ export function parseDiff(diff: string): DiffLine[] {
   return rows;
 }
 
-export function DiffView({ diff, truncated, binary }: { diff: string; truncated: boolean; binary: boolean }) {
+export function DiffView({ diff, truncated, binary, path }: { diff: string; truncated: boolean; binary: boolean; path?: string }) {
   const rows = useMemo(() => parseDiff(diff), [diff]);
   if (!rows.some((row) => row.kind !== "meta")) {
     return <p className="explorer-note">{binary || rows.some((row) => row.text.startsWith("Binary")) ? "Arquivo binário alterado; não há diff de texto." : rows.length ? rows.map((row) => row.text).join(" · ") : "Sem diferenças de conteúdo (por exemplo, só permissões ou fim de linha)."}</p>;
@@ -437,7 +457,7 @@ export function DiffView({ diff, truncated, binary }: { diff: string; truncated:
             <tr key={index} className={`diff-${row.kind}`}>
               <td className="diff-number">{row.oldNumber ?? ""}</td>
               <td className="diff-number">{row.newNumber ?? ""}</td>
-              <td className="diff-text"><span className="diff-sign" aria-hidden="true">{row.kind === "add" ? "+" : row.kind === "del" ? "−" : " "}</span>{row.text}</td>
+              <td className="diff-text"><span className="diff-sign" aria-hidden="true">{row.kind === "add" ? "+" : row.kind === "del" ? "−" : " "}</span>{row.kind === "hunk" || row.kind === "meta" || diff.length > 120_000 ? row.text : <SyntaxText text={row.text} path={path} />}</td>
             </tr>
           ))}
         </tbody>
@@ -447,11 +467,12 @@ export function DiffView({ diff, truncated, binary }: { diff: string; truncated:
   );
 }
 
-function ContentView({ content }: { content: string }) {
-  const lines = useMemo(() => { const all = content.split(/\r?\n/); if (content.endsWith("\n")) all.pop(); return all; }, [content]);
+function ContentView({ content, path }: { content: string; path: string }) {
+  const lines = useMemo(() => { const all = syntaxLines(content, path); if (content.endsWith("\n")) all.pop(); return all; }, [content, path]);
   if (!lines.length) return <p className="explorer-note">Arquivo vazio.</p>;
   return (
     <div className="explorer-code" role="region" aria-label="Conteúdo do arquivo" tabIndex={0}>
+      <p className="explorer-language">{syntaxLanguage(path)}{content.length > 120_000 ? " · Realce desativado nesta prévia grande" : ""}</p>
       <table className="diff-table">
         <tbody>
           {lines.map((line, index) => <tr key={index} className="diff-context"><td className="diff-number">{index + 1}</td><td className="diff-text">{line}</td></tr>)}

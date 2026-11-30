@@ -81,6 +81,9 @@ export interface TaskWorktree {
   createdAt: string;
 }
 
+/** Optimistic edit of an existing UTF-8 file; revision binds bytes to the scoped root. */
+export interface ExplorerSaveInput { content: string; revision: string; }
+
 export const outboundActionKinds = ["commit", "push", "pull_request"] as const;
 export type OutboundActionKind = (typeof outboundActionKinds)[number];
 export type OutboundActionStatus = "pending" | "running" | "completed" | "failed" | "rejected";

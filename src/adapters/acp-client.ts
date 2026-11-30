@@ -68,6 +68,7 @@ export class AcpClient {
     requiredMode: string;
     sessionMeta?: (request: AgentRunRequest) => Record<string, unknown>;
     strictFileScope?: boolean;
+    supportsToolDenial?: boolean;
   }) {}
 
   async inspect(cwd: string, sessionId?: string, timeoutMs?: number): Promise<AcpSessionInfo> {
@@ -88,6 +89,9 @@ export class AcpClient {
   }
 
   async run(request: AgentRunRequest): Promise<AgentRunResult> {
+    if (request.tools === "deny" && !this.deps.supportsToolDenial) {
+      return { provider: this.provider, status: "error", response: "", durationMs: 0, error: "Este provedor não oferece sessão sem ferramentas. Continue manualmente." };
+    }
     const startedAt = Date.now();
     let sessionId: string | undefined;
     const response = new ResponseText();
@@ -194,6 +198,7 @@ export class AcpClient {
         // The turn can end (or the run be aborted) while we await file checks or the operator's choice,
         // so the window is re-validated after every await, and a late decision is never forwarded.
         const cancelled = { outcome: { outcome: "cancelled" as const } };
+        if (request.tools === "deny") return cancelled;
         const live = () => turn.active && !request.signal?.aborted;
         if (!live()) return cancelled;
         const options = params.options.map((item) => ({ id: item.optionId, name: item.name, kind: item.kind }));

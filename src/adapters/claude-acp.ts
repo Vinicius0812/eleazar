@@ -13,8 +13,9 @@ export class ClaudeAcpClient extends AcpClient {
       launch: () => nodeAcpLaunch(deps.entryPath),
       requiredMode: "default",
       strictFileScope: true,
+      supportsToolDenial: true,
       environment: (runtime) => claudeAcpEnvironment(runtime.path),
-      sessionMeta: () => ({ claudeCode: { options: {
+      sessionMeta: (request) => ({ claudeCode: { options: {
         allowDangerouslySkipPermissions: false,
         settingSources: [],
         settings: { disableClaudeAiConnectors: true, permissions: {
@@ -23,7 +24,8 @@ export class ClaudeAcpClient extends AcpClient {
           blockWritesOutsideWorkingDirectories: true,
           ask: ["Edit", "Write"]
         } },
-        tools: ["Read", "Glob", "Grep", "Edit", "Write"]
+        tools: request.tools === "deny" ? [] : ["Read", "Glob", "Grep", "Edit", "Write"],
+        ...(request.tools === "deny" ? { mcpServers: {} } : {})
       } } })
     });
   }

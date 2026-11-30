@@ -1,7 +1,9 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { GitBranch, GitPullRequest, RefreshCw, ShieldQuestion } from "lucide-react";
 
 import type { OutboundActionKind, Task, TaskOutboundAction, TaskPullRequest } from "../services/contracts.js";
+import type { CommitSuggestion } from "../../../../src/core/commit-message.js";
+import { CommitAssistant } from "./CommitAssistant.js";
 
 const kindLabel: Record<OutboundActionKind, string> = { commit: "Commit", push: "Enviar branch", pull_request: "Abrir pull request" };
 const stateLabel: Record<TaskPullRequest["state"], string> = { open: "aberto", closed: "fechado", merged: "mesclado" };
@@ -12,7 +14,7 @@ const statusLabel: Record<TaskOutboundAction["status"], string> = { pending: "Ag
  * Commit, push and pull request for a task that owns a branch. Requesting an action only
  * records what it would do; it runs after the operator approves that record.
  */
-export function TaskPublishing({ task, actions, pullRequests = [], busy, locked, onRequest, onDecide, onRemoveWorktree, onRefreshPullRequests }: {
+export function TaskPublishing({ task, actions, pullRequests = [], busy, locked, onRequest, onDecide, onRemoveWorktree, onRefreshPullRequests, onSuggest }: {
   task: Task;
   actions: TaskOutboundAction[];
   pullRequests?: TaskPullRequest[];
@@ -23,10 +25,16 @@ export function TaskPublishing({ task, actions, pullRequests = [], busy, locked,
   onDecide(actionId: string, decision: "approve" | "reject"): void;
   onRemoveWorktree(): void;
   onRefreshPullRequests?(): void;
+  onSuggest?(): Promise<CommitSuggestion>;
 }) {
   const [draft, setDraft] = useState<OutboundActionKind | null>(null);
+  const [dismissedPush, setDismissedPush] = useState<string | null>(null);
   const pending = actions.find((action) => action.status === "pending");
   const latest = actions.find((action) => action.status !== "pending");
+  const approval = useRef<HTMLDivElement>(null);
+  const pushOffer = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (pending) { setDraft(null); approval.current?.focus(); } }, [pending?.id]);
+  useEffect(() => { if (!pending && !draft) pushOffer.current?.focus(); }, [latest?.id, latest?.status, pending?.id, draft]);
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -57,10 +65,10 @@ export function TaskPublishing({ task, actions, pullRequests = [], busy, locked,
       ))}
       {onRefreshPullRequests && <button className="text-button task-pull-request-refresh" disabled={busy} onClick={onRefreshPullRequests}><RefreshCw size={13} aria-hidden="true" /> Atualizar pull request</button>}
       {pending ? (
-        <div className="permission-card" role="group" aria-label={`Aprovação: ${kindLabel[pending.kind]}`}>
+        <div ref={approval} tabIndex={-1} className="permission-card" role="group" aria-label={`Aprovação: ${kindLabel[pending.kind]}`}>
           <span className="approval-label"><ShieldQuestion size={14} aria-hidden="true" /> AÇÃO AGUARDANDO SUA APROVAÇÃO</span>
           <h4>{kindLabel[pending.kind]}{pending.title ? `: ${pending.title}` : ""}</h4>
-          {pending.body && <p>{pending.body}</p>}
+          {pending.body && <p className="commit-preview">{pending.body}</p>}
           <ul className="permission-paths">
             {pending.targets.map((target) => <li key={target.directoryId}>
               <strong>{target.directoryName}</strong> · <code>{target.branch}</code>
@@ -74,20 +82,26 @@ export function TaskPublishing({ task, actions, pullRequests = [], busy, locked,
             <button className="secondary" disabled={busy} onClick={() => onDecide(pending.id, "reject")}>Rejeitar</button>
           </div>
         </div>
-      ) : draft ? (
+      ) : draft === "commit" ? <CommitAssistant key={task.id} branch={task.branch ?? ""} disabled={busy || locked} onSuggest={onSuggest}
+        onCancel={() => setDraft(null)} onReview={onRequest} /> : draft ? (
         <form className="task-publishing-form" onSubmit={submit}>
           <strong>{kindLabel[draft]}</strong>
           {draft === "push" ? <p>A branch da tarefa será enviada para o remoto <code>origin</code>.</p> : <>
-            <label>{draft === "commit" ? "Mensagem do commit" : "Título do pull request"}<input name="title" required maxLength={200} /></label>
+            <label>Título do pull request<input name="title" required maxLength={200} /></label>
             <label>Descrição (opcional)<textarea name="body" rows={3} /></label>
           </>}
           <div className="permission-options">
-            <button className="primary" disabled={busy}>Revisar antes de executar</button>
+            <button className="primary" disabled={busy || locked}>Revisar antes de executar</button>
             <button type="button" className="secondary" onClick={() => setDraft(null)}>Cancelar</button>
           </div>
         </form>
       ) : (
         <div className="permission-options">
+          {latest?.kind === "commit" && latest.status === "completed" && latest.id !== dismissedPush && <div ref={pushOffer} tabIndex={-1} role="group" aria-label="Próximo passo após commit">
+            <p>Commit concluído. Deseja enviar a branch? O envio também exige revisão e aprovação.</p>
+            <button className="secondary" disabled={busy || locked} onClick={() => setDraft("push")}>Revisar push</button>
+            <button className="text-button" disabled={busy} onClick={() => setDismissedPush(latest.id)}>Agora não</button>
+          </div>}
           {(Object.keys(kindLabel) as OutboundActionKind[]).map((kind) =>
             <button key={kind} className="secondary" disabled={busy || locked} onClick={() => setDraft(kind)}>{kindLabel[kind]}</button>)}
           <button className="text-button" disabled={busy || locked} onClick={onRemoveWorktree}>Remover worktree</button>

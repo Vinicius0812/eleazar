@@ -19,6 +19,9 @@ export function createHttpControlRoomClient(baseUrl = apiBase): ControlRoomClien
     return body as T;
   }
   return {
+    suggestCommit(taskId: string) {
+      return request<import("./contracts.js").CommitSuggestion>(`/tasks/${encodeURIComponent(taskId)}/commit-suggestion`, { method: "POST", body: "{}" });
+    },
     async getSnapshot() {
       const snapshot = await request<ApiSnapshot>("/snapshot");
       const approvals = snapshot.tasks.filter((task) => task.status === "waiting_approval" && !snapshot.executions.some((run) => isLiveExecution(task, run))).map((task): Approval => ({
@@ -45,6 +48,7 @@ export function createHttpControlRoomClient(baseUrl = apiBase): ControlRoomClien
     listTaskFiles(taskId, directoryId, path = "") { return request<ExplorerListing>(`/tasks/${encodeURIComponent(taskId)}/files?${explorerQuery(directoryId, path)}`); },
     getTaskChanges(taskId, directoryId) { return request<ExplorerChanges>(`/tasks/${encodeURIComponent(taskId)}/changes?${explorerQuery(directoryId)}`); },
     getTaskFile(taskId, directoryId, path) { return request<ExplorerFile>(`/tasks/${encodeURIComponent(taskId)}/files/content?${explorerQuery(directoryId, path)}`); },
+    saveTaskFile(taskId, directoryId, path, input) { return request<ExplorerFile>(`/tasks/${encodeURIComponent(taskId)}/files/content`, { method: "POST", body: JSON.stringify({ directoryId, path, ...input }) }); },
     searchTaskFiles(taskId, directoryId, query) { return request<ExplorerSearch>(`/tasks/${encodeURIComponent(taskId)}/files/search?${explorerQuery(directoryId)}&${new URLSearchParams({ q: query }).toString()}`); },
     listSkills() { return request<Skill[]>("/skills"); },
     async exportCatalog() {
@@ -99,6 +103,7 @@ export function createHttpControlRoomClient(baseUrl = apiBase): ControlRoomClien
     listProjectFiles(projectId, directoryId, path = "") { return request<ExplorerListing>(`/projects/${encodeURIComponent(projectId)}/files?${explorerQuery(directoryId, path)}`); },
     getProjectChanges(projectId, directoryId) { return request<ExplorerChanges>(`/projects/${encodeURIComponent(projectId)}/changes?${explorerQuery(directoryId)}`); },
     getProjectFile(projectId, directoryId, path) { return request<ExplorerFile>(`/projects/${encodeURIComponent(projectId)}/files/content?${explorerQuery(directoryId, path)}`); },
+    saveProjectFile(projectId, directoryId, path, input) { return request<ExplorerFile>(`/projects/${encodeURIComponent(projectId)}/files/content`, { method: "POST", body: JSON.stringify({ directoryId, path, ...input }) }); },
     searchProjectFiles(projectId, directoryId, query) { return request<ExplorerSearch>(`/projects/${encodeURIComponent(projectId)}/files/search?${explorerQuery(directoryId)}&${new URLSearchParams({ q: query }).toString()}`); },
     getExecutionDetail(executionId: string) { return request<ExecutionDetail>(`/executions/${encodeURIComponent(executionId)}`); },
     getProviderStatuses(refresh = false) { return request<ProviderStatus[]>(`/providers/status${refresh ? "?refresh=true" : ""}`); },
