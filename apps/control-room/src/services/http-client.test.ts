@@ -11,6 +11,10 @@ function sseResponse(chunks: string[]) {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("HTTP Control Room client", () => {
+  it("explains an outdated local host when the direct publication route is missing", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({ error: "Rota nao encontrada." }), { status: 404 })));
+    await expect(createHttpControlRoomClient().getDirectPublishing!("task")).rejects.toThrow("API local do Eleazar está desatualizada");
+  });
   it("maps the persisted core snapshot and derives only real pending approvals", async () => {
     const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({
       projects: [],

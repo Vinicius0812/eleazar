@@ -1,5 +1,6 @@
 import { AcpClient, nodeAcpLaunch, type AcpSessionInfo } from "./acp-client.js";
 import { claudeAcpEntry, claudeAcpEnvironment, resolveClaudeRuntime, type ClaudeRuntime } from "./claude-runtime.js";
+import { claudeEditDecision } from "./claude-edit-policy.js";
 
 export type ClaudeAcpSessionInfo = AcpSessionInfo & { runtime: ClaudeRuntime };
 
@@ -14,6 +15,7 @@ export class ClaudeAcpClient extends AcpClient {
       requiredMode: "default",
       strictFileScope: true,
       supportsToolDenial: true,
+      editDecision: claudeEditDecision,
       environment: (runtime) => claudeAcpEnvironment(runtime.path),
       sessionMeta: (request) => ({ claudeCode: { options: {
         allowDangerouslySkipPermissions: false,
@@ -25,7 +27,8 @@ export class ClaudeAcpClient extends AcpClient {
           ask: ["Edit", "Write"]
         } },
         tools: request.tools === "deny" ? [] : ["Read", "Glob", "Grep", "Edit", "Write"],
-        ...(request.tools === "deny" ? { mcpServers: {} } : {})
+        mcpServers: {},
+        disallowedTools: ["Bash", "WebFetch", "WebSearch", "mcp__*"]
       } } })
     });
   }

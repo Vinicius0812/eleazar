@@ -8,7 +8,7 @@ import * as acp from "@agentclientprotocol/sdk";
 
 import { gitEnvironment } from "../core/git-environment.js";
 import { terminateProcessTree } from "./process-tree.js";
-import type { AgentRunRequest, AgentRunResult, ProviderName, TokenUsage } from "../core/contracts.js";
+import type { AgentRunRequest, AgentRunResult, EditPolicy, ProviderName, ScopedEditDecision, TokenUsage } from "../core/contracts.js";
 
 export interface AcpRuntime { path: string; version: string; source: string; }
 /** Executable and fixed arguments of the ACP server. Never built from user input. */
@@ -69,6 +69,7 @@ export class AcpClient {
     sessionMeta?: (request: AgentRunRequest) => Record<string, unknown>;
     strictFileScope?: boolean;
     supportsToolDenial?: boolean;
+    editDecision?: (tool: acp.ToolCallUpdate, roots: readonly string[], policy: EditPolicy, managedRoots?: readonly string[]) => ScopedEditDecision;
   }) {}
 
   async inspect(cwd: string, sessionId?: string, timeoutMs?: number): Promise<AcpSessionInfo> {
@@ -139,6 +140,8 @@ export class AcpClient {
           turn.active = false;
         }
       }, (notification) => {
+        const incomingKind: string = notification.update.sessionUpdate;
+        if (incomingKind === "edit_policy" || incomingKind === "permission_auto_decision") return;
         // Configuration updates always feed the mode confirmation; nothing else counts outside the turn.
         modeOptions = configOptionsUpdate(notification) ?? modeOptions;
         if (!turn.active) return;
@@ -202,9 +205,27 @@ export class AcpClient {
         const live = () => turn.active && !request.signal?.aborted;
         if (!live()) return cancelled;
         const options = params.options.map((item) => ({ id: item.optionId, name: item.name, kind: item.kind }));
-        const rawLocations = (params.toolCall.locations ?? []).map((item) => ({ path: localPath(item.path) }));
+        const rawLocations = (params.toolCall.locations ?? []).map((item) => ({ path: typeof item?.path === "string" ? localPath(item.path) : "" }));
         const locations = rawLocations.slice(0, 20).map((item) => item.path.slice(0, 500));
         const roots = [request.cwd, ...(request.additionalDirectories ?? [])];
+        if (this.deps.editDecision && request.editPolicy) {
+          const elevated = permissionRequiresElevation(params.toolCall, locations, roots);
+          const verdict = elevated ? { decision: "deny" as const, reason: "Elevação ou rede não permitida neste fluxo.", locations: [] }
+            : this.deps.editDecision(params.toolCall, roots, request.editPolicy, request.managedWorktreeRoots);
+          if (!live()) return cancelled;
+          if (verdict.decision !== "manual") {
+            const once = options.filter((option) => option.kind === "allow_once" && option.id.length <= 200);
+            const unique = new Set(options.map((option) => option.id)).size === options.length;
+            const approved = verdict.decision === "approve" && once.length === 1 && unique;
+            request.onUpdate?.({ sessionId: params.sessionId, kind: "permission_auto_decision", payload: {
+              toolCallId: params.toolCall.toolCallId, toolName: params.toolCall.name === "Edit" || params.toolCall.name === "Write" ? params.toolCall.name : "Ferramenta não elegível",
+              locations: verdict.locations.length ? verdict.locations : locations, mode: request.editPolicy,
+              decision: approved ? "approved" : "denied", optionId: approved ? once[0]!.id : null,
+              reason: verdict.decision === "approve" && !approved ? "Nenhuma opção allow_once única e segura." : verdict.reason
+            } });
+            return live() && approved ? { outcome: { outcome: "selected" as const, optionId: once[0]!.id } } : cancelled;
+          }
+        }
         if (this.deps.strictFileScope &&
           (rawLocations.length > 20 || rawLocations.some((item) => item.path.length > 500) ||
            (params.toolCall.kind === "edit" && locations.length === 0) ||
@@ -217,8 +238,9 @@ export class AcpClient {
         const choice = await request.onPermission?.({ sessionId: params.sessionId,
           toolCallId: params.toolCall.toolCallId, title: (params.toolCall.title ?? "Ferramenta").slice(0, 300),
           ...(params.toolCall.kind ? { toolKind: params.toolCall.kind } : {}),
-          ...(params.toolCall.name ? { toolName: params.toolCall.name } : {}), locations, requiresElevation, options });
-        return live() && choice && options.some((item) => item.id === choice)
+          ...(params.toolCall.name ? { toolName: params.toolCall.name } : {}), locations, requiresElevation,
+          options: this.deps.editDecision ? options.filter((item) => ["allow_once", "allow_always", "reject_once", "reject_always"].includes(item.kind)) : options });
+        return live() && choice && options.some((item) => item.id === choice && (!this.deps.editDecision || ["allow_once", "reject_once", "reject_always"].includes(item.kind)))
           ? { outcome: { outcome: "selected" as const, optionId: choice } }
           : cancelled;
     };

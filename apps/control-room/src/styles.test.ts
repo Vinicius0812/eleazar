@@ -23,7 +23,20 @@ describe("Control Room typography", () => {
     expect(stylesheet).toContain(":root[data-theme=\"dark\"]");
     expect(stylesheet).toContain(".markdown-output pre");
     expect(stylesheet).not.toContain("var(--muted)");
-    expect(stylesheet).toContain(":root[data-theme=\"dark\"] tr:hover td");
-    expect(stylesheet).toContain(":root[data-theme=\"dark\"] .execution-meta");
+    expect(stylesheet).toMatch(/tr:hover td \{\s*background: var\(--surface-hover\);/);
+    expect(stylesheet).toMatch(/\.execution-meta \{[^}]*background: var\(--border\)/);
+  });
+
+  it("themes components through tokens, not per-component dark overrides", async () => {
+    const stylesheet = await readFile(resolve(process.cwd(), "src", "styles.css"), "utf8");
+    // Text on the accent follows the theme: white on the light accent, dark on the light-violet dark accent.
+    expect(stylesheet).toMatch(/\.primary \{[^}]*color: var\(--on-accent\)/);
+    expect(stylesheet).toMatch(/:root\[data-theme="dark"\] \{[^}]*--on-accent: #17112e/);
+    // The old muted gray (#707d90) was 4.2:1 on white, below AA.
+    expect(stylesheet).not.toMatch(/#707d90/i);
+    expect(stylesheet).not.toMatch(/color:\s*white\b/);
+    // Status colors carry the same meaning in both themes.
+    expect(stylesheet).toMatch(/\.status\.completed \{\s*background: var\(--success-soft\);\s*color: var\(--success\);/);
+    expect(stylesheet).not.toMatch(/:root\[data-theme="dark"\] \.status/);
   });
 });

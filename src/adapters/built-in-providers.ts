@@ -41,6 +41,7 @@ function claude(executablePath: () => string | null): ProviderRegistration {
   return {
     descriptor: {
       id: "claude", label: "Claude Code", transport: "acp", roles: { implementer: true, reviewer: true }, automaticByDefault: true,
+      editPolicies: ["scope", "review"],
       // No terminal is exposed to Claude, so it cannot run the tests it writes.
       affinity: { implementation: 82, review: 90, planning: 86, research: 72, testing: 60, documentation: 84, unknown: 74 },
       loginCommand: "claude auth login", loginHint: "Entre com a sua conta Claude no Claude Code.",

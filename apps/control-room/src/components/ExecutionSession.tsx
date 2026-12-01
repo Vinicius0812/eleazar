@@ -1,6 +1,7 @@
 import { Ban, MessageSquare, ShieldQuestion, Terminal } from "lucide-react";
 
 import { AgentConversation } from "./AgentConversation.js";
+import { AutomaticEditHistory } from "./AutomaticEditHistory.js";
 import { AgentMarkdown } from "./AgentMarkdown.js";
 import { LoadingOverlay } from "./LoadingOverlay.js";
 import { useExecutionSession, type ConnectionState } from "./useExecutionSession.js";
@@ -46,6 +47,7 @@ export function ExecutionSession({ client, executionId, showRequest = true, show
   const pending = permissions.filter((permission) => permission.status === "pending");
   const decided = permissions.filter((permission) => permission.status !== "pending");
   const preparing = active && execution.status === "planned" && !session.events.some((event) => event.kind === "started");
+  const editPolicy = session.events.filter((event) => event.kind === "edit_policy").at(-1)?.payload;
   const hasEvents = session.events.some((event) => event.kind !== "started");
   // Persisted fallback for runs without streamed text (legacy history or a reload). For a failed or
   // cancelled run it is kept as partial output, unless it merely repeats the reason shown above.
@@ -77,6 +79,11 @@ export function ExecutionSession({ client, executionId, showRequest = true, show
           </button>
         )}
       </div>
+      {editPolicy && <details className="edit-policy-summary">
+        <summary>{editPolicy.mode === "scope" ? "Editar no escopo" : "Revisar edições"} · somente neste turno</summary>
+        <p>Próximos turnos voltam ao padrão. Ampliação externa de escopo indisponível; estas são as raízes efetivas autorizadas:</p>
+        <ul>{(Array.isArray(editPolicy.roots) ? editPolicy.roots : []).filter((root): root is string => typeof root === "string").map((root) => <li key={root}><code>{root}</code></li>)}</ul>
+      </details>}
       {outcome && showOutcome && (
         <div className="task-failure" role="alert">
           <strong>{outcomeTitle[outcome.kind]}</strong>
@@ -89,6 +96,7 @@ export function ExecutionSession({ client, executionId, showRequest = true, show
         {body && <AgentMarkdown>{body}</AgentMarkdown>}
       </AgentConversation>
       {pending.map((permission) => <PermissionCard key={permission.id} permission={permission} busy={pendingAction} onChoose={(optionId) => void session.respond(permission.id, optionId)} />)}
+      <AutomaticEditHistory events={session.events} />
       {decided.length > 0 && (
         <div className="session-tools">
           <div className="task-turn-heading"><Terminal size={16} aria-hidden="true" /><h3>Decisões de permissão</h3></div>

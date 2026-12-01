@@ -61,7 +61,8 @@ export type AcpProvider = string;
 export interface ProviderConfig { directoryId: string; runtime: { path: string; version: string; source: string }; protocolVersion: number; settings: Array<{ id: string; name: string; category: string | null; type: "select" | "boolean"; currentValue: string | boolean; options: Array<{ id: string; name: string }> }>; models: Array<{ id: string; name: string }>; defaultModel: string | null; capabilities?: { loadSession?: boolean }; }
 /** Kept for compatibility with the original Codex-only catalog. */
 export type CodexConfig = ProviderConfig;
-export interface ExecuteOptions { model?: string; sessionId?: string; }
+export type EditPolicy = "scope" | "review";
+export interface ExecuteOptions { model?: string; sessionId?: string; editPolicy?: EditPolicy; }
 export interface EventStreamOptions { afterId?: string | undefined; signal: AbortSignal; onEvent(event: ExecutionEvent): void; }
 export type OutboundActionKind = "commit" | "push" | "pull_request";
 export interface OutboundActionTarget { directoryId: string; directoryName: string; branch: string; remote: string | null; changedFiles: number; files: string[]; commitsAhead: number; }
@@ -70,7 +71,8 @@ export interface TaskOutboundAction { id: string; taskId: string; kind: Outbound
 /** Last known pull request of one task directory, as read from GitHub by the local host. */
 export interface TaskPullRequest { taskId: string; directoryId: string; headBranch: string; number: number; url: string; title: string; state: "open" | "closed" | "merged"; isDraft: boolean; reviewDecision: "approved" | "changes_requested" | "review_required" | null; mergeable: "mergeable" | "conflicting" | "unknown"; checks: { total: number; passed: number; failed: number; pending: number; failing: string[] }; fetchedAt: string; }
 export interface PullRequestRefresh { pullRequests: TaskPullRequest[]; warnings: string[]; }
-export interface OutboundActionInput { kind: OutboundActionKind; title?: string; body?: string; }
+export interface OutboundActionInput { kind: OutboundActionKind; title?: string; body?: string; directoryId?: string; files?: string[]; expectedBranch?: string; }
+export type DirectPublishingDirectory = import("../../../../src/core/control-room.js").DirectPublishingDirectory;
 export interface Approval { id: string; taskId: string; title: string; description: string; action: string; }
 export interface Alert { id: string; level: "warning" | "info" | "error"; title: string; message: string; }
 export type ProviderUsageSource = "codex_account" | "eleazar_executions" | "unavailable";
@@ -81,7 +83,7 @@ export interface ProviderPreferences { enabled: boolean; automatic: boolean; exe
 export type ProviderPreferencesPatch = Partial<ProviderPreferences>;
 /** Result of opening and closing one session of the provider, without a prompt. */
 export interface ProviderVerification { connected: boolean; authenticated: boolean | null; detail: string; models: Array<{ id: string; name: string }>; defaultModel: string | null; checkedAt: string; }
-export interface ProviderStatus { provider: string; label: string; available: boolean; authenticated: boolean | null; version: string | null; detail: string; executable: { path: string; source: string } | null; transport: "acp" | "legacy"; roles: { implementer: boolean; reviewer: boolean }; login: { command: string; hint: string }; preferences: ProviderPreferences; verification: ProviderVerification | null; fetchedAt: string; usage: ProviderUsageStatus; }
+export interface ProviderStatus { editPolicies?: readonly EditPolicy[]; provider: string; label: string; available: boolean; authenticated: boolean | null; version: string | null; detail: string; executable: { path: string; source: string } | null; transport: "acp" | "legacy"; roles: { implementer: boolean; reviewer: boolean }; login: { command: string; hint: string }; preferences: ProviderPreferences; verification: ProviderVerification | null; fetchedAt: string; usage: ProviderUsageStatus; }
 export interface ControlRoomSnapshot { projects: Project[]; tasks: Task[]; runs: Run[]; logs: LogEntry[]; approvals: Approval[]; alerts: Alert[]; actions?: TaskOutboundAction[]; pullRequests?: TaskPullRequest[]; }
 /** New state of a project: directories with an `id` are kept (path fixed), the others are added, missing ones removed. */
 export interface UpdateProjectInput { name: string; isolation?: ProjectIsolation; directories: Array<{ id?: string; name?: string; path?: string }>; }
@@ -140,10 +142,11 @@ export interface ControlRoomClient {
   /** Keeps one attempt and sets the other finished ones aside. */
   chooseComparisonAttempt(comparisonId: string, taskId: string): Promise<Task[]>;
   /** Continues a failed or interrupted turn with the same agent, reloading its session when possible. */
-  resumeTask(taskId: string): Promise<Task>;
+  resumeTask(taskId: string, editPolicy?: EditPolicy): Promise<Task>;
   /** Starts another turn on a finished task, in the same folder or worktree. */
-  sendTaskMessage(taskId: string, prompt: string): Promise<Task>;
+  sendTaskMessage(taskId: string, prompt: string, editPolicy?: EditPolicy): Promise<Task>;
   requestTaskAction(taskId: string, input: OutboundActionInput): Promise<TaskOutboundAction>;
+  getDirectPublishing?(taskId: string): Promise<DirectPublishingDirectory[]>;
   decideTaskAction(actionId: string, decision: "approve" | "reject"): Promise<TaskOutboundAction>;
   removeTaskWorktrees(taskId: string): Promise<Task>;
   /** Re-reads pull requests from GitHub: one task, or every task with a pushed branch. */

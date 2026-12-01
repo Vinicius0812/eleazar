@@ -14,7 +14,7 @@ const statusLabel: Record<TaskOutboundAction["status"], string> = { pending: "Ag
  * Commit, push and pull request for a task that owns a branch. Requesting an action only
  * records what it would do; it runs after the operator approves that record.
  */
-export function TaskPublishing({ task, actions, pullRequests = [], busy, locked, onRequest, onDecide, onRemoveWorktree, onRefreshPullRequests, onSuggest }: {
+export function TaskPublishing({ task, actions, pullRequests = [], busy, locked, onRequest, onDecide, onRemoveWorktree, onRefreshPullRequests, onSuggest, direct = false, commitDisabled = false, pushDisabled = false, pushRemote = "origin" }: {
   task: Task;
   actions: TaskOutboundAction[];
   pullRequests?: TaskPullRequest[];
@@ -26,6 +26,10 @@ export function TaskPublishing({ task, actions, pullRequests = [], busy, locked,
   onRemoveWorktree(): void;
   onRefreshPullRequests?(): void;
   onSuggest?(): Promise<CommitSuggestion>;
+  direct?: boolean;
+  commitDisabled?: boolean;
+  pushDisabled?: boolean;
+  pushRemote?: string | null;
 }) {
   const [draft, setDraft] = useState<OutboundActionKind | null>(null);
   const [dismissedPush, setDismissedPush] = useState<string | null>(null);
@@ -52,7 +56,7 @@ export function TaskPublishing({ task, actions, pullRequests = [], busy, locked,
         <GitBranch size={16} aria-hidden="true" />
         <h2 id="task-publishing-title">Publicação</h2>
       </div>
-      <p className="task-publishing-branch">Branch da tarefa: <code>{task.branch}</code></p>
+      <p className="task-publishing-branch">{direct ? "Branch atual da pasta" : "Branch da tarefa"}: <code>{task.branch}</code></p>
       {pullRequests.map((pullRequest) => (
         <div key={pullRequest.directoryId} className="task-pull-request">
           <GitPullRequest size={15} aria-hidden="true" />
@@ -82,11 +86,11 @@ export function TaskPublishing({ task, actions, pullRequests = [], busy, locked,
             <button className="secondary" disabled={busy} onClick={() => onDecide(pending.id, "reject")}>Rejeitar</button>
           </div>
         </div>
-      ) : draft === "commit" ? <CommitAssistant key={task.id} branch={task.branch ?? ""} disabled={busy || locked} onSuggest={onSuggest}
+      ) : draft === "commit" ? <CommitAssistant key={task.id} branch={task.branch ?? ""} disabled={busy || locked || commitDisabled} onSuggest={onSuggest}
         onCancel={() => setDraft(null)} onReview={onRequest} /> : draft ? (
         <form className="task-publishing-form" onSubmit={submit}>
           <strong>{kindLabel[draft]}</strong>
-          {draft === "push" ? <p>A branch da tarefa será enviada para o remoto <code>origin</code>.</p> : <>
+          {draft === "push" ? <p>A branch será enviada para o remoto <code>{pushRemote ?? "origin não configurado"}</code>.</p> : <>
             <label>Título do pull request<input name="title" required maxLength={200} /></label>
             <label>Descrição (opcional)<textarea name="body" rows={3} /></label>
           </>}
@@ -102,9 +106,9 @@ export function TaskPublishing({ task, actions, pullRequests = [], busy, locked,
             <button className="secondary" disabled={busy || locked} onClick={() => setDraft("push")}>Revisar push</button>
             <button className="text-button" disabled={busy} onClick={() => setDismissedPush(latest.id)}>Agora não</button>
           </div>}
-          {(Object.keys(kindLabel) as OutboundActionKind[]).map((kind) =>
-            <button key={kind} className="secondary" disabled={busy || locked} onClick={() => setDraft(kind)}>{kindLabel[kind]}</button>)}
-          <button className="text-button" disabled={busy || locked} onClick={onRemoveWorktree}>Remover worktree</button>
+          {(Object.keys(kindLabel) as OutboundActionKind[]).filter((kind) => !direct || kind !== "pull_request").map((kind) =>
+            <button key={kind} className="secondary" disabled={busy || locked || (kind === "commit" && commitDisabled) || (kind === "push" && pushDisabled)} onClick={() => setDraft(kind)}>{kindLabel[kind]}</button>)}
+          {!direct && <button className="text-button" disabled={busy || locked} onClick={onRemoveWorktree}>Remover worktree</button>}
         </div>
       )}
       {locked && <p className="task-publishing-note">Disponível quando o agente terminar o turno.</p>}

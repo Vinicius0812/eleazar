@@ -15,12 +15,19 @@ export function createHttpControlRoomClient(baseUrl = apiBase): ControlRoomClien
   async function request<T>(path: string, init?: RequestInit): Promise<T> {
     const response = await fetch(`${baseUrl}${path}`, { ...init, headers: { "content-type": "application/json", ...(init?.headers ?? {}) } });
     const body: unknown = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(errorMessage(body, response.status));
+    if (!response.ok) throw Object.assign(new Error(errorMessage(body, response.status)), { status: response.status });
     return body as T;
   }
   return {
     suggestCommit(taskId: string) {
       return request<import("./contracts.js").CommitSuggestion>(`/tasks/${encodeURIComponent(taskId)}/commit-suggestion`, { method: "POST", body: "{}" });
+    },
+    async getDirectPublishing(taskId: string) {
+      try { return await request<import("./contracts.js").DirectPublishingDirectory[]>(`/tasks/${encodeURIComponent(taskId)}/direct-publishing`); }
+      catch (error) {
+        if (error instanceof Error && "status" in error && error.status === 404 && /Rota n[aã]o encontrada/i.test(error.message)) throw new Error("A API local do Eleazar está desatualizada. O painel já recebeu a nova versão, mas o servidor ainda não. Quando não houver tarefas ou terminais ativos, reinicie o Eleazar (npm run control-room) e tente novamente.");
+        throw error;
+      }
     },
     async getSnapshot() {
       const snapshot = await request<ApiSnapshot>("/snapshot");
@@ -162,11 +169,11 @@ export function createHttpControlRoomClient(baseUrl = apiBase): ControlRoomClien
     chooseComparisonAttempt(comparisonId, taskId) {
       return request<Task[]>(`/comparisons/${encodeURIComponent(comparisonId)}/choose`, { method: "POST", body: JSON.stringify({ taskId }) });
     },
-    resumeTask(taskId: string) {
-      return request<Task>(`/tasks/${encodeURIComponent(taskId)}/resume`, { method: "POST", body: "{}" });
+    resumeTask(taskId, editPolicy) {
+      return request<Task>(`/tasks/${encodeURIComponent(taskId)}/resume`, { method: "POST", body: JSON.stringify(editPolicy ? { editPolicy } : {}) });
     },
-    sendTaskMessage(taskId: string, prompt: string) {
-      return request<Task>(`/tasks/${encodeURIComponent(taskId)}/messages`, { method: "POST", body: JSON.stringify({ prompt }) });
+    sendTaskMessage(taskId, prompt, editPolicy) {
+      return request<Task>(`/tasks/${encodeURIComponent(taskId)}/messages`, { method: "POST", body: JSON.stringify({ prompt, ...(editPolicy ? { editPolicy } : {}) }) });
     },
     requestTaskAction(taskId: string, input: OutboundActionInput) {
       return request<TaskOutboundAction>(`/tasks/${encodeURIComponent(taskId)}/actions`, { method: "POST", body: JSON.stringify(input) });

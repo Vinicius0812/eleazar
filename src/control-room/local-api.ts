@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 
 import { ControlRoomService, isTaskPriority } from "../core/control-room-service.js";
 import { outboundActionKinds, taskActions, taskStatuses, type OutboundActionKind, type ProjectIsolation, type ProviderPreferencesPatch, type TaskAction, type TaskPriority, type TaskStatus } from "../core/control-room.js";
-import { isProviderName, taskKinds } from "../core/contracts.js";
+import { isProviderName, taskKinds, type EditPolicy } from "../core/contracts.js";
 import type { ControlRoomTaskExecutor } from "./task-executor.js";
 import type { ProviderStatusService } from "./provider-status.js";
 import type { OutboundActionService } from "../core/outbound-actions.js";
@@ -286,7 +286,7 @@ async function route(service: ControlRoomService, executor: ControlRoomTaskExecu
     if (provider !== "auto" && !isProviderName(provider)) throw new Error("Provedor invalido.");
     const model = optionalString(body, "model");
     const sessionId = optionalString(body, "sessionId");
-    return json(response, 202, await executor.start(executeMatch[1], provider === "auto" ? undefined : provider, model, sessionId));
+    return json(response, 202, await executor.start(executeMatch[1], provider === "auto" ? undefined : provider, model, sessionId, undefined, turnEditPolicy(body)));
   }
   const messageMatch = /^\/api\/control-room\/tasks\/([^/]+)\/messages$/.exec(url.pathname);
   if (method === "POST" && messageMatch?.[1]) {
@@ -294,7 +294,7 @@ async function route(service: ControlRoomService, executor: ControlRoomTaskExecu
     const body = await readBody(request);
     const provider = optionalString(body, "provider");
     if (provider !== undefined && !isProviderName(provider)) throw new Error("Provedor invalido.");
-    return json(response, 202, await executor.continueTask(messageMatch[1], stringField(body, "prompt"), provider, optionalString(body, "model")));
+    return json(response, 202, await executor.continueTask(messageMatch[1], stringField(body, "prompt"), provider, optionalString(body, "model"), turnEditPolicy(body)));
   }
   if (method === "POST" && url.pathname === "/api/control-room/comparisons") {
     if (!executor) throw new Error("Executor de provedores nao configurado neste host local.");
@@ -333,8 +333,8 @@ async function route(service: ControlRoomService, executor: ControlRoomTaskExecu
   const resumeMatch = /^\/api\/control-room\/tasks\/([^/]+)\/resume$/.exec(url.pathname);
   if (method === "POST" && resumeMatch?.[1]) {
     if (!executor) throw new Error("Executor de provedores nao configurado neste host local.");
-    await readBody(request);
-    return json(response, 202, await executor.resume(decodeURIComponent(resumeMatch[1])));
+    const body = await readBody(request);
+    return json(response, 202, await executor.resume(decodeURIComponent(resumeMatch[1]), turnEditPolicy(body)));
   }
   const worktreeMatch = /^\/api\/control-room\/tasks\/([^/]+)\/worktrees\/remove$/.exec(url.pathname);
   if (method === "POST" && worktreeMatch?.[1]) {
@@ -348,13 +348,21 @@ async function route(service: ControlRoomService, executor: ControlRoomTaskExecu
     return json(response, 200, await suggestions.suggest(decodeURIComponent(suggestionMatch[1])));
   }
   const taskActionsMatch = /^\/api\/control-room\/tasks\/([^/]+)\/actions$/.exec(url.pathname);
+  const directPublishingMatch = /^\/api\/control-room\/tasks\/([^/]+)\/direct-publishing$/.exec(url.pathname);
+  if (method === "GET" && directPublishingMatch?.[1]) {
+    if (!actions) throw new Error("Acoes de saida nao configuradas neste host local.");
+    return json(response, 200, await actions.directDirectories(decodeURIComponent(directPublishingMatch[1])));
+  }
   if (taskActionsMatch?.[1] && (method === "GET" || method === "POST")) {
     if (!actions) throw new Error("Acoes de saida nao configuradas neste host local.");
     if (method === "GET") return json(response, 200, actions.list(taskActionsMatch[1]));
     const body = await readBody(request); const kind = stringField(body, "kind");
     if (!outboundActionKinds.includes(kind as OutboundActionKind)) throw new Error("Acao de saida invalida.");
     const title = optionalString(body, "title"); const text = optionalString(body, "body");
-    return json(response, 201, await actions.request(taskActionsMatch[1], { kind: kind as OutboundActionKind, ...(title ? { title } : {}), ...(text ? { body: text } : {}) }));
+    const directoryId = optionalString(body, "directoryId");
+    const expectedBranch = optionalString(body, "expectedBranch");
+    const files = body.files === undefined ? undefined : arrayOfStrings(body.files, "files");
+    return json(response, 201, await actions.request(taskActionsMatch[1], { kind: kind as OutboundActionKind, ...(title ? { title } : {}), ...(text ? { body: text } : {}), ...(directoryId ? { directoryId } : {}), ...(files ? { files } : {}), ...(expectedBranch ? { expectedBranch } : {}) }));
   }
   const decisionMatch = /^\/api\/control-room\/actions\/([^/]+)\/decision$/.exec(url.pathname);
   if (method === "POST" && decisionMatch?.[1]) {
@@ -463,6 +471,12 @@ async function readBody(request: IncomingMessage, limit = 1_000_000): Promise<Re
   text += decoder.decode();
   try { const parsed: unknown = JSON.parse(text || "{}"); if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error(); return parsed as Record<string, unknown>; }
   catch { throw new Error("Corpo JSON invalido."); }
+}
+function turnEditPolicy(body: Record<string, unknown>): EditPolicy {
+  if (["additionalDirectories", "additionalRoots", "extraDirectories", "scopeRoots", "scopePath", "scope", "expandedScope", "roots", "directoryIds", "managedWorktreeRoots"].some((key) => Object.hasOwn(body, key))) throw new Error("Ampliação de escopo por turno indisponível: os locks e a atribuição de arquivos só cobrem os diretórios já aprovados na tarefa.");
+  if (body.editPolicy === undefined) return "scope";
+  if (body.editPolicy !== "scope" && body.editPolicy !== "review") throw new Error("Política de edição inválida.");
+  return body.editPolicy;
 }
 function stringField(body: Record<string, unknown>, name: string): string { const value = optionalString(body, name); if (!value) throw new Error(`Campo obrigatorio: ${name}`); return value; }
 function optionalString(body: Record<string, unknown>, name: string): string | undefined { const value = body[name]; return typeof value === "string" ? value.trim() : undefined; }

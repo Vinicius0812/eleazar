@@ -41,7 +41,6 @@ import {
   Trash2,
   PlugZap,
   RefreshCw,
-  RotateCcw,
   Search,
   ShieldCheck,
   Terminal,
@@ -68,6 +67,7 @@ import { AgentsPage } from "./components/AgentsPage.js";
 import { CatalogImportDialog } from "./components/CatalogImportDialog.js";
 import { TaskFollowUp } from "./components/TaskFollowUp.js";
 import { TaskPublishing } from "./components/TaskPublishing.js";
+import { DirectTaskPublishing } from "./components/DirectTaskPublishing.js";
 import { TaskBoard } from "./components/TaskBoard.js";
 import { AgentGlyph } from "./components/AgentGlyph.js";
 import { CommandPalette, type CommandItem } from "./components/CommandPalette.js";
@@ -885,22 +885,25 @@ export function App({ client }: { client: ControlRoomClient }) {
                   previousRuns={selectedPreviousRuns}
                    latestLog={selectedRun && latestLogForRun(selectedRun.id)}
                    failure={selectedTask.status === "failed" && selectedRun ? readableRunSummary(selectedRun.summary) : undefined}
-                   followUp={selectedTaskFinished && selectedRun ? <TaskFollowUp busy={busy} resumesSession={selectedRun.transport === "acp" && Boolean(selectedRun.sessionId)}
-                     onSend={(prompt) => void mutate(() => client.sendTaskMessage(selectedTask.id, prompt), "Mensagem enviada ao agente.")} /> : undefined}
+                   followUp={selectedTaskFinished && selectedRun ? <TaskFollowUp key={`${selectedTask.id}:${selectedRun.id}`} busy={busy} resumesSession={selectedRun.transport === "acp" && Boolean(selectedRun.sessionId)}
+                     supportsScope={Boolean(providers.find((item) => item.provider === selectedRun.provider)?.editPolicies?.includes("scope"))}
+                     roots={(data?.projects.find((item) => item.id === selectedTask.projectId)?.directories ?? []).filter((item) => selectedTask.directoryIds.includes(item.id))} worktree={selectedTask.usesWorktree}
+                     {...(selectedTask.status === "failed" && selectedRun.provider ? { onResume: (editPolicy: import("./services/contracts.js").EditPolicy) => void mutate(() => untilPreparing(selectedTask.id, editPolicy === "review" ? client.resumeTask(selectedTask.id, editPolicy) : client.resumeTask(selectedTask.id)), "Execução retomada de onde parou.") } : {})}
+                     onSend={(prompt, editPolicy) => void mutate(() => editPolicy ? client.sendTaskMessage(selectedTask.id, prompt, editPolicy) : client.sendTaskMessage(selectedTask.id, prompt), "Mensagem enviada ao agente.")} /> : undefined}
                    publishing={selectedTask.branch ? <TaskPublishing task={selectedTask} actions={selectedActions} busy={busy} pullRequests={(data?.pullRequests ?? []).filter((item) => item.taskId === selectedTask.id)}
                      onSuggest={() => client.suggestCommit(selectedTask.id)}
                      onRefreshPullRequests={() => void mutate(async () => { const result = await client.refreshPullRequests(selectedTask.id); if (result.warnings[0]) throw new Error(result.warnings[0]); return result; }, "Pull request atualizado.")} locked={!selectedTaskFinished}
                      onRequest={(input) => void mutate(() => client.requestTaskAction(selectedTask.id, input), "Ação registrada. Revise o que será feito e aprove para executar.")}
                      onDecide={(actionId, decision) => void mutate(() => client.decideTaskAction(actionId, decision), decision === "approve" ? "Ação aprovada; confira o resultado abaixo." : "Ação rejeitada.")}
-                     onRemoveWorktree={() => void mutate(() => client.removeTaskWorktrees(selectedTask.id), "Worktree removida; a branch foi mantida.")} /> : undefined}
+                     onRemoveWorktree={() => void mutate(() => client.removeTaskWorktrees(selectedTask.id), "Worktree removida; a branch foi mantida.")} /> : !selectedTask.usesWorktree && client.getDirectPublishing ? <DirectTaskPublishing task={selectedTask} actions={selectedActions} client={client} busy={busy} locked={!selectedTaskFinished}
+                     onRequest={(input) => void mutate(() => client.requestTaskAction(selectedTask.id, input), "Ação registrada. Revise os arquivos e aprove para executar.")}
+                     onDecide={(actionId, decision) => void mutate(() => client.decideTaskAction(actionId, decision), "Decisão registrada; confira o resultado abaixo.")} /> : undefined}
                    actions={<>
                      <a className="secondary" href={fileExplorerHash(selectedTask.id)}><FolderTree size={16} aria-hidden="true" /> Explorar arquivos</a>
                      {selectedTask.comparisonId && <a className="secondary" href={`#/comparisons/${encodeURIComponent(selectedTask.comparisonId)}`}><GitCompare size={16} aria-hidden="true" /> Comparar agentes</a>}
                      {selectedRun && <button className="secondary" onClick={() => openExecution(selectedRun.id)}>{selectedTask.status === "queued" ? "Ver última tentativa" : "Ver detalhes da execução"}</button>}
                      {selectedTask.status === "queued" && <button className="primary" disabled={busy} onClick={() => open({ kind: "execute", task: selectedTask })}><Play size={16} aria-hidden="true" /> Executar tarefa</button>}
                      {selectedApproval && selectedTask.status === "waiting_approval" && <button className="primary" disabled={busy} onClick={() => open({ kind: "approval", approval: selectedApproval })}><ShieldCheck size={16} aria-hidden="true" /> Revisar aprovação</button>}
-                     {selectedTask.status === "failed" && selectedRun?.provider && <button className="primary" disabled={busy} title="Continua com o mesmo agente; retoma a sessão quando o agente permite, ou envia o que foi registrado do turno perdido"
-                       onClick={() => void mutate(() => untilPreparing(selectedTask.id, client.resumeTask(selectedTask.id)), "Execução retomada de onde parou.")}><RotateCcw size={16} aria-hidden="true" /> Retomar de onde parou</button>}
                      {selectedTask.status === "failed" && <button className={selectedRun?.provider ? "secondary" : "primary"} disabled={busy} onClick={() => void mutate(() => client.retryTask(selectedTask.id), "Tarefa reenfileirada.")}><RefreshCw size={16} aria-hidden="true" /> {busy ? "Reenfileirando…" : "Reenfileirar tarefa"}</button>}
                      {selectedTask.status === "completed" && <button className="primary" disabled={busy} onClick={() => open({ kind: "related", task: selectedTask })}><Plus size={16} aria-hidden="true" /> Criar tarefa relacionada</button>}
                    </>}
@@ -1526,7 +1529,7 @@ export function App({ client }: { client: ControlRoomClient }) {
                 A execução usa uma sessão já autenticada do provedor. O resultado e os logs ficarão no histórico desta tarefa.
               </p>
               {providersError && <div className="error" role="alert">Não foi possível consultar os provedores: {providersError}</div>}
-              <ExecutionLaunchFields launch={launch} busy={busy} />
+              <ExecutionLaunchFields launch={launch} busy={busy} roots={(data?.projects.find((item) => item.id === dialog.task.projectId)?.directories ?? []).filter((item) => dialog.task.directoryIds.includes(item.id))} worktree={dialog.task.usesWorktree} />
               <div className="form-actions">
                 <button type="button" className="secondary" disabled={busy} onClick={() => setDialog(null)}>Cancelar</button>
                 <button className="primary" disabled={busy} onClick={() => void mutate(() => {

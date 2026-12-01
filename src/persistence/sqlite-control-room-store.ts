@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync } from "node:fs";
-import { dirname } from "node:path";
+import { mkdirSync, realpathSync } from "node:fs";
+import { dirname, resolve, sep } from "node:path";
 
 import Database from "better-sqlite3";
 
@@ -102,6 +102,7 @@ export class SqliteControlRoomStore implements ControlRoomStore {
       || Boolean(this.#db.prepare("SELECT 1 FROM tasks WHERE target_directory_id = ? LIMIT 1").get(directoryId));
   }
   hasActiveDispatchForDirectories(directoryIds: readonly string[], excludingTaskId?: string): boolean {
+    directoryIds = this.sharedDirectoryIds(directoryIds);
     if (!directoryIds.length) return false;
     const placeholders = directoryIds.map(() => "?").join(", ");
     const exclusion = excludingTaskId ? "AND t.id <> ?" : "";
@@ -110,6 +111,16 @@ export class SqliteControlRoomStore implements ControlRoomStore {
       AND (t.status IN ('planning', 'running') OR (t.status = 'waiting_approval' AND t.dispatch_lease IS NOT NULL)) ${exclusion} LIMIT 1`)
       .get(...directoryIds, ...(excludingTaskId ? [excludingTaskId] : []));
     return Boolean(row);
+  }
+  hasActivePublicationForDirectories(directoryIds: readonly string[], excludingActionId?: string): boolean {
+    const shared = this.sharedDirectoryIds(directoryIds);
+    return this.listOutboundActions().some((action) => action.id !== excludingActionId && (action.status === "pending" || action.status === "running") && action.targets.some((target) => target.direct && shared.includes(target.directoryId)));
+  }
+  private sharedDirectoryIds(ids: readonly string[]): string[] {
+    const directories = this.listProjects().flatMap((project) => project.directories);
+    const canonical = (path: string) => { try { path = realpathSync(path); } catch { path = resolve(path); } return process.platform === "win32" ? path.toLowerCase() : path; };
+    const paths = new Set(directories.filter((directory) => ids.includes(directory.id)).map((directory) => canonical(directory.path)));
+    return directories.filter((directory) => { const path = canonical(directory.path); return [...paths].some((other) => path === other || path.startsWith(other + sep) || other.startsWith(path + sep)); }).map((directory) => directory.id);
   }
   createTask(task: ControlRoomTask): void {
     this.#db.transaction(() => {
@@ -164,6 +175,7 @@ export class SqliteControlRoomStore implements ControlRoomStore {
       const fromStatus = attempt.transition.fromStatus;
       if (!current || current.status !== fromStatus || !["queued", "completed", "failed"].includes(fromStatus)) return null;
       if (!attempt.usesWorktree && this.hasActiveDispatchForDirectories(current.directoryIds, taskId)) return null;
+      if (!attempt.usesWorktree && this.hasActivePublicationForDirectories(current.directoryIds)) return null;
       const claimed = { ...current, status: "planning" as const, usesWorktree: attempt.usesWorktree, dispatchLease: attempt.leaseId, updatedAt: attempt.transition.createdAt };
       const result = this.#db.prepare(`UPDATE tasks SET status = @status, uses_worktree = @usesWorktree, dispatch_lease = @dispatchLease, updated_at = @updatedAt
         WHERE id = @id AND status = @fromStatus AND dispatch_lease IS NULL`).run({ ...claimed, fromStatus, usesWorktree: claimed.usesWorktree ? 1 : 0 });
@@ -414,10 +426,10 @@ export class SqliteControlRoomStore implements ControlRoomStore {
       : this.#db.prepare("SELECT * FROM task_outbound_actions ORDER BY rowid DESC").all();
     return rows.map(mapOutboundAction).filter(isPresent);
   }
-  updateOutboundAction(id: string, fromStatus: TaskOutboundAction["status"], patch: Pick<TaskOutboundAction, "status"> & Partial<Pick<TaskOutboundAction, "result" | "decidedAt" | "finishedAt">>): TaskOutboundAction | null {
+  updateOutboundAction(id: string, fromStatus: TaskOutboundAction["status"], patch: Pick<TaskOutboundAction, "status"> & Partial<Pick<TaskOutboundAction, "result" | "decidedAt" | "finishedAt" | "targets">>): TaskOutboundAction | null {
     const result = this.#db.prepare(`UPDATE task_outbound_actions SET status = @status, result = COALESCE(@result, result),
-      decided_at = COALESCE(@decidedAt, decided_at), finished_at = COALESCE(@finishedAt, finished_at) WHERE id = @id AND status = @fromStatus`)
-      .run({ id, fromStatus, status: patch.status, result: patch.result ?? null, decidedAt: patch.decidedAt ?? null, finishedAt: patch.finishedAt ?? null });
+      targets_json = COALESCE(@targetsJson, targets_json), decided_at = COALESCE(@decidedAt, decided_at), finished_at = COALESCE(@finishedAt, finished_at) WHERE id = @id AND status = @fromStatus`)
+      .run({ id, fromStatus, status: patch.status, result: patch.result ?? null, targetsJson: patch.targets ? JSON.stringify(patch.targets) : null, decidedAt: patch.decidedAt ?? null, finishedAt: patch.finishedAt ?? null });
     return result.changes === 1 ? this.getOutboundAction(id) : null;
   }
 

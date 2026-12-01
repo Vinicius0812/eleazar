@@ -1,5 +1,8 @@
 /** Stable provider id. Which ids exist is decided by the descriptors registered in the host. */
 export type ProviderName = string;
+/** Applies only to the current turn and never grants persistent provider permissions. */
+export type EditPolicy = "scope" | "review";
+export interface ScopedEditDecision { decision: "approve" | "deny" | "manual"; reason: string; locations: string[]; }
 
 /** Shape of a provider id; `auto` is reserved for the router. */
 export function isProviderName(value: string): value is ProviderName {
@@ -30,6 +33,7 @@ export interface TokenUsage {
 
 /** Everything the core needs to know about a provider; how it is launched stays in the adapters. */
 export interface ProviderDescriptor {
+  editPolicies?: readonly EditPolicy[];
   id: ProviderName;
   label: string;
   transport: "acp" | "legacy";
@@ -85,6 +89,9 @@ export interface AgentVerification {
 }
 
 export interface AgentRunRequest {
+  editPolicy?: EditPolicy;
+  /** Provisioned by the host store, never accepted from a client execution payload. */
+  managedWorktreeRoots?: readonly string[];
   /** Text-only helpers must fail closed when a provider cannot disable its tools. */
   tools?: "deny";
   prompt: string;

@@ -535,6 +535,17 @@ function conflict(message: string): Error {
 }
 function visibleAgentPayload(update: AgentUpdate): Record<string, unknown> | null {
   const value = update.payload;
+  if (update.kind === "edit_policy" || update.kind === "permission_auto_decision") {
+    if (value.mode !== "scope" && value.mode !== "review") return null;
+    const paths = (raw: unknown) => Array.isArray(raw) ? raw.slice(0, 20).filter((path): path is string => typeof path === "string" && path.length <= 500) : [];
+    if (update.kind === "edit_policy") return { mode: value.mode, roots: Array.isArray(value.roots) ? value.roots.filter((root): root is string => typeof root === "string" && root.length <= 4_096) : [], scopeExpansion: false };
+    if (value.decision !== "approved" && value.decision !== "denied") return null;
+    return { mode: value.mode, decision: value.decision, locations: paths(value.locations),
+      toolCallId: typeof value.toolCallId === "string" ? value.toolCallId.slice(0, 200) : "",
+      toolName: value.toolName === "Edit" || value.toolName === "Write" ? value.toolName : "Ferramenta não elegível",
+      optionId: value.decision === "approved" && typeof value.optionId === "string" ? value.optionId.slice(0, 200) : null,
+      reason: typeof value.reason === "string" ? value.reason.slice(0, 300) : "Decisão de política do turno." };
+  }
   if (update.kind === "agent_message_chunk" || update.kind === "user_message_chunk") {
     const content = value.content;
     if (content && typeof content === "object" && "type" in content && content.type === "text" && "text" in content && typeof content.text === "string") {

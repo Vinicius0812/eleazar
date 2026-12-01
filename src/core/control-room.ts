@@ -99,6 +99,25 @@ export interface OutboundActionTarget {
   /** First changed paths, capped for display. */
   files: string[];
   commitsAhead: number;
+  direct?: DirectGitSnapshot;
+}
+
+export interface DirectGitSnapshot {
+  root: string;
+  head: string;
+  tree: string | null;
+  remoteFingerprint: string | null;
+  commit?: string;
+}
+
+export interface DirectPublishingDirectory {
+  directoryId: string;
+  directoryName: string;
+  path: string;
+  branch: string;
+  remote: string | null;
+  files: string[];
+  error?: string;
 }
 
 /** A commit, push or pull request that leaves the worktree only after explicit approval. */
@@ -214,6 +233,7 @@ export interface ProviderQuotaStatus {
   state: "ok" | "low" | "exhausted";
 }
 export interface ProviderStatus {
+  editPolicies?: readonly import("./contracts.js").EditPolicy[];
   provider: ProviderName;
   label: string;
   available: boolean;
@@ -420,6 +440,7 @@ export interface ControlRoomStore {
   /** True when a task scope, worktree or recorded file still points at the directory. */
   isDirectoryInUse(directoryId: string): boolean;
   hasActiveDispatchForDirectories(directoryIds: readonly string[], excludingTaskId?: string): boolean;
+  hasActivePublicationForDirectories(directoryIds: readonly string[], excludingActionId?: string): boolean;
   createTask(task: ControlRoomTask): void;
   getTask(id: string): ControlRoomTask | null;
   listTasks(projectId?: string): ControlRoomTask[];
@@ -477,11 +498,16 @@ export interface ControlRoomStore {
   listTaskTemplates(): TaskTemplate[];
   /** True when a template was removed. */
   deleteTaskTemplate(id: string): boolean;
-  updateOutboundAction(id: string, fromStatus: OutboundActionStatus, patch: Pick<TaskOutboundAction, "status"> & Partial<Pick<TaskOutboundAction, "result" | "decidedAt" | "finishedAt">>): TaskOutboundAction | null;
+  updateOutboundAction(id: string, fromStatus: OutboundActionStatus, patch: Pick<TaskOutboundAction, "status"> & Partial<Pick<TaskOutboundAction, "result" | "decidedAt" | "finishedAt" | "targets">>): TaskOutboundAction | null;
 }
 
 /** Runs the Git/GitHub side of an approved outbound action. Implementations never print credentials. */
 export interface RepositoryPublisher {
+  direct?: {
+    inspect(path: string, files?: readonly string[]): Promise<DirectPublishingDirectory & { snapshot: DirectGitSnapshot }>;
+    commit(target: OutboundActionTarget, message: string): Promise<string>;
+    push(target: OutboundActionTarget): Promise<string>;
+  };
   inspect(worktree: TaskWorktree): Promise<{ remote: string | null; changedFiles: number; files: string[]; commitsAhead: number }>;
   commit(worktree: TaskWorktree, message: string): Promise<string>;
   push(worktree: TaskWorktree): Promise<string>;

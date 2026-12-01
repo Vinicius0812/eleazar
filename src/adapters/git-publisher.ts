@@ -1,6 +1,7 @@
 import type { RepositoryPublisher, TaskWorktree } from "../core/control-room.js";
 import { gitEnvironment } from "../core/git-environment.js";
 import { runProcess, type ProcessResult } from "./process-runner.js";
+import { DirectGitPublisher } from "./direct-git-publisher.js";
 
 export type CommandRunner = (command: string, args: readonly string[], cwd: string, timeoutMs: number) => Promise<ProcessResult>;
 
@@ -11,6 +12,7 @@ const maxListedFiles = 50;
  * with those tools: this adapter never reads tokens and strips credentials from anything it returns.
  */
 export class GitRepositoryPublisher implements RepositoryPublisher {
+  readonly direct = new DirectGitPublisher();
   constructor(private readonly run: CommandRunner = runCommand) {}
 
   async inspect(worktree: TaskWorktree): Promise<{ remote: string | null; changedFiles: number; files: string[]; commitsAhead: number }> {

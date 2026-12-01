@@ -51,6 +51,7 @@ export class ProviderStatusService {
         version: item.version ?? null, detail: item.detail,
         executable: item.executablePath ? { path: item.executablePath, source: item.executableSource ?? "path" } : null,
         transport: descriptor.transport, roles: descriptor.roles,
+        ...(descriptor.editPolicies ? { editPolicies: descriptor.editPolicies } : {}),
         login: { command: descriptor.loginCommand, hint: descriptor.loginHint },
         preferences: registry.preferences(item.provider),
         verification: verification && { connected: verification.connected, authenticated: verification.authenticated, detail: verification.detail,

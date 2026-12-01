@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
 
-import type { AcpProvider, ControlRoomClient, ExecuteOptions, ExecutionProvider, ProviderConfig, ProviderStatus, Run, Task } from "../services/contracts.js";
+import type { AcpProvider, ControlRoomClient, EditPolicy, ExecuteOptions, ExecutionProvider, ProviderConfig, ProviderStatus, Run, Task } from "../services/contracts.js";
 
 type LoadedCatalog = { key: string; config: ProviderConfig | null; error: string };
 type Choice = { key: string; model: string; resume: boolean };
 
 const failureText = (reason: unknown) => reason instanceof Error ? reason.message : "Falha inesperada.";
-const sameScope = (a: Task, b: Task) => a.projectId === b.projectId && a.targetDirectoryId === b.targetDirectoryId && a.directoryIds.join("\0") === b.directoryIds.join("\0");
+const sameScope = (a: Task, b: Task) => a.projectId === b.projectId && a.targetDirectoryId === b.targetDirectoryId && a.directoryIds.join("\0") === b.directoryIds.join("\0") && a.usesWorktree === b.usesWorktree && (!a.usesWorktree || a.id === b.id);
 
 /**
  * State of the "Executar" dialog for ACP providers: the provider choice,
@@ -19,6 +19,7 @@ const sameScope = (a: Task, b: Task) => a.projectId === b.projectId && a.targetD
  */
 export function useExecutionLaunch(client: ControlRoomClient, runs: Run[], tasks: Task[], task: Task | null, providers: ProviderStatus[]) {
   const [provider, setProvider] = useState<ExecutionProvider>("auto");
+  const [editPolicy, setEditPolicy] = useState<EditPolicy>("scope");
   const [loaded, setLoaded] = useState<LoadedCatalog | null>(null);
   const [choice, setChoice] = useState<Choice>({ key: "", model: "", resume: false });
   const chosen = providers.find((item) => item.provider === provider) ?? null;
@@ -52,20 +53,21 @@ export function useExecutionLaunch(client: ControlRoomClient, runs: Run[], tasks
   const canOfferResume = Boolean(resumableRun) && status === "ready" && config?.capabilities?.loadSession === true;
   const resume = canOfferResume && selected.resume;
 
-  const reset = useCallback(() => { setProvider("auto"); setChoice({ key: "", model: "", resume: false }); }, []);
+  const reset = useCallback(() => { setProvider("auto"); setEditPolicy("scope"); setChoice({ key: "", model: "", resume: false }); }, []);
   /** Changing the provider always discards the model and resume choice made for the previous one. */
   const changeProvider = (next: ExecutionProvider) => { setProvider(next); setChoice({ key: "", model: "", resume: false }); };
   return {
     /** Providers the operator can pick: enabled and able to implement. */
     choices: providers.filter((item) => item.preferences.enabled && item.roles.implementer),
     chosen,
+    editPolicy, setEditPolicy,
     provider, setProvider: changeProvider, acp, status, config, error: catalog?.error ?? "", reset,
     model, setModel: (value: string) => key && setChoice({ ...selected, key, model: value }),
     resumableRun: canOfferResume ? resumableRun : undefined, resume,
     setResume: (value: boolean) => key && setChoice({ ...selected, key, resume: value }),
     /** Options for POST execute: only a catalogued model and an explicitly requested session. */
     options(): ExecuteOptions {
-      return { ...(model ? { model } : {}), ...(resume && resumableRun?.sessionId ? { sessionId: resumableRun.sessionId } : {}) };
+      return { ...(model ? { model } : {}), ...(resume && resumableRun?.sessionId ? { sessionId: resumableRun.sessionId } : {}), ...(editPolicy === "review" ? { editPolicy } : {}) };
     }
   };
 }

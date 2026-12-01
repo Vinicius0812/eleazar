@@ -1,4 +1,6 @@
-import type { AgentRunRequest, AgentRunResult, ProviderConfig, ProviderName, RouteDecision } from "../core/contracts.js";
+import type { AgentRunRequest, AgentRunResult, EditPolicy, ProviderConfig, ProviderName, RouteDecision } from "../core/contracts.js";
+import { realpathSync } from "node:fs";
+import { resolve } from "node:path";
 import type { Orchestrator, OrchestratorRun } from "../core/orchestrator.js";
 import type { ProviderRegistry } from "../core/provider-registry.js";
 import { ControlRoomService } from "../core/control-room-service.js";
@@ -90,18 +92,18 @@ export class ControlRoomTaskExecutor {
    * Sends another message to a task whose last turn finished. The turn reuses the task's
    * worktree (or folder) and resumes the previous ACP session when the agent supports it.
    */
-  async continueTask(taskId: string, message: string, preferredProvider?: ProviderName, model?: string): Promise<ControlRoomTask> {
+  async continueTask(taskId: string, message: string, preferredProvider?: ProviderName, model?: string, editPolicy: EditPolicy = "scope"): Promise<ControlRoomTask> {
     if (!message.trim()) throw new Error("Escreva a mensagem para o agente.");
     const provider = preferredProvider ?? this.lastProvider(taskId);
     const sessionId = await this.resumableSession(taskId, provider);
-    return this.start(taskId, provider, model, sessionId, message.trim());
+    return this.start(taskId, provider, model, sessionId, message.trim(), editPolicy);
   }
 
   /**
    * Continues a turn that died: same provider and, when the agent can reload it, the same ACP
    * session. Without the session, the message carries what was recorded of the lost turn.
    */
-  async resume(taskId: string): Promise<ControlRoomTask> {
+  async resume(taskId: string, editPolicy: EditPolicy = "scope"): Promise<ControlRoomTask> {
     const task = this.service.getTask(taskId);
     if (!task) throw new Error("Tarefa nao encontrada.");
     if (task.status !== "failed") throw conflict("So e possivel retomar uma tarefa cuja execucao falhou ou foi interrompida.");
@@ -109,7 +111,7 @@ export class ControlRoomTaskExecutor {
     if (!lost?.provider) throw conflict("A ultima tentativa nao chegou a um provedor; execute a tarefa novamente.");
     const sessionId = await this.resumableSession(taskId, lost.provider);
     const events = this.service.store.listExecutionEvents(lost.id);
-    return this.start(taskId, lost.provider, undefined, sessionId, buildResumeMessage(lost, events, sessionId !== undefined));
+    return this.start(taskId, lost.provider, undefined, sessionId, buildResumeMessage(lost, events, sessionId !== undefined), editPolicy);
   }
 
   private lastProvider(taskId: string): ProviderName | undefined {
@@ -123,10 +125,11 @@ export class ControlRoomTaskExecutor {
       execution.sessionId && (execution.status === "completed" || execution.status === "failed"));
     if (!task?.targetDirectoryId || !resumable?.sessionId || !provider || !this.usesAcp(provider)) return undefined;
     const canLoad = await this.providerConfig(provider, task.targetDirectoryId).then((config) => config.capabilities?.loadSession === true, () => false);
-    return canLoad ? resumable.sessionId : undefined;
+    return canLoad && this.authorizedSession(task, provider, resumable.sessionId) ? resumable.sessionId : undefined;
   }
 
-  async start(taskId: string, preferredProvider?: ProviderName, model?: string, sessionId?: string, followUp?: string): Promise<ControlRoomTask> {
+  async start(taskId: string, preferredProvider?: ProviderName, model?: string, sessionId?: string, followUp?: string, editPolicy: EditPolicy = "scope"): Promise<ControlRoomTask> {
+    if (editPolicy !== "scope" && editPolicy !== "review") throw new Error("Política de edição inválida.");
     const task = this.requireStartableTask(taskId, followUp !== undefined);
     const directory = this.requireTargetDirectory(task);
     // The task's agent profile picks the provider and model only when the operator did not.
@@ -145,7 +148,7 @@ export class ControlRoomTaskExecutor {
     if (!route.selected) throw new Error(this.unavailableReason(route, preferredProvider));
     const isAcp = this.usesAcp(route.selected);
     if ((model || sessionId) && !isAcp) throw new Error("Modelo e sessao requerem um provedor ACP.");
-    if (sessionId && !this.authorizedSession(task, route.selected, sessionId)) throw new Error("Sessao ACP nao pertence ao provedor e escopo desta tarefa.");
+    if (sessionId && !this.authorizedSession(task, route.selected, sessionId)) throw new Error("Sessao ACP nao pertence ao provedor e escopo desta tarefa, ou nao possui registro das raizes atuais. Inicie uma sessao nova.");
     if (model) {
       const config = await this.providerConfig(route.selected, directory.id);
       if (!config.models.some((item) => item.id === model)) throw new Error(`Modelo ${route.selected} nao anunciado: ${model}`);
@@ -185,6 +188,8 @@ export class ControlRoomTaskExecutor {
     this.active.set(execution.id, controller);
     this.service.setExecutionMetadata(execution.id, dispatched.dispatchLease, isAcp ? "acp" : "legacy", model ?? null, sessionId);
     const runRequest: AgentRunRequest = { ...workingRequest, signal: controller.signal,
+      editPolicy,
+      ...(worktrees.length ? { managedWorktreeRoots: worktrees.map((item) => item.path) } : {}),
       ...(model ? { model } : {}), ...(sessionId ? { sessionId } : {}),
       ...(isAcp ? { additionalDirectories: directories.filter((item) => item.id !== directory.id).map((item) => item.path),
         onUpdate: (update) => this.service.recordAgentUpdate(execution.id, dispatched.dispatchLease!, update),
@@ -193,6 +198,9 @@ export class ControlRoomTaskExecutor {
           if (!permission) return null;
           return new Promise<string | null>((resolve) => this.pendingPermissions.set(permission.id, { executionId: execution.id, resolve }));
         } } : {}) };
+    if (this.registry.get(route.selected)?.descriptor.editPolicies?.includes(editPolicy)) this.service.recordAgentUpdate(execution.id, dispatched.dispatchLease, {
+      sessionId: sessionId ?? "", kind: "edit_policy", payload: { mode: editPolicy, roots: directories.map((item) => canonicalRoot(item.path)), scopeExpansion: false }
+    });
     void this.runAndPersist(dispatched, runRequest, route.selected, directories, execution.id);
     return dispatched;
   }
@@ -275,11 +283,23 @@ export class ControlRoomTaskExecutor {
     return this.service.listTasks(task.projectId).some((previous) =>
       previous.targetDirectoryId === task.targetDirectoryId &&
       previous.directoryIds.join("\0") === task.directoryIds.join("\0") &&
+      previous.usesWorktree === task.usesWorktree && (!task.usesWorktree || previous.id === task.id) &&
       this.service.store.listExecutions(previous.id).some((execution) => execution.provider === provider &&
         execution.transport === "acp" && execution.sessionId === sessionId &&
-        ["completed", "failed"].includes(execution.status)));
+        ["completed", "failed"].includes(execution.status) && this.sameRecordedRoots(execution.id, task, provider)));
+  }
+  private sameRecordedRoots(executionId: string, task: ControlRoomTask, provider: ProviderName): boolean {
+    if (!this.registry.get(provider)?.descriptor.editPolicies) return true;
+    const recorded = this.service.store.listExecutionEvents(executionId).find((event) => event.kind === "edit_policy");
+    if (!Array.isArray(recorded?.payload.roots) || !recorded.payload.roots.every((root): root is string => typeof root === "string")) return false;
+    const worktrees = this.service.store.listTaskWorktrees(task.id);
+    const roots = this.requireTaskDirectories(task).map((directory) => canonicalRoot(worktrees.find((item) => item.directoryId === directory.id)?.path ?? directory.path)).sort();
+    return [...recorded.payload.roots].map(normalizedRoot).sort().join("\0") === roots.join("\0");
   }
 }
+
+function normalizedRoot(path: string): string { const root = resolve(path); return process.platform === "win32" ? root.toLowerCase() : root; }
+function canonicalRoot(path: string): string { try { return normalizedRoot(realpathSync.native(path)); } catch { return normalizedRoot(path); } }
 
 function conflict(message: string): Error { return Object.assign(new Error(message), { statusCode: 409 }); }
 

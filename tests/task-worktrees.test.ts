@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -14,6 +14,7 @@ import { createLocalControlRoomService } from "../src/control-room/local-service
 import { ControlRoomTaskExecutor, type ControlRoomTaskRunner } from "../src/control-room/task-executor.js";
 import { SqliteControlRoomStore } from "../src/persistence/sqlite-control-room-store.js";
 import { acpRegistry } from "./helpers.js";
+import { formatCommitMessage } from "../src/core/commit-message.js";
 
 const temporaryDirectories: string[] = [];
 const stores: SqliteControlRoomStore[] = [];
@@ -183,7 +184,7 @@ describe("tarefa isolada em worktree", () => {
     expect(runner.requests[1]!.cwd).toBe(folder);
 
     const actions = new OutboundActionService(store, new GitRepositoryPublisher());
-    await expect(actions.request(task.id, { kind: "commit", title: "x" })).rejects.toThrow("roda direto na pasta");
+    await expect(actions.request(task.id, { kind: "commit", title: "x" })).rejects.toThrow();
   });
 
   it("recusa nova mensagem enquanto o turno nao terminou e expoe a rota HTTP", async () => {
@@ -225,6 +226,154 @@ describe("tarefa isolada em worktree", () => {
     expect(existsSync(worktree!.path)).toBe(false);
     expect((await git(repository, ["branch", "--list", worktree!.branch])).trim()).toContain(worktree!.branch);
   });
+});
+
+describe("publicacao direta com selecao", () => {
+  async function directFixture() {
+    const context = await fixture();
+    const project = context.service.registerProject({ name: "Direto", path: context.repository, isolation: "direct" });
+    const task = context.service.createTask({ projectId: project.id, title: "Direto", prompt: "Crie nota.txt" });
+    const executor = new ControlRoomTaskExecutor(context.service, writingRunner("nota.txt"), acpRegistry());
+    await executor.start(task.id, "codex");
+    await vi.waitFor(() => expect(context.store.getTask(task.id)?.status).toBe("completed"), { timeout: 10_000 });
+    const actions = new OutboundActionService(context.store, new GitRepositoryPublisher());
+    const directoryId = project.directories[0]!.id;
+    const branch = (await git(context.repository, ["branch", "--show-current"])).trim();
+    const request = (files: string[], title = "📝 docs: publicação") => actions.request(task.id, { kind: "commit", title, body: `[2026-12-01 14:00] Branch: ${branch}`, directoryId, expectedBranch: branch, files });
+    return { ...context, task, executor, actions, directoryId, branch, request };
+  }
+
+  it("resolve a raiz principal da tarefa no servidor sem escolher outro checkout do projeto composto", async () => {
+    const { service, store, repository } = await fixture();
+    const secondary = (await fixture()).repository;
+    const project = service.registerProject({ name: "Composto", isolation: "direct", directories: [{ name: "API", path: repository }, { name: "Web", path: secondary }] });
+    const primaryId = project.directories[1]!.id;
+    const task = service.createTask({ projectId: project.id, title: "Web", prompt: "Crie nota.txt", targetDirectoryId: primaryId, directoryIds: project.directories.map((directory) => directory.id) });
+    service.transitionTask(task.id, "queued", "operator", "scope approved");
+    await new ControlRoomTaskExecutor(service, writingRunner("nota.txt"), acpRegistry()).start(task.id, "codex");
+    await vi.waitFor(() => expect(store.getTask(task.id)?.status).toBe("completed"), { timeout: 10_000 });
+    const actions = new OutboundActionService(store, new GitRepositoryPublisher());
+    const [root] = await actions.directDirectories(task.id);
+    expect(root).toMatchObject({ directoryId: primaryId, path: await realpath(secondary) });
+    expect(await actions.directDirectories(task.id)).toHaveLength(1);
+    const pending = await actions.request(task.id, { kind: "commit", title: "Web", files: ["nota.txt"], expectedBranch: root!.branch });
+    expect(pending.targets).toMatchObject([{ directoryId: primaryId }]);
+    await actions.decide(pending.id, "reject");
+    await expect(actions.request(task.id, { kind: "commit", title: "API", files: ["nota.txt"], expectedBranch: root!.branch, directoryId: project.directories[0]!.id })).rejects.toThrow("somente a pasta principal");
+    const legacy = { ...store.getTask(task.id)!, id: `legacy-${task.id}`, targetDirectoryId: null, directoryIds: [] };
+    store.createTask(legacy);
+    expect(await actions.directDirectories(legacy.id)).toMatchObject([{ directoryId: project.directories[0]!.id }]);
+  }, 60_000);
+
+  it("commita apenas caminhos literais aprovados, inclusive novos/excluidos, sem incluir staged alheio", async () => {
+    const { repository, service, actions, task, directoryId, branch, request } = await directFixture();
+    await git(repository, ["tag", branch]);
+    await writeFile(join(repository, "alheio.txt"), "staged alheio\n");
+    await git(repository, ["add", "alheio.txt"]);
+    const staged = (await git(repository, ["ls-files", "--stage", "alheio.txt"])).trim();
+    const unusual = "literal [abc] ç.txt";
+    await writeFile(join(repository, unusual), "emoji 📝 e acentuação\n");
+    await rm(join(repository, "README.md"));
+    const message = formatCommitMessage({ type: "fix", scope: "publicação", summary: "corrige seleção", details: ["Preserva alterações alheias"] }, branch, new Date(2026, 11, 1, 14));
+    const before = (await git(repository, ["rev-parse", "HEAD"])).trim();
+    const server = createControlRoomServer(service, undefined, undefined, actions);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    let action: Awaited<ReturnType<typeof actions.request>>;
+    try {
+      const address = server.address(); if (!address || typeof address === "string") throw new Error("Endereco ausente");
+      const base = `http://127.0.0.1:${address.port}/api/control-room/tasks/${task.id}`;
+      expect(await (await fetch(`${base}/direct-publishing`)).json()).toMatchObject([{ directoryId, branch, files: expect.arrayContaining([unusual, "README.md"]) }]);
+      const response = await fetch(`${base}/actions`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ kind: "commit", ...message, expectedBranch: branch, files: [unusual, "README.md"] }) });
+      expect(response.status).toBe(201);
+      action = await response.json() as typeof action;
+    } finally { await new Promise<void>((resolve) => server.close(() => resolve())); }
+    expect(action.targets[0]).toMatchObject({ files: [unusual, "README.md"], branch });
+    expect((await git(repository, ["rev-parse", "HEAD"])).trim()).toBe(before);
+    const completed = await actions.decide(action.id, "approve");
+    expect(completed.status).toBe("completed");
+    expect((await git(repository, ["log", "-1", "--format=%s%n%n%b"])).trim()).toBe(`${message.title}\n\n${message.body}`);
+    expect((await git(repository, ["ls-files", "--stage", "alheio.txt"])).trim()).toBe(staged);
+    expect((await git(repository, ["diff-tree", "--no-commit-id", "--name-only", "-r", "-z", "HEAD"])).split("\0").filter(Boolean).sort()).toEqual(["README.md", unusual].sort());
+    expect(await readFile(join(repository, "nota.txt"), "utf8")).toBe("linha\n");
+    await expect(request([])).rejects.toThrow("Selecione arquivos");
+  }, 60_000);
+
+  it("revalida arquivos/HEAD/branch e libera a pasta apos rejeicao ou falha", async () => {
+    const { repository, actions, store, task, directoryId, branch, request } = await directFixture();
+    const stale = await request(["nota.txt"]);
+    expect(store.hasActivePublicationForDirectories([directoryId])).toBe(true);
+    await writeFile(join(repository, "nota.txt"), "mudou\n");
+    await expect(actions.decide(stale.id, "approve")).resolves.toMatchObject({ status: "failed", result: expect.stringContaining("mudaram") });
+    expect(store.hasActivePublicationForDirectories([directoryId])).toBe(false);
+    await expect(actions.request(task.id, { kind: "commit", title: "x", directoryId, expectedBranch: "branch-antiga", files: ["nota.txt"] })).rejects.toThrow("branch mudou");
+    const changedBranch = await request(["nota.txt"]);
+    await git(repository, ["checkout", "-b", "outra"]);
+    await expect(actions.decide(changedBranch.id, "approve")).resolves.toMatchObject({ status: "failed" });
+    await git(repository, ["checkout", branch]);
+    const rejected = await request(["nota.txt"]);
+    await actions.decide(rejected.id, "reject");
+    expect(store.hasActivePublicationForDirectories([directoryId])).toBe(false);
+    const changedHead = await request(["nota.txt"]);
+    await git(repository, ["commit", "--allow-empty", "-m", "outro trabalho"]);
+    await expect(actions.decide(changedHead.id, "approve")).resolves.toMatchObject({ status: "failed" });
+    await git(repository, ["checkout", "--detach"]);
+    await expect(actions.directDirectories(task.id)).resolves.toMatchObject([{ error: expect.stringContaining("HEAD destacado") }]);
+    await git(repository, ["checkout", branch]);
+    await writeFile(join(repository, ".git", "MERGE_HEAD"), (await git(repository, ["rev-parse", "HEAD"])).trim());
+    await expect(request(["nota.txt"])).rejects.toThrow("merge, rebase ou cherry-pick");
+    await rm(join(repository, ".git", "MERGE_HEAD"));
+  }, 60_000);
+
+  it("mantem hooks e registra divergencia de arvore sem habilitar push", async () => {
+    const { repository, actions, store, task, directoryId, branch, request } = await directFixture();
+    await writeFile(join(repository, "alheio.txt"), "staged\n");
+    await git(repository, ["add", "alheio.txt"]);
+    const staged = (await git(repository, ["ls-files", "--stage", "alheio.txt"])).trim();
+    await writeFile(join(repository, ".git", "hooks", "pre-commit"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    await expect(actions.decide((await request(["nota.txt"])).id, "approve")).resolves.toMatchObject({ status: "failed" });
+    expect((await git(repository, ["ls-files", "--stage", "nota.txt"])).trim()).toBe("");
+    expect((await git(repository, ["ls-files", "--stage", "alheio.txt"])).trim()).toBe(staged);
+    await writeFile(join(repository, ".git", "hooks", "pre-commit"), "#!/bin/sh\nprintf 'hook\\n' > hook.txt\ngit add -- hook.txt\n", { mode: 0o755 });
+    const action = await request(["nota.txt"]);
+    const failed = await actions.decide(action.id, "approve");
+    expect(failed).toMatchObject({ status: "failed", result: expect.stringContaining("Commit ") });
+    expect(failed.result).toContain("push automatico foi bloqueado");
+    expect(store.hasActivePublicationForDirectories([directoryId])).toBe(false);
+    await expect(actions.request(task.id, { kind: "push", directoryId, expectedBranch: branch })).rejects.toThrow("ultimo commit aprovado");
+  }, 60_000);
+
+  it("bloqueia novo dispatch e outra publicacao no checkout compartilhado, inclusive pasta pai", async () => {
+    const { repository, service, actions, store, executor, task, directoryId, request } = await directFixture();
+    const parent = service.registerProject({ name: "Pai", path: join(repository, ".."), isolation: "direct" });
+    expect(store.hasActivePublicationForDirectories(parent.directories.map((item) => item.id))).toBe(false);
+    const pending = await request(["nota.txt"]);
+    expect(store.hasActivePublicationForDirectories(parent.directories.map((item) => item.id))).toBe(true);
+    await expect(executor.continueTask(task.id, "Continue")).rejects.toThrow();
+    expect(store.getTask(task.id)?.dispatchLease).toBeNull();
+    await expect(request(["nota.txt"])).rejects.toThrow("publicacao ocupa");
+    await actions.decide(pending.id, "reject");
+    await executor.continueTask(task.id, "Continue");
+    await vi.waitFor(() => expect(store.getTask(task.id)?.status).toBe("completed"), { timeout: 10_000 });
+    expect(store.hasActiveDispatchForDirectories([directoryId])).toBe(false);
+  }, 60_000);
+
+  it("push envia somente o commit aprovado quando o remoto esta no pai e bloqueia remoto ausente/atrasado", async () => {
+    const { repository, actions, task, directoryId, branch, request } = await directFixture();
+    const remote = await temporary("eleazar-direct-remote-");
+    await git(remote, ["init", "--bare"]); await git(repository, ["remote", "add", "origin", remote]);
+    await git(repository, ["config", "push.followTags", "true"]);
+    await git(repository, ["tag", "-a", "-m", "tag de outro trabalho", "alheia"]);
+    const commit = await actions.decide((await request(["nota.txt"])).id, "approve");
+    expect(commit.status).toBe("completed");
+    const push = () => actions.request(task.id, { kind: "push", directoryId, expectedBranch: branch });
+    await expect(actions.decide((await push()).id, "approve")).resolves.toMatchObject({ status: "failed", result: expect.stringContaining("branch remota deve existir") });
+    await git(repository, ["push", "--no-follow-tags", "origin", `HEAD^:refs/heads/${branch}`]);
+    await expect(actions.decide((await push()).id, "approve")).resolves.toMatchObject({ status: "completed" });
+    expect((await git(remote, ["rev-parse", `refs/heads/${branch}`])).trim()).toBe(commit.targets[0]!.direct!.commit);
+    expect((await git(remote, ["tag", "--list"])).trim()).toBe("");
+    await git(repository, ["commit", "--allow-empty", "-m", "alheio"]);
+    await expect(push()).rejects.toThrow("sem commits posteriores");
+  }, 60_000);
 });
 
 describe("acoes de saida com aprovacao", () => {
