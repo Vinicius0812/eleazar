@@ -18,7 +18,37 @@ export function createHttpControlRoomClient(baseUrl = apiBase): ControlRoomClien
     if (!response.ok) throw Object.assign(new Error(errorMessage(body, response.status)), { status: response.status });
     return body as T;
   }
+  const conversation = (id: string) => `/conversations/${encodeURIComponent(id)}`;
   return {
+    listConversations() { return request<import("./contracts.js").Conversation[]>("/conversations"); },
+    createConversation(input = {}) { return request<import("./contracts.js").Conversation>("/conversations", { method: "POST", body: JSON.stringify(input) }); },
+    getConversation(id) { return request<import("./contracts.js").ConversationDetail>(conversation(id)); },
+    sendConversationMessage(id, text, mode) { return request(`${conversation(id)}/messages`, { method: "POST", body: JSON.stringify({ text, mode }) }); },
+    async cancelConversation(id) { await request<unknown>(`${conversation(id)}/cancel`, { method: "POST", body: "{}" }); },
+    async deleteConversation(id) { await request<unknown>(`${conversation(id)}/delete`, { method: "POST", body: "{}" }); },
+    redirectConversation(id, messageId) { return request(`${conversation(id)}/messages/${encodeURIComponent(messageId)}/redirect`, { method: "POST", body: "{}" }); },
+    executeProposal(id, proposalId, options = {}) { return request(`${conversation(id)}/proposals/${encodeURIComponent(proposalId)}/execute`, { method: "POST", body: JSON.stringify(options) }); },
+    dismissProposal(id, proposalId) { return request(`${conversation(id)}/proposals/${encodeURIComponent(proposalId)}/dismiss`, { method: "POST", body: "{}" }); },
+    linkProposal(id, proposalId, taskId) { return request(`${conversation(id)}/proposals/${encodeURIComponent(proposalId)}/link`, { method: "POST", body: JSON.stringify({ taskId }) }); },
+    async streamConversationEvents(id, options) {
+      const headers: Record<string, string> = { accept: "text/event-stream" };
+      if (options.afterId) headers["last-event-id"] = options.afterId;
+      const response = await fetch(`${baseUrl}${conversation(id)}/events`, { headers, signal: options.signal });
+      if (!response.ok) throw new Error(errorMessage(await response.json().catch(() => ({})), response.status));
+      if (!response.body) throw new Error("A API local nao retornou um fluxo de eventos.");
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      const parser = createSseParser<import("./contracts.js").ConversationEvent>(isConversationEvent);
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          for (const event of parser.push(decoder.decode(value, { stream: true }))) options.onEvent(event);
+        }
+      } finally {
+        await reader.cancel().catch(() => undefined);
+      }
+    },
     suggestCommit(taskId: string) {
       return request<import("./contracts.js").CommitSuggestion>(`/tasks/${encodeURIComponent(taskId)}/commit-suggestion`, { method: "POST", body: "{}" });
     },
@@ -209,6 +239,10 @@ function errorMessage(body: unknown, status: number): string {
  */
 function isExecutionEvent(item: unknown): item is ExecutionEvent {
   const event = item as Partial<ExecutionEvent> | null;
+  return Boolean(event && typeof event.id === "string" && typeof event.kind === "string" && typeof event.sequence === "number" && event.payload && typeof event.payload === "object");
+}
+function isConversationEvent(item: unknown): item is import("./contracts.js").ConversationEvent {
+  const event = item as { id?: unknown; kind?: unknown; sequence?: unknown; payload?: unknown } | null;
   return Boolean(event && typeof event.id === "string" && typeof event.kind === "string" && typeof event.sequence === "number" && event.payload && typeof event.payload === "object");
 }
 function isTerminalEvent(item: unknown): item is TerminalEvent {

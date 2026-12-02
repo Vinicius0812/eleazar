@@ -3,8 +3,10 @@ import { BookmarkPlus, FolderGit2, Play, Trash2 } from "lucide-react";
 
 import type { AgentProfile, CreateTaskInput, Priority, Project, ProviderStatus, Skill, TaskExecuteRequest, TaskTemplate, TaskTemplateInput } from "../services/contracts.js";
 
-export function TaskComposer({ projects, initialProjectId, busy, error, onSubmit, onRegisterProject, agents = [], onCompare, templates = [], onSaveTemplate, onDeleteTemplate, agentProfiles = [], skills = [], providers = [], loadModels }: {
+export function TaskComposer({ projects, initialProjectId, busy, error, onSubmit, onRegisterProject, agents = [], onCompare, templates = [], onSaveTemplate, onDeleteTemplate, agentProfiles = [], skills = [], providers = [], loadModels, draft }: {
   projects: Project[];
+  /** A coordinator proposal opened with Ajustar: the form starts from it. */
+  draft?: { projectId: string; targetDirectoryId: string; directoryIds: string[]; title: string; prompt: string; agent: string } | undefined;
   /** Agents the operator can pick for "Criar e executar"; Automático is always offered. */
   providers?: ProviderStatus[];
   /** Models one agent announces for a folder; omitted, the agent's default model is used. */
@@ -27,11 +29,12 @@ export function TaskComposer({ projects, initialProjectId, busy, error, onSubmit
   onSubmit(input: CreateTaskInput, execute: TaskExecuteRequest | null): void;
   onRegisterProject(): void;
 }) {
-  const initialProject = projects.find((project) => project.id === initialProjectId) ?? projects[0];
-  const initialDirectoryId = initialProject?.directories[0]?.id ?? "";
+  const initialProject = projects.find((project) => project.id === (draft?.projectId ?? initialProjectId)) ?? projects[0];
+  const draftFits = Boolean(draft && initialProject?.id === draft.projectId && initialProject.directories.some((directory) => directory.id === draft.targetDirectoryId));
+  const initialDirectoryId = draftFits ? draft!.targetDirectoryId : initialProject?.directories[0]?.id ?? "";
   const [projectId, setProjectId] = useState(initialProject?.id ?? "");
   const [targetDirectoryId, setTargetDirectoryId] = useState(initialDirectoryId);
-  const [directoryIds, setDirectoryIds] = useState(initialDirectoryId ? [initialDirectoryId] : []);
+  const [directoryIds, setDirectoryIds] = useState(draftFits ? draft!.directoryIds : initialDirectoryId ? [initialDirectoryId] : []);
   const project = projects.find((item) => item.id === projectId) ?? initialProject;
   const target = project?.directories.find((directory) => directory.id === targetDirectoryId) ?? project?.directories[0];
   const additional = project?.directories.filter((directory) => directory.id !== target?.id) ?? [];
@@ -75,7 +78,7 @@ export function TaskComposer({ projects, initialProjectId, busy, error, onSubmit
   const comparable = Boolean(onCompare) && agents.length >= 2 && project?.isolation !== "direct" && Boolean(target?.isGitRepository);
   const comparing = compare && comparable;
   const runnable = providers.filter((item) => item.preferences.enabled && item.roles.implementer);
-  const [runProvider, setRunProvider] = useState("auto");
+  const [runProvider, setRunProvider] = useState(draft?.agent && draft.agent !== "auto" ? draft.agent : "auto");
   const [runModel, setRunModel] = useState("");
   const [models, setModels] = useState<{ key: string; items: Array<{ id: string; name: string }> } | null>(null);
   const chosenProvider = runnable.find((item) => item.provider === runProvider);
@@ -138,12 +141,12 @@ export function TaskComposer({ projects, initialProjectId, busy, error, onSubmit
       )}
       <label className="composer-prompt">
         Solicitação
-        <textarea name="prompt" required maxLength={20000} rows={6} autoFocus onKeyDown={submitOnShortcut} defaultValue={template?.prompt}
+        <textarea name="prompt" required maxLength={20000} rows={6} autoFocus onKeyDown={submitOnShortcut} defaultValue={template?.prompt ?? draft?.prompt}
           placeholder="Descreva o que o agente deve fazer: o objetivo, o contexto e como saber que ficou pronto." />
       </label>
       <label>
         Título
-        <input name="title" maxLength={160} defaultValue={template?.title} placeholder="Opcional: usamos a primeira linha da solicitação" />
+        <input name="title" maxLength={160} defaultValue={template?.title ?? draft?.title} placeholder="Opcional: usamos a primeira linha da solicitação" />
       </label>
       <div className="composer-target">
         <label>

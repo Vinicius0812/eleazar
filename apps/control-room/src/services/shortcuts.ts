@@ -1,18 +1,19 @@
 export type ShortcutAction =
   | "help" | "palette" | "new-task"
-  | "go-overview" | "go-inbox" | "go-tasks" | "go-executions" | "go-projects" | "go-providers"
+  | "go-chat" | "go-inbox" | "go-tasks" | "go-executions" | "go-projects" | "go-providers" | "go-settings"
   | "tab-conversation" | "tab-files" | "tab-publish";
 
 /** Documented in the help dialog, in the order shown there. */
 export const shortcutList: ReadonlyArray<{ keys: string[]; label: string }> = [
   { keys: ["Ctrl", "K"], label: "Buscar tarefas, projetos e telas" },
   { keys: ["/"], label: "Buscar (o mesmo que Ctrl K)" },
-  { keys: ["N"], label: "Nova tarefa" },
+  { keys: ["N"], label: "Nova conversa" },
+  { keys: ["G", "C"], label: "Ir para o chat" },
   { keys: ["G", "I"], label: "Ir para Precisa de você" },
-  { keys: ["G", "O"], label: "Ir para a visão geral" },
-  { keys: ["G", "T"], label: "Ir para a fila de tarefas" },
-  { keys: ["G", "E"], label: "Ir para rodadas" },
+  { keys: ["G", "T"], label: "Ir para tarefas" },
   { keys: ["G", "P"], label: "Ir para projetos" },
+  { keys: ["G", "E"], label: "Ir para o histórico" },
+  { keys: ["G", "S"], label: "Ir para configurações" },
   { keys: ["G", "V"], label: "Ir para agentes" },
   { keys: ["1"], label: "Na tarefa: aba Conversa" },
   { keys: ["2"], label: "Na tarefa: aba Arquivos" },
@@ -22,7 +23,9 @@ export const shortcutList: ReadonlyArray<{ keys: string[]; label: string }> = [
 ];
 
 const afterG: Readonly<Record<string, ShortcutAction>> = {
-  i: "go-inbox", o: "go-overview", t: "go-tasks", e: "go-executions", p: "go-projects", v: "go-providers",
+  c: "go-chat", i: "go-inbox", t: "go-tasks", e: "go-executions", p: "go-projects", v: "go-providers", s: "go-settings",
+  // G O led to the overview, which became the chat.
+  o: "go-chat",
 };
 const single: Readonly<Record<string, ShortcutAction>> = {
   "?": "help", "/": "palette", n: "new-task", "1": "tab-conversation", "2": "tab-files", "3": "tab-publish",

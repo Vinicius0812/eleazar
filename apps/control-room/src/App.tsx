@@ -28,7 +28,8 @@ import {
   Inbox,
   Kanban,
   List,
-  LayoutDashboard,
+  MessageSquare,
+  Settings,
   ListTodo,
   Moon,
   Plus,
@@ -63,6 +64,8 @@ import { ProjectTerminal } from "./components/ProjectTerminal.js";
 import { ProjectList } from "./components/ProjectList.js";
 import { TaskSidePanel } from "./components/TaskSidePanel.js";
 import { SkillsPage } from "./components/SkillsPage.js";
+import { SettingsPage } from "./components/SettingsPage.js";
+import { ChatPage, chatHash, chatRoute } from "./components/ChatPage.js";
 import { AgentsPage } from "./components/AgentsPage.js";
 import { CatalogImportDialog } from "./components/CatalogImportDialog.js";
 import { TaskFollowUp } from "./components/TaskFollowUp.js";
@@ -86,6 +89,7 @@ import type {
   ControlRoomSnapshot,
   CreateTaskInput,
   TaskExecuteRequest,
+  TaskProposal,
   ExecutionDetail,
   ProjectIsolation,
   Project,
@@ -101,19 +105,15 @@ import { priorityOrder } from "./services/contracts.js";
 import { failureHint, readableRunSummary } from "./services/run-messages.js";
 import { isolationLabel as isolationLabels, runStatusLabel as runStatuses, taskStatusLabel as statuses } from "./services/labels.js";
 const priorities = { critical: "Crítica", high: "Alta", normal: "Normal", low: "Baixa" };
-// Grouped by what the operator came to do: act on work, look back at it, or set things up.
-const navigation = [
-  { id: "inbox", label: "Precisa de você", icon: Inbox, group: "Trabalho" },
-  { id: "overview", label: "Visão geral", icon: LayoutDashboard, group: "Trabalho" },
-  { id: "tasks", label: "Fila de tarefas", icon: ListTodo, group: "Trabalho" },
-  { id: "executions", label: "Rodadas", icon: Activity, group: "Histórico" },
-  { id: "logs", label: "Logs", icon: Terminal, group: "Histórico" },
-  { id: "projects", label: "Projetos", icon: FolderGit2, group: "Configuração" },
-  { id: "providers", label: "Agentes", icon: PlugZap, group: "Configuração" },
-  { id: "agents", label: "Perfis", icon: Bot, group: "Configuração" },
-  { id: "skills", label: "Skills", icon: BookOpen, group: "Configuração" },
+// Five places: talk (Chat), follow the work (Tarefas, Projetos), look back (Histórico) and set things up.
+const navigation: ReadonlyArray<{ id: PageRoute; label: string; icon: typeof Activity; pages: readonly PageRoute[] }> = [
+  { id: "chat", label: "Chat", icon: MessageSquare, pages: ["chat"] },
+  { id: "tasks", label: "Tarefas", icon: ListTodo, pages: ["tasks"] },
+  { id: "projects", label: "Projetos", icon: FolderGit2, pages: ["projects"] },
+  { id: "executions", label: "Histórico", icon: Activity, pages: ["executions", "logs"] },
+  { id: "settings", label: "Configurações", icon: Settings, pages: ["settings", "providers", "agents", "skills"] },
 ];
-const navigationGroups = [...new Set(navigation.map((item) => item.group))];
+const settingsPages: Record<string, string> = { providers: "Agentes", agents: "Perfis", skills: "Skills" };
 const sidebarTaskLimit = 6;
 type Crumb = { label: string; href?: string; onClick?: () => void };
 function readCollapsedProjects(): string[] {
@@ -179,7 +179,7 @@ function routeId(hash: string, page: "executions" | "tasks"): string | null {
     return null;
   }
 }
-type PageRoute = "overview" | "inbox" | "skills" | "agents" | "projects" | "tasks" | "executions" | "approvals" | "providers" | "logs" | "not-found";
+type PageRoute = "chat" | "settings" | "overview" | "inbox" | "skills" | "agents" | "projects" | "tasks" | "executions" | "approvals" | "providers" | "logs" | "not-found";
 type Theme = "light" | "dark";
 
 const narrowScreen = "(max-width: 760px)";
@@ -191,8 +191,8 @@ function preferredTheme(): Theme {
 }
 
 function pageFromHash(hash: string): PageRoute {
-  const value = hash.replace(/^#\/?/, "").split("/")[0] || "overview";
-  return ["overview", "inbox", "skills", "agents", "projects", "tasks", "executions", "approvals", "providers", "logs"].includes(value) ? value as PageRoute : "not-found";
+  const value = hash.replace(/^#\/?/, "").split("?")[0]!.split("/")[0] || "chat";
+  return ["chat", "settings", "overview", "inbox", "skills", "agents", "projects", "tasks", "executions", "approvals", "providers", "logs"].includes(value) ? value as PageRoute : "not-found";
 }
 function ExecutionFeedback({ run, latestLog }: { run: Run; latestLog?: LogEntry | undefined }) {
   const failed = run.status === "failed";
@@ -208,23 +208,6 @@ function ExecutionFeedback({ run, latestLog }: { run: Run; latestLog?: LogEntry 
       {latestLog && <p className="execution-log"><strong>Último log:</strong> {latestLog.message}</p>}
     </section>
   );
-}
-function ProviderStatusPanel({ providers, loading, error, onRefresh }: { providers: ProviderStatus[]; loading: boolean; error: string; onRefresh(): void }) {
-  return <Panel id="provider-summary" title="Agentes" eyebrow="CONTAS CONECTADAS" action={<button className="text-button" onClick={onRefresh} disabled={loading}><RefreshCw size={14} className={loading ? "spinning" : ""} /> Atualizar status</button>}>
-    {error && <div className="provider-note error">{error}</div>}
-    <div className="provider-list">
-      {providers.map((provider) => <article className="provider-row" key={provider.provider}>
-        <span className={`provider-symbol ${provider.available ? "available" : "unavailable"}`}><AgentGlyph provider={provider.provider} /></span>
-        <div><strong>{provider.label}</strong><small>{providerState(provider).label}</small></div>
-        <div className="provider-usage">
-          {provider.usage.quota ? <><strong>{provider.usage.quota.usedPercent.toLocaleString("pt-BR")}% da cota</strong><progress className={`provider-progress ${provider.usage.quota.state}`} max={100} value={Math.min(provider.usage.quota.usedPercent, 100)} aria-label={`Cota do ${provider.label}`} /><small>{quotaStateLabel[provider.usage.quota.state]}</small></> : provider.usage.usedPercent !== null ? <><strong>{provider.usage.usedPercent}% usado</strong><progress className="provider-progress" max={100} value={provider.usage.usedPercent} aria-label={`Uso do ${provider.label}`} /><small>{provider.usage.resetAt ? `Reset: ${new Date(provider.usage.resetAt).toLocaleString("pt-BR")}` : "Reset não informado"}</small></> : provider.usage.totalTokens !== null ? <><strong>{provider.usage.totalTokens.toLocaleString("pt-BR")} tokens</strong><small>Uso observado no Eleazar</small></> : <><strong>Sem consumo disponível</strong><small>Não informado pelo provedor</small></>}
-        </div>
-      </article>)}
-      {!providers.length && !loading && <div className="empty">Nenhum agente respondeu ao diagnóstico local.</div>}
-    </div>
-    <p className="provider-note">O Automático evita quem passou de 80% da cota e pula quem a esgotou. <a className="text-button" href="#/providers">Gerenciar agentes <ArrowRight size={14} aria-hidden="true" /></a></p>
-    {providers[0] && <p className="provider-note">Dados atualizados em {new Date(providers[0].fetchedAt).toLocaleString("pt-BR")}. O saldo é exibido apenas quando o agente o informa.</p>}
-  </Panel>;
 }
 export function App({ client }: { client: ControlRoomClient }) {
   const [data, setData] = useState<ControlRoomSnapshot | null>(null);
@@ -251,6 +234,7 @@ export function App({ client }: { client: ControlRoomClient }) {
   const taskRoute = routeId(hash, "tasks") ?? publishRoute;
   const filesRoute = fileExplorerRoute(hash);
   const comparisonId = comparisonRoute(hash);
+  const chatView = chatRoute(hash);
   const projectView = projectRoute(hash);
   const [projectDirectories, setProjectDirectories] = useState<Array<{ id?: string; name: string; path: string }>>([{ name: "", path: "" }]);
   const [executionDetail, setExecutionDetail] = useState<ExecutionDetail | null>(null);
@@ -320,11 +304,13 @@ export function App({ client }: { client: ControlRoomClient }) {
       alive = false;
     };
   }, [client]);
-  // "Aprovações" became part of "Precisa de você"; old links and bookmarks land there.
+  // "Aprovações" became part of "Precisa de você" and the overview gave way to the chat; old links land there.
   useEffect(() => {
-    if (pageFromHash(hash) !== "approvals") return;
-    window.history.replaceState(null, "", "#/inbox");
-    setHash("#/inbox");
+    const page = pageFromHash(hash);
+    if (page !== "approvals" && page !== "overview") return;
+    const next = page === "approvals" ? "#/inbox" : "#/chat";
+    window.history.replaceState(null, "", next);
+    setHash(next);
   }, [hash]);
   useEffect(() => {
     const onHashChange = () => {
@@ -359,7 +345,7 @@ export function App({ client }: { client: ControlRoomClient }) {
     window.localStorage.setItem("eleazar.theme", theme);
   }, [theme]);
   useEffect(() => {
-    if (active !== "overview" && active !== "providers" && active !== "agents" && dialog?.kind !== "execute" && !taskRoute) return;
+    if (active !== "chat" && active !== "settings" && active !== "providers" && active !== "agents" && dialog?.kind !== "execute" && !taskRoute) return;
     let alive = true;
     setProvidersLoading(true); setProvidersError("");
     client.getProviderStatuses().then((items) => { if (alive) setProviders(items); }).catch((reason) => { if (alive) setProvidersError(message(reason)); }).finally(() => { if (alive) setProvidersLoading(false); });
@@ -425,10 +411,10 @@ export function App({ client }: { client: ControlRoomClient }) {
     if (next?.kind === "execute") launch.reset();
     setDialog(next);
   }
-  function navigate(next: PageRoute): void { window.location.hash = `/${next === "not-found" ? "overview" : next}`; }
+  function navigate(next: PageRoute): void { window.location.hash = `/${next === "not-found" || next === "overview" ? "chat" : next}`; }
   function openExecution(executionId: string) { window.location.hash = `/executions/${encodeURIComponent(executionId)}`; }
   function openTask(taskId: string) { window.location.hash = `/tasks/${encodeURIComponent(taskId)}`; }
-  function backToDashboard() { navigate("overview"); }
+  function backToDashboard() { navigate("executions"); }
   function showProjectTasks(projectId: string) { setProjectFilter(projectId); setQuery(""); navigate("tasks"); }
   function toggleProject(projectId: string) { setCollapsedProjects((current) => current.includes(projectId) ? current.filter((id) => id !== projectId) : [...current, projectId]); }
   function refreshProviders(): void { setProvidersLoading(true); setProvidersError(""); client.getProviderStatuses(true).then(setProviders).catch((reason) => setProvidersError(message(reason))).finally(() => setProvidersLoading(false)); }
@@ -556,8 +542,26 @@ export function App({ client }: { client: ControlRoomClient }) {
       "Projeto cadastrado. Ele já está disponível para novas tarefas.",
     );
   }
+  /** Ajustar on a coordinator card: the detailed form, filled with the proposal, then tied back to the card. */
+  const [composerDraft, setComposerDraft] = useState<{ conversationId: string; proposal: TaskProposal } | null>(null);
+  useEffect(() => { if (taskRoute !== "new") setComposerDraft(null); }, [taskRoute]);
+  function adjustProposal(conversationId: string, proposal: TaskProposal) {
+    setComposerDraft({ conversationId, proposal });
+    setProjectFilter(proposal.projectId);
+    window.location.hash = "/tasks/new";
+  }
+  function executeProposal(conversationId: string, proposal: TaskProposal) {
+    void mutate(() => client.executeProposal(conversationId, proposal.id), (result) => result.executionError ? "Tarefa criada e salva na fila." : `"${proposal.title}": o agente já começou.`,
+      (result) => { if (result.executionError) setError(`A tarefa foi criada, mas o agente não começou: ${result.executionError}`); });
+  }
   function submitTask(input: CreateTaskInput, execute: TaskExecuteRequest | null) {
-    void mutate(() => client.createTask(input, execute), (task) => !execute ? "Tarefa salva na fila."
+    const draft = composerDraft;
+    if (draft) setComposerDraft(null);
+    void mutate(async () => {
+      const created = await client.createTask(input, execute);
+      if (draft) await client.linkProposal(draft.conversationId, draft.proposal.id, created.id).catch(() => undefined);
+      return created;
+    }, (task) => !execute ? "Tarefa salva na fila."
       : task.status === "waiting_approval" ? "Tarefa criada. Ela usa mais de uma pasta: aprove o escopo para o agente começar."
       : task.executionError ? "Tarefa criada e salva na fila." : "Tarefa criada. O agente já começou.", (task) => {
       setProjectFilter(task.projectId);
@@ -635,15 +639,18 @@ export function App({ client }: { client: ControlRoomClient }) {
   const selectedActions = selectedTask ? (data?.actions ?? []).filter((action) => action.taskId === selectedTask.id) : [];
   const selectedTaskFinished = selectedTask?.status === "completed" || selectedTask?.status === "failed";
   const pageTitle: Record<Exclude<PageRoute, "not-found">, [string, string]> = {
-    overview: ["Sala de controle", "Acompanhe o trabalho. Direcione o próximo passo."], inbox: ["Precisa de você", "Tudo o que espera uma decisão sua, em todos os projetos: permissões, pastas, entregas e erros."], skills: ["Skills", "Instruções reutilizáveis que qualquer agente pode seguir."], agents: ["Perfis", "Função, instruções e skills que acompanham o pedido, qualquer que seja o agente."], projects: ["Projetos", "Cadastre e acompanhe as pastas do workspace."], tasks: ["Fila de tarefas", "Priorize, execute e acompanhe o próximo trabalho."], executions: ["Rodadas", "Cada vez que um agente trabalhou numa tarefa, com o resultado."], approvals: ["Precisa de você", ""], providers: ["Agentes", "Conecte a sua conta em cada agente e escolha quem participa do Automático."], logs: ["Logs", "Atividade recente registrada pelo núcleo local."]
+    chat: ["Chat", ""], settings: ["Configurações", "Agentes, perfis, skills e a própria interface."], overview: ["Chat", ""], inbox: ["Precisa de você", "Tudo o que espera uma decisão sua, em todos os projetos: permissões, pastas, entregas e erros."], skills: ["Skills", "Instruções reutilizáveis que qualquer agente pode seguir."], agents: ["Perfis", "Função, instruções e skills que acompanham o pedido, qualquer que seja o agente."], projects: ["Projetos", "Cadastre e acompanhe as pastas do workspace."], tasks: ["Fila de tarefas", "Priorize, execute e acompanhe o próximo trabalho."], executions: ["Histórico", "Cada rodada de um agente numa tarefa, com o resultado."], approvals: ["Precisa de você", ""], providers: ["Agentes", "Conecte a sua conta em cada agente e escolha quem participa do Automático."], logs: ["Histórico", "Registros recentes do núcleo local."]
   };
   const commandItems: CommandItem[] = [
-    { id: "action-new-task", group: "Ações", label: "Nova tarefa", hint: "Descrever o que fazer", icon: Plus, run: () => { window.location.hash = "/tasks/new"; } },
+    { id: "action-new-conversation", group: "Ações", label: "Nova conversa", hint: "N", keywords: "chat coordenador pedido", icon: Plus, run: () => { window.location.hash = "/chat"; } },
+    { id: "action-new-task", group: "Ações", label: "Tarefa detalhada", hint: "Formulário completo", keywords: "nova tarefa formulario", icon: ListTodo, run: () => { window.location.hash = "/tasks/new"; } },
+    { id: "page-inbox", group: "Ir para", label: "Precisa de você", hint: inbox.length ? `${inbox.length} item(ns)` : undefined, keywords: "aprovacoes permissoes", icon: Inbox, run: () => navigate("inbox") },
     { id: "action-new-project", group: "Ações", label: "Cadastrar projeto", hint: "Adicionar pastas do workspace", icon: FolderGit2, run: () => open({ kind: "project" }) },
     { id: "action-shortcuts", group: "Ações", label: "Atalhos de teclado", hint: "?", keywords: "teclado ajuda", icon: Keyboard, run: () => setShortcutsOpen(true) },
     { id: "action-notifications", group: "Ações", label: notificationsOn ? "Desativar notificações" : "Ativar notificações do navegador", keywords: "avisos alerta", icon: notificationsOn ? BellOff : Bell, run: () => void toggleNotifications() },
     { id: "action-theme", group: "Ações", label: theme === "dark" ? "Ativar modo claro" : "Ativar modo escuro", keywords: "tema cores", icon: theme === "dark" ? Sun : Moon, run: () => setTheme((value) => value === "dark" ? "light" : "dark") },
-    ...navigation.map((item) => ({ id: `page-${item.id}`, group: "Ir para", label: item.label, keywords: item.group, icon: item.icon, run: () => navigate(item.id as PageRoute) })),
+    ...navigation.map((item) => ({ id: `page-${item.id}`, group: "Ir para", label: item.label, icon: item.icon, run: () => navigate(item.id) })),
+    ...Object.entries(settingsPages).map(([id, label]) => ({ id: `page-${id}`, group: "Ir para", label, keywords: "configuracoes", icon: id === "providers" ? PlugZap : id === "agents" ? Bot : BookOpen, run: () => navigate(id as PageRoute) })),
     ...projects.map((project) => ({ id: `project-${project.id}`, group: "Projetos", label: project.name, hint: `${tasks.filter((task) => task.projectId === project.id).length} tarefa(s)`, keywords: project.directories.map((directory) => `${directory.name} ${directory.path}`).join(" "), icon: FolderGit2, run: () => showProjectTasks(project.id) })),
     ...[...tasks].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map((task) => ({ id: `task-${task.id}`, group: "Tarefas", label: task.title, hint: `${projectName(task.projectId)} · ${statuses[task.status]}`, keywords: task.id, icon: ListTodo, run: () => openTask(task.id) })),
   ];
@@ -663,19 +670,22 @@ export function App({ client }: { client: ControlRoomClient }) {
     : filesRoute ? [...taskCrumbs(filesTask, undefined, false), { label: "Arquivos" }]
     : publishRoute ? [...taskCrumbs(selectedTask, undefined, false), { label: "Entregar" }]
     : executionRoute ? [...(executionDetail ? taskCrumbs(tasks.find((task) => task.id === executionDetail.task.id) ?? executionDetail.task, undefined, false) : [{ label: "Rodadas", href: "#/executions" }]), { label: "Rodada" }]
-    : taskRoute === "new" ? [tasksCrumb, { label: "Nova tarefa" }]
+    : taskRoute === "new" ? [tasksCrumb, { label: "Tarefa detalhada" }]
     : taskRoute ? taskCrumbs(selectedTask, undefined, true)
     : active === "not-found" ? [{ label: "Página não encontrada" }]
-    : active === "overview" ? [{ label: "Visão geral" }]
-    : [{ label: navigation.find((item) => item.id === active)?.label ?? "" }];
+    : active === "chat" ? [{ label: "Chat" }]
+    : settingsPages[active] ? [{ label: "Configurações", href: "#/settings" }, { label: settingsPages[active]! }]
+    : active === "inbox" ? [{ label: "Precisa de você" }]
+    : [{ label: navigation.find((item) => item.pages.includes(active))?.label ?? "" }];
   blocksShortcuts.current = Boolean(dialog) || paletteOpen || shortcutsOpen;
   onShortcut.current = (action) => {
     const taskId = taskRoute && taskRoute !== "new" ? taskRoute : filesRoute?.taskId;
     switch (action) {
       case "help": setShortcutsOpen(true); break;
       case "palette": setPaletteOpen(true); break;
-      case "new-task": window.location.hash = "/tasks/new"; break;
-      case "go-overview": navigate("overview"); break;
+      case "new-task": window.location.hash = "/chat"; break;
+      case "go-chat": navigate("chat"); break;
+      case "go-settings": navigate("settings"); break;
       case "go-inbox": navigate("inbox"); break;
       case "go-tasks": navigate("tasks"); break;
       case "go-executions": navigate("executions"); break;
@@ -694,9 +704,9 @@ export function App({ client }: { client: ControlRoomClient }) {
     if (permission === "granted") { setNotificationsOn(true); setNotice("Notificações ativadas: avisaremos quando algo precisar de você ou uma rodada terminar."); }
     else setNotice("O navegador bloqueou as notificações. Libere-as nas configurações do site para ativar.");
   }
-  // The level right above the current screen; the overview is the top and has none.
-  const backCrumb: Crumb | undefined = active === "overview" && !taskRoute && !executionRoute && !filesRoute ? undefined
-    : [...crumbs].reverse().slice(1).find((crumb) => crumb.href) ?? { label: "Workspace", href: "#/overview" };
+  // The level right above the current screen; the chat is the top and has none.
+  const backCrumb: Crumb | undefined = active === "chat" && !taskRoute && !executionRoute && !filesRoute ? undefined
+    : [...crumbs].reverse().slice(1).find((crumb) => crumb.href) ?? { label: "Chat", href: "#/chat" };
   return (
     <div className={`shell ${collapsed ? "sidebar-collapsed" : ""}`}>
       <a className="skip-link" href="#main" onClick={(event) => { event.preventDefault(); document.getElementById("main")?.focus(); }}>
@@ -704,36 +714,40 @@ export function App({ client }: { client: ControlRoomClient }) {
       </a>
       <aside className="sidebar">
         <div className="sidebar-heading">
-          <a className="brand" href="#/overview" aria-label="Eleazar · Visão geral" title="Eleazar · em homenagem ao regente Eleazar de Carvalho">
+          <a className="brand" href="#/chat" aria-label="Eleazar · Chat" title="Eleazar · em homenagem ao regente Eleazar de Carvalho">
             <span className="brand-symbol" style={{ backgroundImage: `url("${markUrl}")` }} aria-hidden="true" />
             <span>Eleazar</span>
           </a>
           <button className="sidebar-toggle" type="button" aria-label={collapsed ? "Expandir menu" : "Recolher menu"} aria-expanded={!collapsed} onClick={() => (narrow ? setNarrowCollapsed : setDesktopCollapsed)((value) => !value)}>{collapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}</button>
         </div>
-        <a className="sidebar-new" href="#/tasks/new" aria-label="Nova tarefa" aria-current={taskRoute === "new" ? "page" : undefined} title="Nova tarefa">
+        <a className="sidebar-new" href="#/chat" aria-label="Nova conversa" aria-current={chatView && !chatView.conversationId ? "page" : undefined} title="Nova conversa">
           <Plus size={19} aria-hidden="true" />
-          <span>Nova tarefa</span>
+          <span>Nova conversa</span>
+        </a>
+        <a className={`sidebar-inbox ${active === "inbox" ? "active" : ""} ${inbox.length ? "has-items" : ""}`} href="#/inbox" aria-label="Precisa de você" aria-current={active === "inbox" ? "location" : undefined} title={collapsed ? "Precisa de você" : undefined}>
+          <Inbox size={17} aria-hidden="true" />
+          <span>Precisa de você</span>
+          {inbox.length > 0 && <b className="nav-count" aria-label={`${inbox.length} item(ns)`}>{inbox.length}</b>}
         </a>
         <nav aria-label="Navegação principal">
-          {navigationGroups.map((group) => <div key={group} className="sidebar-group" role="group" aria-label={group}>
-          <span className="sidebar-section" aria-hidden="true">{group}</span>
-          {navigation.filter((item) => item.group === group).map((item) => (
-            <a
-              key={item.id}
-              href={`#/${item.id}`}
-              className={active === item.id ? "active" : ""}
-              aria-current={active === item.id ? "location" : undefined}
-              aria-label={item.label}
-              title={collapsed ? item.label : undefined}
-            >
-              <item.icon size={17} aria-hidden="true" />
-              <span>{item.label}</span>
-              {item.id === "inbox" && inbox.length > 0 && (
-                <b className="nav-count" aria-label={`${inbox.length} item(ns)`}>{inbox.length}</b>
-              )}
-            </a>
-          ))}
-          </div>)}
+          <div className="sidebar-group">
+          {navigation.map((item) => {
+            const current = item.pages.includes(active);
+            return (
+              <a
+                key={item.id}
+                href={`#/${item.id}`}
+                className={current ? "active" : ""}
+                aria-current={current ? "location" : undefined}
+                aria-label={item.label}
+                title={collapsed ? item.label : undefined}
+              >
+                <item.icon size={17} aria-hidden="true" />
+                <span>{item.label}</span>
+              </a>
+            );
+          })}
+          </div>
         </nav>
         {projectsWithTasks.length > 0 && (
           <nav className="sidebar-projects" aria-label="Projetos e tarefas">
@@ -768,28 +782,6 @@ export function App({ client }: { client: ControlRoomClient }) {
             })}
           </nav>
         )}
-        <div className="sidebar-actions">
-          <button className="theme-toggle" type="button" aria-pressed={notificationsOn} onClick={() => void toggleNotifications()}
-            aria-label={notificationsOn ? "Desativar notificações" : "Ativar notificações"} title={collapsed ? (notificationsOn ? "Desativar notificações" : "Ativar notificações") : undefined}>
-            {notificationsOn ? <Bell size={17} aria-hidden="true" /> : <BellOff size={17} aria-hidden="true" />}
-            <span>{notificationsOn ? "Notificações ativas" : "Notificações"}</span>
-          </button>
-          <button className="theme-toggle" type="button" onClick={() => setShortcutsOpen(true)} aria-keyshortcuts="Shift+?" aria-label="Atalhos de teclado" title={collapsed ? "Atalhos de teclado (?)" : undefined}>
-            <Keyboard size={17} aria-hidden="true" />
-            <span>Atalhos <kbd>?</kbd></span>
-          </button>
-          <button
-            className="theme-toggle"
-            type="button"
-            aria-label={theme === "dark" ? "Ativar modo claro" : "Ativar modo escuro"}
-            aria-pressed={theme === "dark"}
-            onClick={() => setTheme((value) => value === "dark" ? "light" : "dark")}
-            title={collapsed ? (theme === "dark" ? "Ativar modo claro" : "Ativar modo escuro") : undefined}
-          >
-            {theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}
-            <span>{theme === "dark" ? "Modo claro" : "Modo escuro"}</span>
-          </button>
-        </div>
         <div className="sidebar-bottom">
           <div className="local-indicator">
             <span className="dot green" />
@@ -802,7 +794,7 @@ export function App({ client }: { client: ControlRoomClient }) {
           {backCrumb && <a className="topbar-back" href={backCrumb.href} onClick={backCrumb.onClick} aria-label={`Voltar para ${backCrumb.label}`} title={`Voltar para ${backCrumb.label}`}><ArrowLeft size={16} aria-hidden="true" /></a>}
           <nav aria-label="Você está em" className="breadcrumbs">
             <ol>
-              <li><a href="#/overview">Workspace</a></li>
+              <li><a href="#/chat">Workspace</a></li>
               {crumbs.map((crumb, index) => (
                 <li key={`${index}-${crumb.label}`}>
                   <ChevronRight size={14} aria-hidden="true" />
@@ -826,7 +818,16 @@ export function App({ client }: { client: ControlRoomClient }) {
           tabs={<TaskTabs taskId={filesRoute.taskId} active="files" pendingPublications={pendingPublications(filesRoute.taskId)} />}
           onBack={() => openTask(filesRoute.taskId)} /> : executionRoute ? <ExecutionResultPage client={client} onSessionChanged={refreshSession} detail={executionDetail} loading={executionLoading} error={executionError} onBack={() => executionDetail ? openTask(executionDetail.task.id) : backToDashboard()} onSelect={openExecution} onCreateRelated={(task) => open({ kind: "related", task })} /> : <main id="main" className="loading-host" tabIndex={-1}>
            {busy && !dialog && data && <LoadingOverlay label="Aguarde…" />}
-           {projectView ? (
+           {chatView ? (
+             <section className="chat-workspace">
+               <div className="feedback" role="status">{notice}</div>
+               {error && <div className="error" role="alert">{error}</div>}
+               {formError && !dialog && <div className="error" role="alert">{formError}</div>}
+               <ChatPage client={client} conversationId={chatView.conversationId} busy={busy}
+                 facts={{ projects, tasks, runs: data?.runs ?? [], actions: data?.actions ?? [], pullRequests: data?.pullRequests ?? [], providers }}
+                 onExecute={executeProposal} onAdjust={adjustProposal} onError={setError} />
+             </section>
+           ) : projectView ? (
              <section className="task-workspace project-workspace">
                <div className="feedback" role="status">{notice}</div>
                {error && <div className="error" role="alert">{error}</div>}
@@ -879,7 +880,7 @@ export function App({ client }: { client: ControlRoomClient }) {
                {!data ? (
                  !error && <div className="loading-area page"><LoadingOverlay label="Carregando tarefas…" /></div>
                ) : taskRoute === "new" ? (
-                 <TaskComposer projects={projects} initialProjectId={projectFilter} busy={busy} error={formError} onSubmit={submitTask} onRegisterProject={() => open({ kind: "project" })}
+                 <TaskComposer key={composerDraft?.proposal.id ?? "blank"} draft={composerDraft?.proposal} projects={projects} initialProjectId={projectFilter} busy={busy} error={formError} onSubmit={submitTask} onRegisterProject={() => open({ kind: "project" })}
                    providers={providers} loadModels={(provider, directoryId) => client.getProviderConfig(provider, directoryId).then((config) => config.models)}
                    agents={providers.filter((provider) => provider.preferences.enabled && provider.available && provider.authenticated !== false && provider.roles.implementer).map((provider) => ({ id: provider.provider, label: provider.label }))}
                    onCompare={submitComparison} templates={templates} agentProfiles={agentProfiles} skills={skills}
@@ -936,7 +937,7 @@ export function App({ client }: { client: ControlRoomClient }) {
                  profile={agentProfiles.find((agent) => agent.id === selectedTask.agentProfileId)} skills={skills} />}
                </div>
              </section>
-           ) : active === "not-found" ? <section className="route-not-found"><img className="maestro-mark" src={maestroUrl} alt="" width={72} height={72} /><div className="eyebrow">ROTA LOCAL</div><h1>Página não encontrada</h1><p>Essa rota não faz parte da Control Room.</p><button className="primary" onClick={() => navigate("overview")}>Voltar à visão geral</button></section> : <>
+           ) : active === "not-found" ? <section className="route-not-found"><img className="maestro-mark" src={maestroUrl} alt="" width={72} height={72} /><div className="eyebrow">ROTA LOCAL</div><h1>Página não encontrada</h1><p>Essa rota não faz parte da Control Room.</p><button className="primary" onClick={() => navigate("chat")}>Voltar ao chat</button></section> : <>
           <div className="page-heading">
             <div>
               <div className="eyebrow">ELEAZAR / OPERAÇÕES</div>
@@ -971,51 +972,10 @@ export function App({ client }: { client: ControlRoomClient }) {
               : <div className="loading-area page"><LoadingOverlay label="Carregando sala de controle…" /></div>
           ) : (
             <>
-              {active === "overview" && <section className="metrics" aria-label="Resumo de operações">
-                {[
-                  {
-                    label: "Projetos locais",
-                    value: projects.length,
-                    detail: "Cadastrados no workspace",
-                    icon: FolderGit2,
-                    color: "purple",
-                  },
-                  {
-                    label: "Tarefas na fila",
-                    value: tasks.filter((task) => task.status === "queued")
-                      .length,
-                    detail: "Prontas para o próximo passo",
-                    icon: ListTodo,
-                    color: "blue",
-                  },
-                  {
-                    label: "Rodadas em andamento",
-                    value: data.runs.filter((run) => run.status === "planned" || run.status === "running").length,
-                    detail: "Preparando ou trabalhando",
-                    icon: Activity,
-                    color: "green",
-                  },
-                  {
-                    label: "Aguardando aprovação",
-                    value: approvals.length,
-                    detail: approvals.length
-                      ? "Sua decisão é necessária"
-                      : "Nenhuma decisão pendente",
-                    icon: ShieldCheck,
-                    color: "orange",
-                  },
-                ].map((metric) => (
-                  <div className="metric" key={metric.label}>
-                    <div>
-                      <span>{metric.label}</span>
-                      <metric.icon className={metric.color} size={20} />
-                    </div>
-                    <strong>{String(metric.value).padStart(2, "0")}</strong>
-                    <small>{metric.detail}</small>
-                  </div>
-                ))}
-              </section>}
-              {active === "skills" ? <SkillsPage skills={skills} busy={busy} catalogActions={catalogActions}
+              {active === "settings" ? <SettingsPage notificationsOn={notificationsOn} theme={theme} onToggleNotifications={() => void toggleNotifications()} onShortcuts={() => setShortcutsOpen(true)}
+                onToggleTheme={() => setTheme((value) => value === "dark" ? "light" : "dark")}
+                providersSummary={providers.length ? `${providers.filter((item) => item.available && item.authenticated !== false).length} de ${providers.length} prontos.` : ""} />
+              : active === "skills" ? <SkillsPage skills={skills} busy={busy} catalogActions={catalogActions}
                 onCreate={(input) => void mutate(() => client.createSkill(input), "Skill criada.", reloadCatalog)}
                 onUpdate={(id, input) => void mutate(() => client.updateSkill(id, input), "Skill salva. O arquivo original, se houver, não foi alterado.", reloadCatalog)}
                 onDelete={(skill) => { if (window.confirm(`Excluir a skill "${skill.name}" do Eleazar? Ela sai dos perfis que a usam. ${skill.sourcePath ? "O arquivo original não é apagado." : ""}`)) void mutate(() => client.deleteSkill(skill.id), "Skill excluída.", reloadCatalog); }} />
@@ -1032,47 +992,6 @@ export function App({ client }: { client: ControlRoomClient }) {
                     {pendingPermissions.error && <div className="error" role="alert">{pendingPermissions.error}</div>}
                     <NeedsYouInbox items={inbox} projectName={projectName} permissions={pendingPermissions.waiting} busy={busy} onPermission={answerPermission} onScope={decideScope} />
                   </Panel>}
-                  {active === "overview" && <div className="executive-column">
-                    {inbox.length > 0 && <Panel id="needs-you" title="Precisa de você" eyebrow="SUA DECISÃO" action={<a className="text-button" href="#/inbox">Ver tudo ({inbox.length}) <ArrowRight size={15} aria-hidden="true" /></a>}>
-                      <NeedsYouInbox items={inbox} projectName={projectName} limit={4} />
-                    </Panel>}
-                    <Panel
-                      id="next-tasks"
-                      title="Próximas tarefas"
-                      eyebrow="FILA PRIORITÁRIA"
-                      action={<button className="text-button" onClick={() => navigate("tasks")}>Ver fila <ArrowRight size={15} /></button>}
-                    >
-                      <div className="executive-list">
-                        {nextTasks.slice(0, 4).map((task) => (
-                           <button className="executive-row" key={task.id} onClick={() => openTask(task.id)}>
-                            <span className={`priority ${task.priority}`}><span className="dot" />{priorities[task.priority]}</span>
-                            <span className="executive-row-copy"><strong>{task.title}</strong><small>{projectName(task.projectId)} · {directoryName(task)}</small></span>
-                            <span className={`status ${task.status}`}>{statuses[task.status]}</span>
-                            <ChevronRight size={17} />
-                          </button>
-                        ))}
-                        {!nextTasks.length && <div className="empty">Nenhuma tarefa pendente. Crie a próxima etapa quando estiver pronto.</div>}
-                      </div>
-                    </Panel>
-                    <Panel
-                      id="recent-executions"
-                      title="Rodadas recentes"
-                      eyebrow="HISTÓRICO"
-                      action={<button className="text-button" onClick={() => navigate("executions")}>Ver rodadas <ArrowRight size={15} /></button>}
-                    >
-                      <div className="executive-list">
-                        {[...data.runs].sort((a, b) => (b.startedAt ?? "").localeCompare(a.startedAt ?? "")).slice(0, 4).map((run) => {
-                          const task = tasks.find((item) => item.id === run.taskId);
-                          return <button className="executive-row" key={run.id} onClick={() => openExecution(run.id)}>
-                             <span className={`status ${run.status}`}>{runStatuses[run.status]}</span>
-                            <span className="executive-row-copy"><strong>{task?.title ?? "Tarefa indisponível"}</strong><small>{run.provider ?? "Agente não informado"} · {run.finishedAt ? new Date(run.finishedAt).toLocaleString("pt-BR") : "Em andamento"}</small></span>
-                            <ChevronRight size={17} />
-                          </button>;
-                        })}
-                        {!data.runs.length && <div className="empty">Nenhuma rodada ainda.</div>}
-                      </div>
-                    </Panel>
-                  </div>}
                   {active === "projects" &&
                   <Panel
                     id="projects"
@@ -1224,6 +1143,10 @@ export function App({ client }: { client: ControlRoomClient }) {
                       </span>
                     </div>
                   </Panel>}
+                  {(active === "executions" || active === "logs") && <nav className="history-tabs view-toggle" aria-label="Histórico">
+                    <a href="#/executions" aria-current={active === "executions" ? "page" : undefined}>Rodadas</a>
+                    <a href="#/logs" aria-current={active === "logs" ? "page" : undefined}>Registros</a>
+                  </nav>}
                   {active === "executions" &&
                   <Panel
                     id="runs"
@@ -1319,33 +1242,6 @@ export function App({ client }: { client: ControlRoomClient }) {
                     </div>
                   </Panel>}
                 </div>
-                {active === "overview" && <div className="secondary-column">
-                  {active === "overview" && <ProviderStatusPanel providers={providers} loading={providersLoading} error={providersError} onRefresh={refreshProviders} />}
-                  {active === "overview" &&
-                  <Panel
-                    id="alerts"
-                    title="Alertas"
-                    action={<Bell size={17} className="muted" />}
-                  >
-                    <div className="alert-list">
-                      {data.alerts.map((alert) => (
-                        <article
-                          key={alert.id}
-                          className={`alert-card ${alert.level}`}
-                        >
-                          <span className="dot" />
-                          <div>
-                            <h3>{alert.title}</h3>
-                            <p>{alert.message}</p>
-                          </div>
-                        </article>
-                      ))}
-                      {!data.alerts.length && (
-                        <div className="empty">Nenhum alerta.</div>
-                      )}
-                    </div>
-                  </Panel>}
-                </div>}
               </div>}
               <footer className="page-footer">
                 <span>ELEAZAR CONTROL ROOM</span>

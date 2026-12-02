@@ -693,6 +693,9 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
         payload: JSON.parse(stringValue(item, "payload_json")) as Record<string, unknown>, createdAt: stringValue(item, "created_at") };
     });
   }
+  lastConversationEventSequence(conversationId: string): number {
+    return (this.#db.prepare("SELECT COALESCE(MAX(sequence), 0) AS last FROM conversation_events WHERE conversation_id = ?").get(conversationId) as { last: number }).last;
+  }
   failStreamingConversationMessages(reason: string, at: string): number {
     return this.#db.prepare("UPDATE conversation_messages SET status = 'failed', error = ?, updated_at = ? WHERE status = 'streaming'").run(reason, at).changes;
   }

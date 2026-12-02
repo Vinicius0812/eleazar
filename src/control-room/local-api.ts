@@ -421,7 +421,7 @@ async function routeConversations(conversations: ConversationService | undefined
       return true;
     }
   }
-  const match = /^\/api\/control-room\/conversations\/([^/]+)(?:\/(messages|events|cancel|delete)|\/messages\/([^/]+)\/redirect|\/proposals\/([^/]+)\/(execute|dismiss))?$/.exec(url.pathname);
+  const match = /^\/api\/control-room\/conversations\/([^/]+)(?:\/(messages|events|cancel|delete)|\/messages\/([^/]+)\/redirect|\/proposals\/([^/]+)\/(execute|dismiss|link))?$/.exec(url.pathname);
   if (!match?.[1]) { json(response, 404, { error: "Rota nao encontrada." }); return true; }
   const id = decodeURIComponent(match[1]);
   const action = match[2];
@@ -440,6 +440,13 @@ async function routeConversations(conversations: ConversationService | undefined
   if (match[3]) { json(response, 202, conversations.redirect(id, decodeURIComponent(match[3]))); return true; }
   const proposalId = decodeURIComponent(match[4] ?? "");
   if (match[5] === "dismiss") { json(response, 200, conversations.updateProposal(id, proposalId, { status: "dismissed" })); return true; }
+  // "Ajustar": the operator created the task from the detailed form; the card then follows that task.
+  if (match[5] === "link") {
+    const taskId = stringField(body, "taskId");
+    if (!executor?.hasTask(taskId)) throw Object.assign(new Error("Tarefa nao encontrada."), { statusCode: 404 });
+    json(response, 200, conversations.updateProposal(id, proposalId, { status: "executed", taskId }));
+    return true;
+  }
   // Executar: the same action as "Criar e executar", with the folders the operator just confirmed on the card.
   if (!executor) throw new Error("Executor de provedores nao configurado neste host local.");
   if (startingProposals.has(proposalId)) throw Object.assign(new Error("Esta proposta ja esta sendo executada."), { statusCode: 409 });

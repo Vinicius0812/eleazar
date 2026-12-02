@@ -117,7 +117,32 @@ export interface TerminalEvent { sessionId: string; sequence: number; id: string
 export interface TerminalStreamOptions { afterId?: string | undefined; signal: AbortSignal; onEvent(event: TerminalEvent): void; }
 
 export type { CommitSuggestion } from "../../../../src/core/commit-message.js";
+
+/** Main chat (mirror of src/core/conversations.ts). "chat" only reads files; "coordinator" proposes tasks. */
+export type ConversationMode = "chat" | "coordinator";
+export interface Conversation { id: string; title: string; projectId: string | null; createdAt: string; updatedAt: string; }
+export interface TaskProposal { id: string; projectId: string; targetDirectoryId: string; directoryIds: string[]; title: string; prompt: string; agent: string; status: "proposed" | "executed" | "dismissed"; taskId: string | null; }
+export interface ConversationMessage { id: string; conversationId: string; role: "user" | "assistant"; mode: ConversationMode; kind: "text" | "proposals" | "redirect"; content: string; proposals: TaskProposal[]; status: "streaming" | "done" | "failed" | "cancelled"; error: string | null; createdAt: string; updatedAt: string; }
+export interface ConversationDetail { conversation: Conversation; messages: ConversationMessage[]; active: boolean; lastEventId: string | null; }
+export interface ConversationEvent { conversationId: string; sequence: number; id: string; kind: "message" | "chunk" | "updated"; payload: { message?: ConversationMessage; messageId?: string; text?: string }; createdAt: string; }
+export interface ConversationStreamOptions { afterId?: string | undefined; signal: AbortSignal; onEvent(event: ConversationEvent): void; }
+export interface ProposalExecution { message: ConversationMessage; task: CreatedTask; executionError?: string; }
 export interface ControlRoomClient {
+  listConversations(): Promise<Conversation[]>;
+  createConversation(input?: { title?: string; projectId?: string }): Promise<Conversation>;
+  getConversation(conversationId: string): Promise<ConversationDetail>;
+  sendConversationMessage(conversationId: string, text: string, mode: ConversationMode): Promise<{ user: ConversationMessage; assistant: ConversationMessage }>;
+  /** Resolves when the stream ends; rejects on network/HTTP failure or abort. */
+  streamConversationEvents(conversationId: string, options: ConversationStreamOptions): Promise<void>;
+  cancelConversation(conversationId: string): Promise<void>;
+  deleteConversation(conversationId: string): Promise<void>;
+  /** Sends the request behind a redirect card to the coordinator, with the conversation as context. */
+  redirectConversation(conversationId: string, messageId: string): Promise<{ user: ConversationMessage; assistant: ConversationMessage }>;
+  /** Executar on a proposal card: creates and starts the task (the same action as Criar e executar). */
+  executeProposal(conversationId: string, proposalId: string, options?: { provider?: string }): Promise<ProposalExecution>;
+  dismissProposal(conversationId: string, proposalId: string): Promise<ConversationMessage>;
+  /** Ajustar: ties the card to the task the operator created from the detailed form. */
+  linkProposal(conversationId: string, proposalId: string, taskId: string): Promise<ConversationMessage>;
   suggestCommit(taskId: string): Promise<import("../../../../src/core/commit-message.js").CommitSuggestion>;
   getSnapshot(): Promise<ControlRoomSnapshot>;
   getExecutionDetail(executionId: string): Promise<ExecutionDetail>;

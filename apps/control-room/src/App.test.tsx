@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "./App.js";
-import type { AcpProvider, ControlRoomClient, ControlRoomSnapshot, ExecutionDetail, ProviderStatus } from "./services/contracts.js";
+import type { AcpProvider, ControlRoomClient, ControlRoomSnapshot, Conversation, ConversationMessage, ConversationMode, ExecutionDetail, ProviderStatus } from "./services/contracts.js";
 
 afterEach(() => {
   cleanup();
@@ -74,10 +74,12 @@ describe("Needs you", () => {
 
 describe("Keyboard shortcuts", () => {
   it("goes to a screen with G then a key and lists the shortcuts with ?", async () => {
-    window.location.hash = "#/overview";
+    window.location.hash = "#/tasks";
     const user = userEvent.setup();
     render(<App client={client()} />);
-    await screen.findByRole("heading", { name: "Sala de controle" });
+    await screen.findByRole("heading", { name: "Fila de tarefas", level: 1 });
+    await user.keyboard("gc");
+    await waitFor(() => expect(window.location.hash).toBe("#/chat"));
     await user.keyboard("gi");
     await waitFor(() => expect(window.location.hash).toBe("#/inbox"));
     await user.keyboard("?");
@@ -144,6 +146,90 @@ describe("Resume", () => {
     expect(screen.getByRole("button", { name: "Enviar" })).toHaveClass("secondary");
     await user.click(screen.getByText("Mais"));
     expect(screen.getByRole("button", { name: /Reenfileirar sem executar/ })).toBeInTheDocument();
+  });
+});
+
+describe("Chat", () => {
+  const proposal = (over: Partial<import("./services/contracts.js").TaskProposal> = {}) => ({ id: "p1", projectId: "project-1", targetDirectoryId: "directory-1", directoryIds: ["directory-1"], title: "Corrigir login", prompt: "Corrija o login.", agent: "claude", status: "proposed" as const, taskId: null, ...over });
+  const answer = (over: Partial<ConversationMessage>): ConversationMessage => ({ id: "a1", conversationId: "c1", role: "assistant", mode: "coordinator", kind: "text", content: "", proposals: [], status: "done", error: null, createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z", ...over });
+  const detail = (messages: ConversationMessage[]) => ({ conversation: { id: "c1", title: "Login", projectId: null, createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" }, messages, active: false, lastEventId: "c1:4" });
+
+  it("sends to the coordinator by default and to the read-only chat with Conversa on", async () => {
+    const controlled = client();
+    const send = vi.spyOn(controlled, "sendConversationMessage");
+    const user = userEvent.setup();
+    render(<App client={controlled} />);
+    await user.type(await screen.findByRole("textbox", { name: "Mensagem" }), "Corrija o login");
+    await user.click(screen.getByRole("button", { name: "Enviar" }));
+    await waitFor(() => expect(send).toHaveBeenCalledWith("c1", "Corrija o login", "coordinator"));
+    await waitFor(() => expect(window.location.hash).toBe("#/chat/c1"));
+    expect(await screen.findByText("Sem propostas.")).toBeInTheDocument();
+    const toggle = screen.getByRole("button", { name: /Conversa/ });
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByText("Só leitura: nenhuma tarefa é criada.")).toBeInTheDocument();
+    await user.type(screen.getByRole("textbox", { name: "Mensagem" }), "Onde fica o login?{Control>}{Enter}{/Control}");
+    await waitFor(() => expect(send).toHaveBeenLastCalledWith("c1", "Onde fica o login?", "chat"));
+  });
+
+  it("runs a proposal with Executar and streams the card into the task it became", async () => {
+    window.location.hash = "#/chat/c1";
+    const controlled = client();
+    const snapshot = await controlled.getSnapshot();
+    let emit: (event: import("./services/contracts.js").ConversationEvent) => void = () => undefined;
+    vi.spyOn(controlled, "getConversation").mockResolvedValue(detail([answer({ kind: "proposals", content: "Uma tarefa.", proposals: [proposal()] })]));
+    vi.spyOn(controlled, "streamConversationEvents").mockImplementation((_id, options) => { emit = options.onEvent; return new Promise<void>((resolve) => options.signal.addEventListener("abort", () => resolve())); });
+    const running = { ...snapshot.tasks[0]!, id: "task-new", title: "Corrigir login", status: "running" as const, dispatchLease: "lease" };
+    const execute = vi.spyOn(controlled, "executeProposal").mockImplementation(async () => {
+      vi.spyOn(controlled, "getSnapshot").mockResolvedValue({ ...snapshot, tasks: [...snapshot.tasks, running], runs: [{ ...snapshot.runs[0]!, id: "run-new", taskId: "task-new", status: "running", finishedAt: null }, ...snapshot.runs] });
+      return { message: answer({}), task: running };
+    });
+    vi.spyOn(controlled, "getExecutionDetail").mockImplementation(async () => ({ execution: { ...snapshot.runs[0]!, id: "run-new", taskId: "task-new", status: "running" }, task: running, project: snapshot.projects[0]!, logs: [], files: [], history: [],
+      permissions: [{ id: "perm-1", executionId: "run-new", toolCallId: "t", title: "Executar npm test", toolKind: "execute", toolName: "shell", locations: [], requiresElevation: false, options: [{ id: "ok", name: "Permitir uma vez", kind: "allow_once" }], status: "pending", selectedOptionId: null, createdAt: "2026-01-01T00:00:00.000Z", resolvedAt: null }] }));
+    const respond = vi.spyOn(controlled, "respondPermission");
+    const user = userEvent.setup();
+    render(<App client={controlled} />);
+    const card = within(await screen.findByRole("group", { name: "Proposta: Corrigir login" }));
+    expect(card.getByText("Claude Code")).toBeInTheDocument();
+    await user.click(card.getByRole("button", { name: "Executar" }));
+    expect(execute).toHaveBeenCalledWith("c1", "p1");
+    act(() => emit({ conversationId: "c1", sequence: 5, id: "c1:5", kind: "updated", payload: { message: answer({ kind: "proposals", content: "Uma tarefa.", proposals: [proposal({ status: "executed", taskId: "task-new" })] }) }, createdAt: "2026-01-01T00:00:00.000Z" }));
+    const live = within(await screen.findByRole("group", { name: "Proposta: Corrigir login" }));
+    expect(await live.findByRole("link", { name: /Abrir tarefa/ })).toHaveAttribute("href", "#/tasks/task-new");
+    expect(live.getByText("Trabalhando", { selector: ".status" })).toBeInTheDocument();
+    await user.click(await live.findByRole("button", { name: "Permitir uma vez" }));
+    expect(respond).toHaveBeenCalledWith("run-new", "perm-1", "ok");
+  });
+
+  it("opens Ajustar in the detailed form and ties the task it creates to the card", async () => {
+    window.location.hash = "#/chat/c1";
+    const controlled = client();
+    vi.spyOn(controlled, "getConversation").mockResolvedValue(detail([answer({ kind: "proposals", proposals: [proposal()] })]));
+    const create = vi.spyOn(controlled, "createTask");
+    const link = vi.spyOn(controlled, "linkProposal").mockResolvedValue(answer({}));
+    const user = userEvent.setup();
+    render(<App client={controlled} />);
+    await user.click(within(await screen.findByRole("group", { name: "Proposta: Corrigir login" })).getByRole("button", { name: "Ajustar" }));
+    await waitFor(() => expect(window.location.hash).toBe("#/tasks/new"));
+    expect(await screen.findByLabelText("Solicitação")).toHaveValue("Corrija o login.");
+    expect(screen.getByLabelText("Título")).toHaveValue("Corrigir login");
+    expect(screen.getByRole("combobox", { name: "Agente que executa" })).toHaveValue("claude");
+    await user.click(screen.getByRole("button", { name: /Criar e executar/ }));
+    await waitFor(() => expect(link).toHaveBeenCalledWith("c1", "p1", "task-1"));
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ prompt: "Corrija o login.", title: "Corrigir login" }), { provider: "claude" });
+  });
+
+  it("offers to take a request the read-only chat cannot do to the coordinator", async () => {
+    window.location.hash = "#/chat/c1";
+    const controlled = client();
+    vi.spyOn(controlled, "getConversation").mockResolvedValue(detail([answer({ mode: "chat", kind: "redirect", content: "Isso pede comandos." })]));
+    const redirect = vi.spyOn(controlled, "redirectConversation").mockResolvedValue({ user: answer({ id: "u2", role: "user" }), assistant: answer({ id: "a2", status: "streaming" }) });
+    const user = userEvent.setup();
+    render(<App client={controlled} />);
+    const card = within(await screen.findByRole("group", { name: "Levar ao coordenador" }));
+    await user.click(card.getByRole("button", { name: /Levar ao coordenador/ }));
+    expect(redirect).toHaveBeenCalledWith("c1", "a1");
   });
 });
 
@@ -472,16 +558,16 @@ describe("Task workspace", () => {
   });
 
   it("keeps a success notice on its route and drops it when the route changes", async () => {
-    window.location.hash = "#/overview";
+    window.location.hash = "#/projects";
     const controlled = client();
     render(<App client={controlled} />);
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: /Atualizar/ }));
     expect(await screen.findAllByText("Painel atualizado.")).not.toHaveLength(0);
-    await user.click(screen.getByRole("link", { name: "Fila de tarefas" }));
+    await user.click(screen.getByRole("link", { name: "Tarefas" }));
     await waitFor(() => expect(screen.queryByText("Painel atualizado.")).not.toBeInTheDocument());
-    await user.click(screen.getByRole("link", { name: "Visão geral" }));
-    await screen.findByRole("heading", { name: "Sala de controle" });
+    await user.click(screen.getByRole("link", { name: "Projetos" }));
+    await screen.findByRole("heading", { name: "Projetos", level: 1 });
     expect(screen.queryByText("Painel atualizado.")).not.toBeInTheDocument();
   });
 
@@ -718,7 +804,7 @@ describe("Task workspace", () => {
     const user = userEvent.setup();
     render(<App client={controlled} />);
 
-    await user.click(screen.getByRole("link", { name: "Nova tarefa" }));
+    await user.click(await screen.findByRole("link", { name: /Tarefa detalhada/ }));
     await user.type(await screen.findByLabelText("Título"), queued.title);
     await user.type(screen.getByLabelText("Solicitação"), queued.prompt);
     await user.click(screen.getByRole("button", { name: "Só salvar na fila" }));
@@ -829,7 +915,7 @@ describe("Control Room routes", () => {
     window.location.hash = "#/projects";
     render(<App client={client()} />);
     expect(await screen.findByRole("heading", { name: "Projetos" })).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("link", { name: "Fila de tarefas" }));
+    await userEvent.click(screen.getByRole("link", { name: "Tarefas" }));
     await waitFor(() => expect(window.location.hash).toBe("#/tasks"));
     expect(screen.getAllByRole("heading", { name: "Fila de tarefas" })).toHaveLength(2);
   });
@@ -845,7 +931,7 @@ describe("Control Room routes", () => {
   it("restores a collapsed sidebar preference", async () => {
     window.localStorage.setItem("eleazar.sidebarCollapsed", "true");
     render(<App client={client()} />);
-    expect(await screen.findByRole("heading", { name: "Sala de controle" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Nova conversa" })).toBeInTheDocument();
     expect(document.querySelector(".shell")).toHaveClass("sidebar-collapsed");
   });
 
@@ -856,46 +942,48 @@ describe("Control Room routes", () => {
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "Expandir menu" }));
     expect(screen.getByRole("button", { name: "Recolher menu" })).toHaveAttribute("aria-expanded", "true");
-    await user.click(screen.getByRole("link", { name: "Nova tarefa" }));
+    await user.click(screen.getByRole("link", { name: "Tarefas" }));
     expect(await screen.findByRole("button", { name: "Expandir menu" })).toHaveAttribute("aria-expanded", "false");
     expect(window.localStorage.getItem("eleazar.sidebarCollapsed")).toBe("false");
   });
 
-  it("keeps local API information only in the sidebar and uses a compact overview", async () => {
+  it("opens on the chat, with five menu items and the overview gone", async () => {
     render(<App client={client()} />);
     expect(await screen.findByText("Modo local · API loopback")).toBeInTheDocument();
-    expect(screen.queryByText("API LOCAL")).not.toBeInTheDocument();
-    expect(screen.queryByText(/Ambiente local/i)).not.toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Próximas tarefas" })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Rodadas recentes" })).toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: "Seus projetos" })).not.toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Nova conversa" })).toBeInTheDocument();
+    const menu = within(screen.getByRole("navigation", { name: "Navegação principal" }));
+    expect(menu.getAllByRole("link").map((link) => link.textContent)).toEqual(["Chat", "Tarefas", "Projetos", "Histórico", "Configurações"]);
+    expect(menu.getByRole("link", { name: "Chat" })).toHaveAttribute("aria-current", "location");
+    expect(screen.getAllByRole("link", { name: "Nova conversa" }).every((link) => link.getAttribute("href") === "#/chat")).toBe(true);
+    expect(screen.queryByRole("heading", { name: "Próximas tarefas" })).not.toBeInTheDocument();
+    window.location.hash = "#/overview";
+    await waitFor(() => expect(window.location.hash).toBe("#/chat"));
   });
 
-  it("shows only queued work in next tasks while completed work remains in recent executions", async () => {
-    const controlled = client();
-    const snapshot = await controlled.getSnapshot();
-    const completed = { ...snapshot.tasks[0]!, priority: "critical" as const };
-    const queuedNormal = { ...completed, id: "task-normal", title: "Próxima normal", priority: "normal" as const, status: "queued" as const };
-    const queuedHigh = { ...completed, id: "task-high", title: "Próxima alta", priority: "high" as const, status: "queued" as const };
-    const running = { ...completed, id: "task-running", title: "Em andamento", status: "running" as const };
-    const failed = { ...completed, id: "task-failed", title: "Falha anterior", status: "failed" as const };
-    vi.spyOn(controlled, "getSnapshot").mockResolvedValue({ ...snapshot, tasks: [completed, running, queuedNormal, failed, queuedHigh] });
-    render(<App client={controlled} />);
-    const next = within(await screen.findByRole("region", { name: "Próximas tarefas" }));
-    expect(next.getAllByRole("button", { name: /Próxima/ }).map((button) => button.textContent)).toEqual([
-      expect.stringContaining("Próxima alta"), expect.stringContaining("Próxima normal")
-    ]);
-    expect(next.queryByText("Resultado")).not.toBeInTheDocument();
-    expect(next.queryByText("Em andamento")).not.toBeInTheDocument();
-    expect(next.queryByText("Falha anterior")).not.toBeInTheDocument();
-    expect(next.getByRole("button", { name: /Ver fila/ })).toBeInTheDocument();
-    expect(within(screen.getByRole("region", { name: "Rodadas recentes" })).getByText("Resultado")).toBeInTheDocument();
+  it("joins runs and records under Histórico and the setup screens under Configurações", async () => {
+    window.location.hash = "#/executions";
+    const user = userEvent.setup();
+    render(<App client={client()} />);
+    const history = within(await screen.findByRole("navigation", { name: "Histórico" }));
+    expect(within(screen.getByRole("navigation", { name: "Navegação principal" })).getByRole("link", { name: "Histórico" })).toHaveAttribute("aria-current", "location");
+    await user.click(history.getByRole("link", { name: "Registros" }));
+    await waitFor(() => expect(window.location.hash).toBe("#/logs"));
+    expect(await screen.findByRole("combobox", { name: "Filtrar nível dos logs" })).toBeInTheDocument();
+    window.location.hash = "#/settings";
+    const settings = within(await screen.findByRole("region", { name: "Configurações" }));
+    expect(settings.getByRole("link", { name: /Agentes/ })).toHaveAttribute("href", "#/providers");
+    expect(settings.getByRole("link", { name: /Perfis/ })).toHaveAttribute("href", "#/agents");
+    await user.click(settings.getByRole("link", { name: /Skills/ }));
+    await waitFor(() => expect(window.location.hash).toBe("#/skills"));
+    expect(within(screen.getByRole("navigation", { name: "Você está em" })).getByRole("link", { name: "Configurações" })).toHaveAttribute("href", "#/settings");
   });
+
 
   it("switches themes and persists the manual preference", async () => {
+    window.location.hash = "#/settings";
     render(<App client={client()} />);
     const user = userEvent.setup();
-    await screen.findByRole("heading", { name: "Sala de controle" });
+    await screen.findByRole("region", { name: "Configurações" });
     expect(document.documentElement.dataset.theme).toBe("light");
     await user.click(screen.getByRole("button", { name: "Ativar modo escuro" }));
     expect(document.documentElement.dataset.theme).toBe("dark");
@@ -907,14 +995,14 @@ describe("Control Room routes", () => {
     window.localStorage.setItem("eleazar.theme", "light");
     vi.stubGlobal("matchMedia", vi.fn().mockReturnValue({ matches: true }));
     render(<App client={client()} />);
-    await screen.findByRole("heading", { name: "Sala de controle" });
+    await screen.findByRole("heading", { name: "Nova conversa" });
     expect(document.documentElement.dataset.theme).toBe("light");
   });
 
   it("uses the system preference on a first visit", async () => {
     vi.stubGlobal("matchMedia", vi.fn().mockReturnValue({ matches: true }));
     render(<App client={client()} />);
-    await screen.findByRole("heading", { name: "Sala de controle" });
+    await screen.findByRole("heading", { name: "Nova conversa" });
     expect(document.documentElement.dataset.theme).toBe("dark");
   });
 
@@ -941,7 +1029,7 @@ describe("Control Room routes", () => {
     let deliver: () => void = () => undefined;
     const original = controlled.getSnapshot;
     controlled.getSnapshot = () => new Promise((resolve) => { deliver = () => void original().then(resolve); });
-    window.location.hash = "#/overview";
+    window.location.hash = "#/tasks";
     const { container } = render(<App client={controlled} />);
     expect(container.querySelector(".loading-overlay")).toHaveTextContent("Carregando sala de controle…");
     deliver();
@@ -985,10 +1073,10 @@ function providerStatus(provider: string, fields: Partial<ProviderStatus> = {}):
 }
 describe("Navigation", () => {
   it("opens the command palette with Ctrl+K and jumps to a task by name", async () => {
-    window.location.hash = "#/overview";
+    window.location.hash = "#/tasks";
     const user = userEvent.setup();
     render(<App client={client()} />);
-    await screen.findByRole("heading", { name: "Sala de controle" });
+    await screen.findByRole("heading", { name: "Fila de tarefas", level: 1 });
     await user.keyboard("{Control>}k{/Control}");
     const search = await screen.findByRole("combobox", { name: "Buscar tarefas, projetos e telas" });
     await user.type(search, "resul");
@@ -1048,10 +1136,33 @@ function client(): ControlRoomClient {
     importCatalog: async () => ({ skills: { added: [], replaced: [], skipped: [] }, agents: { added: [], replaced: [], skipped: [] }, warnings: [], skillsTotal: 0, agentsTotal: 0 }), createSkill: async () => { throw new Error("unused"); }, updateSkill: async () => { throw new Error("unused"); }, deleteSkill: async () => [],
     listAgents: async () => [], createAgent: async () => { throw new Error("unused"); }, updateAgent: async () => { throw new Error("unused"); }, deleteAgent: async () => [],
     pinTask: async (taskId, pinned) => ({ ...snapshot.tasks[0]!, id: taskId, pinnedAt: pinned ? "2026-01-02T00:00:00.000Z" : null }), deleteTask: async () => undefined,
+    ...conversationClient(),
     listTerminals: async () => [], openTerminal: async () => { throw new Error("unused"); }, sendTerminalInput: async () => { throw new Error("unused"); }, closeTerminal: async () => { throw new Error("unused"); }, streamTerminalEvents: async () => true,
     getProjectFileRoots: async () => [explorerRoot], listProjectFiles: async (_project, _directory, path = "") => ({ root: explorerRoot, path, entries: [{ name: "package.json", path: "package.json", type: "file", size: 6, change: null, changedBelow: 0 }], truncated: false }),
     getProjectChanges: async () => ({ root: explorerRoot, changes: [], warnings: [] }),
     getProjectFile: async (_project, _directory, path) => ({ root: explorerRoot, path, exists: true, size: 2, binary: false, content: "{}\n", tooLarge: false, change: null, diff: null, diffTruncated: false, revision: null, editUnavailable: null }),
     searchProjectFiles: async (_project, _directory, query) => ({ root: explorerRoot, query, paths: [], truncated: false }) };
+}
+/** In-memory chat: a conversation whose stream stays open until the page closes it. */
+function conversationClient(): Pick<ControlRoomClient, "listConversations" | "createConversation" | "getConversation" | "sendConversationMessage" | "streamConversationEvents" | "cancelConversation" | "deleteConversation" | "redirectConversation" | "executeProposal" | "dismissProposal" | "linkProposal"> {
+  const at = "2026-01-01T00:00:00.000Z";
+  const conversations: Conversation[] = [];
+  const messages: ConversationMessage[] = [];
+  const message = (conversationId: string, role: "user" | "assistant", mode: ConversationMode, content: string): ConversationMessage =>
+    ({ id: `m${messages.length + 1}`, conversationId, role, mode, kind: "text", content, proposals: [], status: "done", error: null, createdAt: at, updatedAt: at });
+  return {
+    listConversations: async () => [...conversations],
+    createConversation: async (input = {}) => { const created = { id: `c${conversations.length + 1}`, title: "Nova conversa", projectId: input.projectId ?? null, createdAt: at, updatedAt: at }; conversations.push(created); return created; },
+    getConversation: async (id) => ({ conversation: conversations.find((item) => item.id === id) ?? { id, title: "Conversa", projectId: null, createdAt: at, updatedAt: at }, messages: messages.filter((item) => item.conversationId === id), active: false, lastEventId: null }),
+    sendConversationMessage: async (id, text, mode) => {
+      const user = message(id, "user", mode, text); messages.push(user);
+      const assistant = message(id, "assistant", mode, mode === "chat" ? "Resposta da conversa." : "Sem propostas."); messages.push(assistant);
+      return { user, assistant };
+    },
+    streamConversationEvents: (_id, options) => new Promise<void>((resolve) => options.signal.addEventListener("abort", () => resolve())),
+    cancelConversation: async () => undefined, deleteConversation: async () => undefined,
+    redirectConversation: async () => { throw new Error("unused"); },
+    executeProposal: async () => { throw new Error("unused"); }, dismissProposal: async () => { throw new Error("unused"); }, linkProposal: async () => { throw new Error("unused"); },
+  };
 }
 const explorerRoot = { directoryId: "directory-1", name: "Principal", path: "C:\\Projeto", mode: "direct" as const, branch: null, isGitRepository: true, base: "HEAD" };

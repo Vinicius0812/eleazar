@@ -34,9 +34,11 @@ export class ConversationService {
 
   list(): Conversation[] { return this.store.listConversations(); }
 
-  get(id: string): { conversation: Conversation; messages: ConversationMessage[]; active: boolean } {
+  /** The conversation with its messages; `lastEventId` is where its event stream continues from. */
+  get(id: string): { conversation: Conversation; messages: ConversationMessage[]; active: boolean; lastEventId: string | null } {
     const conversation = this.#require(id);
-    return { conversation, messages: this.store.listConversationMessages(id), active: this.#active.has(id) };
+    const sequence = this.store.lastConversationEventSequence(id);
+    return { conversation, messages: this.store.listConversationMessages(id), active: this.#active.has(id), lastEventId: sequence ? `${id}:${sequence}` : null };
   }
 
   create(input: { title?: string; projectId?: string | null } = {}): Conversation {

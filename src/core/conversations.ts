@@ -73,6 +73,8 @@ export interface ConversationStore {
   /** Persists the event with the next sequence of its conversation and returns it. */
   appendConversationEvent(conversationId: string, kind: ConversationEventKind, payload: Record<string, unknown>, createdAt: string): ConversationEvent;
   listConversationEvents(conversationId: string, afterSequence?: number): ConversationEvent[];
+  /** Sequence of the newest event of the conversation (0 without events), to resume its stream. */
+  lastConversationEventSequence(conversationId: string): number;
   /** Marks answers that were still streaming when the host stopped; returns how many. */
   failStreamingConversationMessages(reason: string, at: string): number;
 }

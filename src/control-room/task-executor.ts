@@ -37,6 +37,7 @@ export class ControlRoomTaskExecutor {
   private readonly configCache = new Map<string, { expires: number; value: ProviderConfig }>();
   private readonly catalog: SkillCatalog;
   isActive(executionId: string): boolean { return this.active.has(executionId); }
+  hasTask(taskId: string): boolean { return this.service.getTask(taskId) !== null; }
   constructor(
     private readonly service: ControlRoomService,
     private readonly runner: ControlRoomTaskRunner,
