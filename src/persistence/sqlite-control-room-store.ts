@@ -74,6 +74,10 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
       return mapProject(row, this.#directoriesFor(stringValue(item, "id")));
     }).filter(isPresent);
   }
+  setProjectAutoDelegate(id: string, autoDelegate: boolean): LocalProject | null {
+    this.#db.prepare("UPDATE projects SET auto_delegate = ? WHERE id = ?").run(autoDelegate ? 1 : 0, id);
+    return this.getProject(id);
+  }
   setProjectIsolation(id: string, isolation: LocalProject["isolation"]): LocalProject | null {
     this.#db.prepare("UPDATE projects SET isolation = ? WHERE id = ?").run(isolation, id);
     return this.getProject(id);
@@ -559,6 +563,7 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
         kind TEXT NOT NULL, payload_json TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY(conversation_id, sequence));
     `);
     this.#addColumnIfMissing("projects", "isolation", "TEXT NOT NULL DEFAULT 'worktree'");
+    this.#addColumnIfMissing("projects", "auto_delegate", "INTEGER NOT NULL DEFAULT 0");
     this.#addColumnIfMissing("provider_settings", "daily_token_budget", "INTEGER");
     this.#addColumnIfMissing("executions", "prompt", "TEXT");
     this.#addColumnIfMissing("tasks", "dispatch_lease", "TEXT");
@@ -729,7 +734,7 @@ function mapConversationMessage(row: unknown): ConversationMessage | null {
 }
 function mapProject(row: unknown, directories: LocalProjectDirectory[]): LocalProject | null {
   if (!row) return null; const item = row as Row;
-  return { id: stringValue(item, "id"), name: stringValue(item, "name"), path: stringValue(item, "path"), directories, isolation: item.isolation === "direct" ? "direct" : "worktree", createdAt: stringValue(item, "created_at") };
+  return { id: stringValue(item, "id"), name: stringValue(item, "name"), path: stringValue(item, "path"), directories, isolation: item.isolation === "direct" ? "direct" : "worktree", autoDelegate: item.auto_delegate === 1, createdAt: stringValue(item, "created_at") };
 }
 function mapDirectory(row: unknown): LocalProjectDirectory | null {
   if (!row) return null; const item = row as Row;

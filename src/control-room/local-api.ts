@@ -255,8 +255,14 @@ async function route(service: ControlRoomService, executor: ControlRoomTaskExecu
   }
   const projectSettingsMatch = /^\/api\/control-room\/projects\/([^/]+)\/settings$/.exec(url.pathname);
   if (method === "POST" && projectSettingsMatch?.[1]) {
-    const isolation = stringField(await readBody(request), "isolation");
-    return json(response, 200, service.setProjectIsolation(decodeURIComponent(projectSettingsMatch[1]), isolation as ProjectIsolation));
+    const body = await readBody(request);
+    const projectId = decodeURIComponent(projectSettingsMatch[1]);
+    if (body.autoDelegate !== undefined && typeof body.autoDelegate !== "boolean") throw new Error("Campo invalido: autoDelegate");
+    const isolation = optionalString(body, "isolation");
+    if (!isolation && body.autoDelegate === undefined) throw new Error("Informe isolation ou autoDelegate.");
+    let project = isolation ? service.setProjectIsolation(projectId, isolation as ProjectIsolation) : null;
+    if (typeof body.autoDelegate === "boolean") project = service.setProjectAutoDelegate(projectId, body.autoDelegate);
+    return json(response, 200, project);
   }
   if (method === "POST" && url.pathname === "/api/control-room/tasks") {
     const body = await readBody(request); const priority = optionalString(body, "priority"); const kind = optionalString(body, "kind");
@@ -264,7 +270,9 @@ async function route(service: ControlRoomService, executor: ControlRoomTaskExecu
     if (kind && !taskKinds.includes(kind as typeof taskKinds[number])) throw new Error("Tipo de tarefa invalido.");
     const targetDirectoryId = optionalString(body, "targetDirectoryId");
     const directoryIds = optionalArrayOfStrings(body.directoryIds, "directoryIds");
-    const input = { projectId: stringField(body, "projectId"), title: stringField(body, "title"), prompt: stringField(body, "prompt"), ...(priority ? { priority: priority as TaskPriority } : {}), ...(kind ? { kind: kind as typeof taskKinds[number] } : {}), ...(targetDirectoryId ? { targetDirectoryId } : {}), ...(directoryIds ? { directoryIds } : {}), ...taskGuidance(body) };
+    // The operator picked these folders themselves in the form: several folders need no second approval.
+    const scopeConfirmed = body.scopeConfirmed === true;
+    const input = { projectId: stringField(body, "projectId"), title: stringField(body, "title"), prompt: stringField(body, "prompt"), ...(priority ? { priority: priority as TaskPriority } : {}), ...(kind ? { kind: kind as typeof taskKinds[number] } : {}), ...(targetDirectoryId ? { targetDirectoryId } : {}), ...(directoryIds ? { directoryIds } : {}), ...(scopeConfirmed ? { scopeConfirmed } : {}), ...taskGuidance(body) };
     // "Criar e executar": the same task, started right away with the chosen agent (or Automático).
     const execute = executeOptions(body.execute);
     if (!execute) return json(response, 201, service.createTask(input));

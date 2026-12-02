@@ -139,6 +139,32 @@ describe("AcpConversationAgent", () => {
   });
 });
 
+describe("Delegar sem perguntar", () => {
+  it("starts the coordinator's proposals right away only for projects that turned it on", async () => {
+    const db = await store();
+    const service = createLocalControlRoomService(db);
+    const auto = service.registerProject({ name: "Auto", path: process.cwd() });
+    const extra = await mkdtemp(join(tmpdir(), "eleazar-conversation-manual-")); temporaryDirectories.push(extra);
+    const manual = service.registerProject({ name: "Manual", path: extra });
+    expect(service.setProjectAutoDelegate(auto.id, true)).toMatchObject({ autoDelegate: true });
+    expect(db.getProject(manual.id)).toMatchObject({ autoDelegate: false });
+    const agent = new FakeAgent(() => JSON.stringify({ reply: "Duas.", proposals: [{ projectId: auto.id, title: "A", prompt: "Faça A" }, { projectId: manual.id, title: "M", prompt: "Faça M" }] }));
+    const route: RouteDecision = { taskKind: "planning", selected: "claude", candidates: [{ provider: "claude", score: 1, reasons: ["teste"], health: { provider: "claude", available: true, authenticated: true, detail: "ok" } }] };
+    const runner: ControlRoomTaskRunner = { router: { route: async () => route }, run: async () => ({ route, result: { provider: "claude", status: "success", response: "Feito.", durationMs: 1 } }) };
+    const executor = new ControlRoomTaskExecutor(service, runner, acpRegistry());
+    const conversations = createConversationService(db, service, acpRegistry(), agent, executor);
+    const conversation = conversations.create();
+    conversations.send(conversation.id, "Faça as duas", "coordinator");
+    await vi.waitFor(() => expect(conversations.isActive(conversation.id)).toBe(false));
+    const [first, second] = conversations.get(conversation.id).messages.at(-1)!.proposals;
+    expect(first).toMatchObject({ status: "executed", taskId: expect.any(String) });
+    expect(second).toMatchObject({ status: "proposed", taskId: null });
+    await vi.waitFor(() => expect(db.getTask(first!.taskId!)?.status).toBe("completed"), { timeout: 10_000 });
+    expect(db.listTasks(manual.id)).toHaveLength(0);
+    db.close();
+  });
+});
+
 describe("Conversation API", () => {
   it("streams with replay and turns a confirmed proposal into a running task with every folder it named", async () => {
     const db = await store();

@@ -44,7 +44,7 @@ orchestrator.router.useQuota((provider) => providers.quotaSignal(provider));
 const terminals = new ProjectTerminals(service);
 // The main chat and its coordinator run on the Claude account the operator already connected, never with write tools.
 const conversations = createConversationService(store, service, orchestrator.registry,
-  new AcpConversationAgent(() => orchestrator.registry.get("claude")?.adapter, () => orchestrator.registry.preferences("claude").defaultModel));
+  new AcpConversationAgent(() => orchestrator.registry.get("claude")?.adapter, () => orchestrator.registry.preferences("claude").defaultModel), executor);
 const server = createControlRoomServer(service, executor, providers, actions, pullRequests, new TaskFileExplorer(service), terminals,
   new CommitSuggestionService(store, publisher, orchestrator), conversations);
 // The shells belong to this host: they end with it.

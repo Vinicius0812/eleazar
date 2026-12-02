@@ -78,7 +78,7 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
       if (!id) id = (await client.createConversation(projectId ? { projectId } : {})).id;
       await client.sendConversationMessage(id, message, mode);
       setText("");
-      if (id !== conversationId) window.location.hash = chatHash(id).slice(1);
+      if (id !== conversationId) window.location.hash = (projectId ? `#/projects/${encodeURIComponent(projectId)}/chat/${encodeURIComponent(id)}` : chatHash(id)).slice(1);
       setListVersion((value) => value + 1);
     } catch (reason) { onError(reason instanceof Error ? reason.message : "Não foi possível enviar a mensagem."); }
     finally { setSending(false); }
@@ -91,7 +91,7 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
     await act(async () => {
       await client.deleteConversation(conversation.id);
       setListVersion((value) => value + 1);
-      if (conversation.id === conversationId) window.location.hash = "/chat";
+      if (conversation.id === conversationId) window.location.hash = projectId ? `/projects/${encodeURIComponent(projectId)}/chat` : "/chat";
     });
   }
 

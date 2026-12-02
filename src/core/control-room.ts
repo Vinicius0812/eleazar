@@ -29,6 +29,11 @@ export interface LocalProject {
   directories: LocalProjectDirectory[];
   /** Plain folders always run in place, whatever this says. */
   isolation: ProjectIsolation;
+  /**
+   * "Delegar sem perguntar": the coordinator's proposals for this project start right away instead
+   * of waiting for Executar on the card. Off unless the operator turns it on.
+   */
+  autoDelegate?: boolean;
   createdAt: string;
 }
 
@@ -440,6 +445,7 @@ export interface ControlRoomStore {
   getProject(id: string): LocalProject | null;
   listProjects(): LocalProject[];
   setProjectIsolation(id: string, isolation: ProjectIsolation): LocalProject | null;
+  setProjectAutoDelegate(id: string, autoDelegate: boolean): LocalProject | null;
   /** Replaces name, isolation and the ordered directory list in one transaction. */
   updateProject(project: LocalProject): LocalProject | null;
   /** True when a task scope, worktree or recorded file still points at the directory. */

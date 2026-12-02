@@ -111,6 +111,8 @@ export function TaskComposer({ projects, initialProjectId, busy, error, onSubmit
       ...(chosenAgent ? { agentProfileId: chosenAgent.id } : {}),
       ...(skillIds.length ? { skillIds } : {}),
     };
+    // Folders checked here are the operator's own choice: no second approval for several of them.
+    if (input.directoryIds.length > 1) input.scopeConfirmed = true;
     const saveOnly = queueOnly.current;
     queueOnly.current = false;
     if (comparing && onCompare) onCompare({ ...input, directoryIds: [target.id] }, rivals);
@@ -216,7 +218,7 @@ export function TaskComposer({ projects, initialProjectId, busy, error, onSubmit
                 {directory.name}
               </label>
             ))}
-            <small>Com mais de uma pasta, você aprova as pastas antes de o agente começar.</small>
+            <small>As pastas marcadas aqui já valem como a sua confirmação: o agente pode alterar todas.</small>
           </fieldset>
         )}
         {comparable && (

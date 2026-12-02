@@ -383,7 +383,7 @@ describe("Edit project", () => {
     await user.click(dialog.getByRole("button", { name: /Adicionar diretório/ }));
     await user.type(dialog.getAllByLabelText("Caminho local absoluto")[1]!, "C:\\Outro");
     await user.click(dialog.getByRole("button", { name: "Salvar alterações" }));
-    expect(update).toHaveBeenCalledWith("project-1", { name: "Renomeado", isolation: "worktree", directories: [{ id: "directory-1", name: "Raiz" }, { name: "", path: "C:\\Outro" }] });
+    expect(update).toHaveBeenCalledWith("project-1", { name: "Renomeado", directories: [{ id: "directory-1", name: "Raiz" }, { name: "", path: "C:\\Outro" }] });
     expect(await screen.findByText("Projeto atualizado.")).toBeInTheDocument();
   });
 });
@@ -1006,7 +1006,7 @@ describe("Control Room routes", () => {
     expect(document.documentElement.dataset.theme).toBe("dark");
   });
 
-  it("lets the operator choose per project where agents work and starts new projects from the last choice", async () => {
+  it("keeps where agents work in the project page only and registers new projects with the automatic default", async () => {
     const controlled = client();
     const snapshot = await controlled.getSnapshot();
     snapshot.projects[0]!.isolation = "direct";
@@ -1020,8 +1020,50 @@ describe("Control Room routes", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Cadastrar projeto" }));
     await userEvent.type(screen.getByLabelText("Nome do projeto"), "Novo");
     await userEvent.type(screen.getByLabelText("Caminho local absoluto"), "C:/novo");
+    expect(within(screen.getByRole("dialog")).queryByRole("combobox")).not.toBeInTheDocument();
+    expect(within(screen.getByRole("dialog")).getByText(/Onde o agente trabalha é automático/)).toBeInTheDocument();
     await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cadastrar projeto" }));
-    await waitFor(() => expect(register).toHaveBeenCalledWith(expect.objectContaining({ name: "Novo", isolation: "direct" })));
+    await waitFor(() => expect(register).toHaveBeenCalledWith({ name: "Novo", directories: [{ name: "", path: "C:/novo" }] }));
+  });
+
+  it("turns on Delegar sem perguntar for one project", async () => {
+    const controlled = client();
+    const update = vi.spyOn(controlled, "updateProjectAutoDelegate");
+    window.location.hash = "#/projects/project-1";
+    render(<App client={controlled} />);
+    const toggle = await screen.findByRole("checkbox", { name: "Delegar sem perguntar" });
+    expect(toggle).not.toBeChecked();
+    await userEvent.click(toggle);
+    expect(update).toHaveBeenCalledWith("project-1", true);
+  });
+
+  it("opens a chat with the project pinned in its context", async () => {
+    const controlled = client();
+    const create = vi.spyOn(controlled, "createConversation");
+    window.location.hash = "#/projects/project-1/chat";
+    const user = userEvent.setup();
+    render(<App client={controlled} />);
+    await user.type(await screen.findByRole("textbox", { name: "Mensagem" }), "Revise o login");
+    await user.click(screen.getByRole("button", { name: "Enviar" }));
+    await waitFor(() => expect(create).toHaveBeenCalledWith({ projectId: "project-1" }));
+    await waitFor(() => expect(window.location.hash).toBe("#/projects/project-1/chat/c1"));
+    expect(within(screen.getByRole("navigation", { name: "Seções do projeto" })).getByRole("link", { name: /Chat/ })).toHaveAttribute("aria-current", "page");
+  });
+
+  it("sends the folders picked in the form as already confirmed", async () => {
+    window.location.hash = "#/tasks/new";
+    const controlled = client();
+    const snapshot = await controlled.getSnapshot();
+    const second = { id: "directory-2", name: "API", path: "C:\\Projeto\\api", createdAt: snapshot.projects[0]!.createdAt, isGitRepository: true };
+    vi.spyOn(controlled, "getSnapshot").mockResolvedValue({ ...snapshot, projects: [{ ...snapshot.projects[0]!, directories: [...snapshot.projects[0]!.directories, second] }] });
+    const create = vi.spyOn(controlled, "createTask");
+    const user = userEvent.setup();
+    render(<App client={controlled} />);
+    await user.type(await screen.findByLabelText("Solicitação"), "Integre as pastas");
+    await user.click(screen.getByText("Tipo, prioridade e pastas"));
+    await user.click(screen.getByRole("checkbox", { name: "API" }));
+    await user.click(screen.getByRole("button", { name: "Só salvar na fila" }));
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ directoryIds: ["directory-1", "directory-2"], scopeConfirmed: true }), null);
   });
 
   it("covers the screen with a loading overlay instead of leaving it blank", async () => {
@@ -1127,7 +1169,7 @@ describe("Navigation", () => {
 function client(): ControlRoomClient {
   const snapshot: ControlRoomSnapshot = { projects: [{ id: "project-1", name: "Projeto", path: "C:\\Projeto", directories: [{ id: "directory-1", name: "Principal", path: "C:\\Projeto", createdAt: "2026-01-01T00:00:00.000Z", isGitRepository: true }], isolation: "worktree", createdAt: "2026-01-01T00:00:00.000Z" }], tasks: [{ id: "task-1", projectId: "project-1", targetDirectoryId: "directory-1", directoryIds: ["directory-1"], usesWorktree: false, title: "Resultado", prompt: "Teste", priority: "normal", status: "completed", kind: "planning", worktreePath: null, createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" }], runs: [{ id: "run-1", taskId: "task-1", provider: "codex", status: "completed", startedAt: "2026-01-01T00:00:00.000Z", finishedAt: "2026-01-01T00:00:01.000Z", summary: "Resultado" }], logs: [], approvals: [], alerts: [] };
   const detail: ExecutionDetail = { execution: snapshot.runs[0]!, task: snapshot.tasks[0]!, project: snapshot.projects[0]!, logs: [], files: [], history: snapshot.runs };
-  return { getSnapshot: async () => snapshot, getExecutionDetail: async () => detail, getProviderStatuses: async () => ["codex", "antigravity", "claude"].map((id) => providerStatus(id)), verifyProvider: async () => [], updateProvider: async () => [], registerProject: async () => snapshot.projects[0]!, updateProjectIsolation: async () => snapshot.projects[0]!, updateProject: async (_id, input) => ({ ...snapshot.projects[0]!, name: input.name }), createTask: async () => snapshot.tasks[0]!, executeTask: async () => snapshot.tasks[0]!, getProviderConfig: async (_provider, directoryId) => ({ directoryId, runtime: { path: "acp", version: "1.0.0", source: "path" }, protocolVersion: 1, settings: [], models: [], defaultModel: null }), getCodexConfig: async () => ({ directoryId: "directory-1", runtime: { path: "codex", version: "1.0.0", source: "path" }, protocolVersion: 1, settings: [], models: [], defaultModel: null }), streamExecutionEvents: async () => true, cancelExecution: async () => undefined, respondPermission: async () => undefined, retryTask: async () => undefined, decideApproval: async () => undefined, sendTaskMessage: async () => snapshot.tasks[0]!, suggestCommit: async () => { throw new Error("unused"); }, requestTaskAction: async () => { throw new Error("unused"); }, decideTaskAction: async () => { throw new Error("unused"); }, removeTaskWorktrees: async () => snapshot.tasks[0]!, resumeTask: async () => snapshot.tasks[0]!, listTemplates: async () => [], createTemplate: async (input) => ({ id: "tpl", title: "", kind: null, priority: "normal", projectId: null, createdAt: "2026-01-01T00:00:00.000Z", ...input }), deleteTemplate: async () => [], startComparison: async () => ({ comparisonId: "cmp", tasks: [], errors: [] }), chooseComparisonAttempt: async () => [], refreshPullRequests: async () => ({ pullRequests: [], warnings: [] }),
+  return { getSnapshot: async () => snapshot, getExecutionDetail: async () => detail, getProviderStatuses: async () => ["codex", "antigravity", "claude"].map((id) => providerStatus(id)), verifyProvider: async () => [], updateProvider: async () => [], registerProject: async () => snapshot.projects[0]!, updateProjectIsolation: async () => snapshot.projects[0]!, updateProjectAutoDelegate: async (_id, autoDelegate) => ({ ...snapshot.projects[0]!, autoDelegate }), updateProject: async (_id, input) => ({ ...snapshot.projects[0]!, name: input.name }), createTask: async () => snapshot.tasks[0]!, executeTask: async () => snapshot.tasks[0]!, getProviderConfig: async (_provider, directoryId) => ({ directoryId, runtime: { path: "acp", version: "1.0.0", source: "path" }, protocolVersion: 1, settings: [], models: [], defaultModel: null }), getCodexConfig: async () => ({ directoryId: "directory-1", runtime: { path: "codex", version: "1.0.0", source: "path" }, protocolVersion: 1, settings: [], models: [], defaultModel: null }), streamExecutionEvents: async () => true, cancelExecution: async () => undefined, respondPermission: async () => undefined, retryTask: async () => undefined, decideApproval: async () => undefined, sendTaskMessage: async () => snapshot.tasks[0]!, suggestCommit: async () => { throw new Error("unused"); }, requestTaskAction: async () => { throw new Error("unused"); }, decideTaskAction: async () => { throw new Error("unused"); }, removeTaskWorktrees: async () => snapshot.tasks[0]!, resumeTask: async () => snapshot.tasks[0]!, listTemplates: async () => [], createTemplate: async (input) => ({ id: "tpl", title: "", kind: null, priority: "normal", projectId: null, createdAt: "2026-01-01T00:00:00.000Z", ...input }), deleteTemplate: async () => [], startComparison: async () => ({ comparisonId: "cmp", tasks: [], errors: [] }), chooseComparisonAttempt: async () => [], refreshPullRequests: async () => ({ pullRequests: [], warnings: [] }),
     saveTaskFile: async () => { throw new Error("unused"); }, saveProjectFile: async () => { throw new Error("unused"); }, getTaskFileRoots: async () => [explorerRoot], listTaskFiles: async (_task, _directory, path = "") => ({ root: explorerRoot, path, entries: [{ name: "README.md", path: "README.md", type: "file", size: 6, change: "modified", changedBelow: 0 }], truncated: false }),
     getTaskChanges: async () => ({ root: explorerRoot, changes: [{ path: "README.md", previousPath: null, kind: "modified", additions: 1, deletions: 1 }], warnings: [] }),
     getTaskFile: async (_task, _directory, path) => ({ root: explorerRoot, path, exists: true, size: 6, binary: false, content: "novo\n", tooLarge: false, change: { path, previousPath: null, kind: "modified", additions: 1, deletions: 1 }, diff: `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-velho\n+novo\n`, diffTruncated: false, revision: null, editUnavailable: null }),

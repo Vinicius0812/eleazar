@@ -552,10 +552,9 @@ export function App({ client }: { client: ControlRoomClient }) {
   function submitProject(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const fields = new FormData(event.currentTarget);
-    const isolation = fields.get("isolation") === "direct" ? "direct" as const : "worktree" as const;
     if (dialog?.kind === "edit-project") {
       const editing = dialog.project;
-      void mutate(() => client.updateProject(editing.id, { name: String(fields.get("name")), isolation,
+      void mutate(() => client.updateProject(editing.id, { name: String(fields.get("name")),
         directories: projectDirectories.map((directory) => directory.id ? { id: directory.id, name: directory.name } : { name: directory.name, path: directory.path }) }), "Projeto atualizado.");
       return;
     }
@@ -564,7 +563,6 @@ export function App({ client }: { client: ControlRoomClient }) {
         client.registerProject({
           name: String(fields.get("name")),
           directories: projectDirectories,
-          isolation: fields.get("isolation") === "direct" ? "direct" : "worktree",
         }),
       "Projeto cadastrado. Ele já está disponível para novas tarefas.",
     );
@@ -692,7 +690,7 @@ export function App({ client }: { client: ControlRoomClient }) {
   const filesTask = filesRoute ? tasks.find((task) => task.id === filesRoute.taskId) : undefined;
   const viewedProject = projectView ? projects.find((project) => project.id === projectView.projectId) : undefined;
   const crumbs: Crumb[] = projectView ? [{ label: "Projetos", href: "#/projects" }, viewedProject ? { label: viewedProject.name, href: projectHash(viewedProject.id) } : { label: "Projeto" },
-      ...(projectView.section === "files" ? [{ label: "Arquivos" }] : projectView.section === "terminal" ? [{ label: "Terminal" }] : [])]
+      ...(projectView.section === "files" ? [{ label: "Arquivos" }] : projectView.section === "terminal" ? [{ label: "Terminal" }] : projectView.section === "chat" ? [{ label: "Chat" }] : [])]
     : comparisonId ? [tasksCrumb, { label: "Comparação de agentes" }]
     : filesRoute ? [...taskCrumbs(filesTask, undefined, false), { label: "Arquivos" }]
     : publishRoute ? [...taskCrumbs(selectedTask, undefined, false), { label: "Entregar" }]
@@ -868,16 +866,27 @@ export function App({ client }: { client: ControlRoomClient }) {
                        <a className="primary" href="#/tasks/new" onClick={() => setProjectFilter(viewedProject.id)}><Plus size={16} aria-hidden="true" /> Nova tarefa</a>
                      </>}
                      taskActions={(card) => manageTask(card.task, true)}
-                     settings={viewedProject.directories.every((directory) => directory.isGitRepository) ? <label className="project-isolation">
-                       Onde o agente trabalha
-                       <select value={viewedProject.isolation} disabled={busy} aria-label={`Onde o agente trabalha em ${viewedProject.name}`}
-                         onChange={(event) => { const isolation = event.target.value as ProjectIsolation; void mutate(() => client.updateProjectIsolation(viewedProject.id, isolation), `${viewedProject.name}: as próximas execuções usarão "${isolationLabels[isolation]}".`); }}>
-                         <option value="worktree">{isolationLabels.worktree}</option>
-                         <option value="direct">{isolationLabels.direct}</option>
-                       </select>
-                       <small>{viewedProject.isolation === "worktree" ? "Cada tarefa trabalha numa cópia separada, com branch própria; seus arquivos ficam intactos até você entregar." : "Os agentes alteram a pasta do projeto, uma tarefa por vez."}</small>
-                     </label> : <p className="project-isolation-note">Pastas sem Git: os agentes trabalham na própria pasta.</p>}
-                     terminal={<ProjectTerminal key={viewedProject.id} client={client} project={viewedProject} />} />
+                     settings={<>
+                       {viewedProject.directories.every((directory) => directory.isGitRepository) ? <label className="project-isolation">
+                         Onde o agente trabalha
+                         <select value={viewedProject.isolation} disabled={busy} aria-label={`Onde o agente trabalha em ${viewedProject.name}`}
+                           onChange={(event) => { const isolation = event.target.value as ProjectIsolation; void mutate(() => client.updateProjectIsolation(viewedProject.id, isolation), `${viewedProject.name}: as próximas rodadas usarão "${isolationLabels[isolation]}".`); }}>
+                           <option value="worktree">{isolationLabels.worktree} (padrão)</option>
+                           <option value="direct">{isolationLabels.direct}</option>
+                         </select>
+                         <small>{viewedProject.isolation === "worktree" ? "Cada tarefa trabalha numa cópia separada, com branch própria; seus arquivos ficam intactos até você entregar." : "Os agentes alteram a pasta do projeto, uma tarefa por vez."}</small>
+                       </label> : <p className="project-isolation-note">Pastas sem Git: os agentes trabalham na própria pasta.</p>}
+                       <label className="project-auto-delegate scope-option">
+                         <input type="checkbox" checked={Boolean(viewedProject.autoDelegate)} disabled={busy}
+                           onChange={(event) => { const on = event.target.checked; void mutate(() => client.updateProjectAutoDelegate(viewedProject.id, on), on ? `${viewedProject.name}: as propostas do coordenador começam sem perguntar.` : `${viewedProject.name}: as propostas voltam a esperar o seu Executar.`); }} />
+                         Delegar sem perguntar
+                       </label>
+                       <small>{viewedProject.autoDelegate ? "As tarefas que o coordenador propõe para este projeto começam na hora, sem esperar o Executar no card." : "Desligado: cada tarefa que o coordenador propõe espera o seu Executar."}</small>
+                     </>}
+                     terminal={<ProjectTerminal key={viewedProject.id} client={client} project={viewedProject} />}
+                     chat={<ChatPage client={client} conversationId={projectView.conversationId ?? null} busy={busy} projectId={viewedProject.id}
+                       facts={{ projects, tasks, runs: data?.runs ?? [], actions: data?.actions ?? [], pullRequests: data?.pullRequests ?? [], providers }}
+                       onExecute={executeProposal} onAdjust={adjustProposal} onError={setError} />} />
                  : <div className="empty">Projeto não encontrado. <a className="text-button" href="#/projects">Voltar aos projetos</a></div>}
              </section>
            ) : comparisonId ? (
@@ -1375,15 +1384,7 @@ export function App({ client }: { client: ControlRoomClient }) {
                 <button type="button" className="text-button" disabled={busy} onClick={() => setProjectDirectories((current) => [...current, { name: "", path: "" }])}><Plus size={15} /> Adicionar diretório</button>
                 <small>Os caminhos devem existir, ser absolutos e não podem se repetir.</small>
               </fieldset>
-              <label>
-                Onde o agente trabalha
-                {/* A machine tends to work one way, so the last project's choice is the starting point. */}
-                <select name="isolation" defaultValue={dialog.kind === "edit-project" ? dialog.project.isolation : projects[0]?.isolation ?? "worktree"}>
-                  <option value="worktree">{isolationLabels.worktree}</option>
-                  <option value="direct">{isolationLabels.direct}</option>
-                </select>
-                <small>Na própria pasta altera os seus arquivos, sem branch própria, e roda uma tarefa por vez em cada pasta. A cópia separada só vale para repositórios Git.</small>
-              </label>
+              <p className="form-intro">Onde o agente trabalha é automático: pastas com Git ganham uma cópia separada por tarefa, e pastas comuns são alteradas na própria pasta. Dá para mudar depois, na página do projeto.</p>
               <div className="form-actions">
                 <button
                   type="button"

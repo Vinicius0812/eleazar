@@ -149,6 +149,7 @@ export function createHttpControlRoomClient(baseUrl = apiBase): ControlRoomClien
     registerProject(input: RegisterProjectInput) { return request<Project>("/projects", { method: "POST", body: JSON.stringify(input) }); },
     updateProject(projectId, input) { return request<Project>(`/projects/${encodeURIComponent(projectId)}/update`, { method: "POST", body: JSON.stringify(input) }); },
     updateProjectIsolation(projectId, isolation) { return request<Project>(`/projects/${encodeURIComponent(projectId)}/settings`, { method: "POST", body: JSON.stringify({ isolation }) }); },
+    updateProjectAutoDelegate(projectId, autoDelegate) { return request<Project>(`/projects/${encodeURIComponent(projectId)}/settings`, { method: "POST", body: JSON.stringify({ autoDelegate }) }); },
     createTask(input: CreateTaskInput, execute) {
       return request<import("./contracts.js").CreatedTask>("/tasks", { method: "POST", body: JSON.stringify(execute ? { ...input, execute } : input) });
     },

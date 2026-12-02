@@ -11,7 +11,7 @@ export interface TokenUsage { input?: number; output?: number; thinking?: number
 export interface ProjectDirectory { id: string; name: string; path: string; createdAt: string; isGitRepository: boolean; }
 /** Where agents work: an isolated worktree per task, or the project's own folders. */
 export type ProjectIsolation = "worktree" | "direct";
-export interface Project { id: string; name: string; path: string; directories: ProjectDirectory[]; isolation: ProjectIsolation; createdAt: string; }
+export interface Project { id: string; name: string; path: string; directories: ProjectDirectory[]; isolation: ProjectIsolation; autoDelegate?: boolean; createdAt: string; }
 export interface Task { id: string; projectId: string; targetDirectoryId: string | null; directoryIds: string[]; usesWorktree: boolean; title: string; prompt: string; priority: Priority; status: TaskStatus; kind: string; worktreePath: string | null; branch?: string | null; dispatchLease?: string | null; comparisonId?: string | null; pinnedAt?: string | null; agentProfileId?: string | null; skillIds?: string[]; createdAt: string; updatedAt: string; }
 export type SkillSource = "eleazar" | "claude" | "codex";
 /** Instructions in the SKILL.md format; they travel in the prompt, so any provider can follow them. */
@@ -98,7 +98,8 @@ export interface TaskTemplateInput { name: string; title?: string; prompt: strin
 export interface TaskExecuteRequest { provider: ExecutionProvider; model?: string; editPolicy?: EditPolicy; }
 /** A task just created; `executionError` says why it was created but not started. */
 export type CreatedTask = Task & { executionError?: string };
-export interface CreateTaskInput { projectId: string; targetDirectoryId: string; directoryIds: string[]; title: string; prompt: string; priority: Priority; kind?: string; agentProfileId?: string; skillIds?: string[]; }
+/** `scopeConfirmed`: the operator picked the folders in the form, so several folders need no second approval. */
+export interface CreateTaskInput { projectId: string; targetDirectoryId: string; directoryIds: string[]; title: string; prompt: string; priority: Priority; kind?: string; agentProfileId?: string; skillIds?: string[]; scopeConfirmed?: boolean; }
 /** `auto` or a registered provider id. */
 export type ExecutionProvider = string;
 export type ExplorerChangeKind = "added" | "modified" | "deleted" | "renamed" | "untracked";
@@ -153,6 +154,8 @@ export interface ControlRoomClient {
   updateProvider(provider: string, patch: ProviderPreferencesPatch): Promise<ProviderStatus[]>;
   registerProject(input: RegisterProjectInput): Promise<Project>;
   updateProjectIsolation(projectId: string, isolation: ProjectIsolation): Promise<Project>;
+  /** "Delegar sem perguntar" for the coordinator's proposals in this project. */
+  updateProjectAutoDelegate(projectId: string, autoDelegate: boolean): Promise<Project>;
   updateProject(projectId: string, input: UpdateProjectInput): Promise<Project>;
   /** With `execute`, the host also starts the task (Criar e executar) and answers once it is claimed. */
   createTask(input: CreateTaskInput, execute?: TaskExecuteRequest | null): Promise<CreatedTask>;
