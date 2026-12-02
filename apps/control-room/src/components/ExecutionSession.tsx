@@ -139,7 +139,8 @@ function failedOutcome(execution: ExecutionDetail["execution"], events: Executio
   return { kind, message: readableSummary(execution.summary) ?? readableSummary(fromEvent) };
 }
 
-function PermissionCard({ permission, busy, onChoose }: { permission: ExecutionPermission; busy: boolean; onChoose(optionId: string): void }) {
+/** One pending agent permission with its options; shared by the run, the inbox and the chat cards. */
+export function PermissionCard({ permission, busy, onChoose }: { permission: ExecutionPermission; busy: boolean; onChoose(optionId: string): void }) {
   return (
     <div className="permission-card" role="group" aria-label={`Permissão: ${permission.title}`}>
       <span className="approval-label"><ShieldQuestion size={14} aria-hidden="true" /> O AGENTE PRECISA DE UMA DECISÃO</span>

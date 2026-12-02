@@ -53,7 +53,7 @@ import { ExecutionResultPage } from "./components/ExecutionResultPage.js";
 import { FileExplorerPage, fileExplorerHash, fileExplorerRoute } from "./components/FileExplorerPage.js";
 import { ExecutionLaunchFields } from "./components/ExecutionLaunchFields.js";
 import { useExecutionLaunch } from "./components/useExecutionLaunch.js";
-import { PendingPermissions } from "./components/PendingPermissions.js";
+import { usePendingPermissions } from "./components/PendingPermissions.js";
 import { TaskComposer } from "./components/TaskComposer.js";
 import { TaskWorkspace } from "./components/TaskWorkspace.js";
 import { TaskTabs, taskPublishRoute } from "./components/TaskTabs.js";
@@ -115,7 +115,6 @@ const navigation = [
   { id: "inbox", label: "Precisa de você", icon: Inbox, group: "Trabalho" },
   { id: "overview", label: "Visão geral", icon: LayoutDashboard, group: "Trabalho" },
   { id: "tasks", label: "Fila de tarefas", icon: ListTodo, group: "Trabalho" },
-  { id: "approvals", label: "Aprovações", icon: ShieldCheck, group: "Trabalho" },
   { id: "executions", label: "Execuções", icon: Activity, group: "Histórico" },
   { id: "logs", label: "Logs", icon: Terminal, group: "Histórico" },
   { id: "projects", label: "Projetos", icon: FolderGit2, group: "Configuração" },
@@ -310,7 +309,7 @@ export function App({ client }: { client: ControlRoomClient }) {
   useEffect(() => {
     if (!dialog && !busy && focusTrigger.current) {
       if (focusTrigger.current.isConnected) focusTrigger.current.focus();
-      else (document.getElementById("task-workspace-title") ?? document.getElementById("approvals-title"))?.focus();
+      else (document.getElementById("task-workspace-title") ?? document.getElementById("inbox-title"))?.focus();
       focusTrigger.current = null;
     }
   }, [dialog, busy]);
@@ -330,6 +329,12 @@ export function App({ client }: { client: ControlRoomClient }) {
       alive = false;
     };
   }, [client]);
+  // "Aprovações" became part of "Precisa de você"; old links and bookmarks land there.
+  useEffect(() => {
+    if (pageFromHash(hash) !== "approvals") return;
+    window.history.replaceState(null, "", "#/inbox");
+    setHash("#/inbox");
+  }, [hash]);
   useEffect(() => {
     const onHashChange = () => {
       setHash(window.location.hash);
@@ -618,11 +623,20 @@ export function App({ client }: { client: ControlRoomClient }) {
   const placed = (task: Task) => placeTask(task, data?.runs ?? [], data?.actions ?? [], data?.pullRequests ?? []);
   const projectsWithTasks = projects.map((project) => ({ project, cards: tasks.filter((task) => task.projectId === project.id).map(placed) }));
   const inbox = data ? needsYou(data) : [];
+  const [permissionVersion, setPermissionVersion] = useState(0);
+  // Polled only where they can be answered, so the host is not asked for every live run all the time.
+  const pendingPermissions = usePendingPermissions(client, active === "inbox" && !taskRoute ? data?.runs ?? [] : [], tasks, 3_000, permissionVersion);
+  function answerPermission(executionId: string, permissionId: string, optionId: string) {
+    void mutate(() => client.respondPermission(executionId, permissionId, optionId), "Decisão enviada ao agente.", () => setPermissionVersion((value) => value + 1));
+  }
+  function decideScope(taskId: string, decision: "approve" | "reject") {
+    void mutate(() => client.decideApproval(taskId, decision), decision === "approve" ? "Pastas aprovadas. A tarefa voltou à fila." : "Tarefa cancelada.");
+  }
   const pendingPublications = (taskId: string) => (data?.actions ?? []).filter((action) => action.taskId === taskId && action.status === "pending").length;
   const selectedActions = selectedTask ? (data?.actions ?? []).filter((action) => action.taskId === selectedTask.id) : [];
   const selectedTaskFinished = selectedTask?.status === "completed" || selectedTask?.status === "failed";
   const pageTitle: Record<Exclude<PageRoute, "not-found">, [string, string]> = {
-    overview: ["Sala de controle", "Acompanhe o trabalho. Direcione o próximo passo."], inbox: ["Precisa de você", "Tudo o que espera uma decisão sua, em todos os projetos."], skills: ["Skills", "Instruções reutilizáveis que qualquer provedor pode seguir."], agents: ["Agentes", "Perfis com função, instruções e skills, independentes do provedor."], projects: ["Projetos", "Cadastre e acompanhe os diretórios do workspace."], tasks: ["Fila de tarefas", "Priorize, execute e acompanhe o próximo trabalho."], executions: ["Execuções", "Consulte as tentativas e seus resultados persistidos."], approvals: ["Aprovações", "Decisões que precisam da sua intervenção."], providers: ["Provedores", "Conecte a sua conta em cada agente e escolha quem participa do Automático."], logs: ["Logs", "Atividade recente registrada pelo núcleo local."]
+    overview: ["Sala de controle", "Acompanhe o trabalho. Direcione o próximo passo."], inbox: ["Precisa de você", "Tudo o que espera uma decisão sua, em todos os projetos: permissões, pastas, entregas e erros."], skills: ["Skills", "Instruções reutilizáveis que qualquer provedor pode seguir."], agents: ["Agentes", "Perfis com função, instruções e skills, independentes do provedor."], projects: ["Projetos", "Cadastre e acompanhe os diretórios do workspace."], tasks: ["Fila de tarefas", "Priorize, execute e acompanhe o próximo trabalho."], executions: ["Execuções", "Consulte as tentativas e seus resultados persistidos."], approvals: ["Precisa de você", ""], providers: ["Provedores", "Conecte a sua conta em cada agente e escolha quem participa do Automático."], logs: ["Logs", "Atividade recente registrada pelo núcleo local."]
   };
   const commandItems: CommandItem[] = [
     { id: "action-new-task", group: "Ações", label: "Nova tarefa", hint: "Descrever o que fazer", icon: Plus, run: () => { window.location.hash = "/tasks/new"; } },
@@ -715,9 +729,6 @@ export function App({ client }: { client: ControlRoomClient }) {
             >
               <item.icon size={17} aria-hidden="true" />
               <span>{item.label}</span>
-              {item.id === "approvals" && approvals.length > 0 && (
-                <b className="nav-count">{approvals.length}</b>
-              )}
               {item.id === "inbox" && inbox.length > 0 && (
                 <b className="nav-count" aria-label={`${inbox.length} item(ns)`}>{inbox.length}</b>
               )}
@@ -1018,7 +1029,8 @@ export function App({ client }: { client: ControlRoomClient }) {
               <div className={`dashboard-grid page-${active}`}>
                 <div className="primary-column">
                   {active === "inbox" && <Panel id="inbox" title="Decisões pendentes" eyebrow="PRECISA DE VOCÊ" action={<span className="count-badge amber">{inbox.length}</span>}>
-                    <NeedsYouInbox items={inbox} projectName={projectName} />
+                    {pendingPermissions.error && <div className="error" role="alert">{pendingPermissions.error}</div>}
+                    <NeedsYouInbox items={inbox} projectName={projectName} permissions={pendingPermissions.waiting} busy={busy} onPermission={answerPermission} onScope={decideScope} />
                   </Panel>}
                   {active === "overview" && <div className="executive-column">
                     {inbox.length > 0 && <Panel id="needs-you" title="Precisa de você" eyebrow="SUA DECISÃO" action={<a className="text-button" href="#/inbox">Ver tudo ({inbox.length}) <ArrowRight size={15} aria-hidden="true" /></a>}>
@@ -1307,55 +1319,8 @@ export function App({ client }: { client: ControlRoomClient }) {
                     </div>
                   </Panel>}
                 </div>
-                {(active === "overview" || active === "approvals") && <div className="secondary-column">
+                {active === "overview" && <div className="secondary-column">
                   {active === "overview" && <ProviderStatusPanel providers={providers} loading={providersLoading} error={providersError} onRefresh={refreshProviders} />}
-                  {active === "approvals" &&
-                  <Panel
-                    id="approvals"
-                    title="Suas aprovações"
-                    action={
-                      <span className="count-badge amber">
-                        {approvals.length}
-                      </span>
-                    }
-                  >
-                      <PendingPermissions client={client} runs={data.runs} tasks={tasks} projectName={projectName} onOpen={openExecution} />
-                    {approvals.map((approval) => (
-                      <article className="approval-card" key={approval.id}>
-                        <span className="approval-label">
-                          <ShieldCheck size={14} />
-                          DECISÃO PENDENTE
-                        </span>
-                        <h3>{approval.title}</h3>
-                        <p>
-                          {projectName(
-                            tasks.find((task) => task.id === approval.taskId)
-                              ?.projectId ?? "",
-                          )}{" "}
-                          · {approval.taskId}
-                        </p>
-                        <div className="approval-action">
-                          <GitBranch size={14} />
-                          {approval.action}
-                        </div>
-                        <button
-                          className="approval-button"
-                          disabled={busy}
-                          onClick={() => open({ kind: "approval", approval })}
-                        >
-                          Revisar proposta
-                          <ArrowRight size={16} />
-                        </button>
-                      </article>
-                    ))}
-                    {!approvals.length && (
-                      <div className="empty success-empty">
-                        <Check size={24} />
-                        <strong>Tudo revisado</strong>
-                        <span>Nenhuma aprovação de escopo pendente.</span>
-                      </div>
-                    )}
-                  </Panel>}
                   {active === "overview" &&
                   <Panel
                     id="alerts"

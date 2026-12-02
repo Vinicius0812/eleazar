@@ -13,7 +13,7 @@ describe("notificationsBetween", () => {
     const after = { tasks: [task("a", "completed"), task("b", "waiting_approval", { dispatchLease: "l" }), task("c", "failed")], runs: [run("a", "completed"), run("b", "running"), run("c", "failed")] };
     const notices = notificationsBetween(before, after);
     expect(notices.map((item) => item.title)).toEqual(["O agente pede uma permissão", "Turno concluído"]);
-    expect(notices[0]).toMatchObject({ body: "Tarefa b · Agente aguarda uma permissão", href: "#/executions/run-b" });
+    expect(notices[0]).toMatchObject({ body: "Tarefa b · Agente aguarda uma permissão", href: "#/tasks/b" });
     expect(notices[1]).toMatchObject({ href: "#/tasks/a" });
   });
 

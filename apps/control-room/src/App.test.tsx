@@ -617,34 +617,40 @@ describe("Task workspace", () => {
     expect(executeTask).toHaveBeenCalledWith(queued.id, "codex");
   });
 
-  it("links approvals to a live execution that waits for an ACP permission without treating it as scope approval", async () => {
+  it("answers an agent permission from Precisa de você without treating it as a scope approval", async () => {
     window.location.hash = "#/approvals";
     const controlled = client();
     const snapshot = await controlled.getSnapshot();
     const running = { ...snapshot.tasks[0]!, status: "running" as const, dispatchLease: "lease-1" };
     const run = { ...snapshot.runs[0]!, status: "running" as const, finishedAt: null };
-    vi.spyOn(controlled, "getSnapshot").mockResolvedValue({ ...snapshot, tasks: [running], runs: [run] });
+    vi.spyOn(controlled, "getSnapshot").mockResolvedValue({ ...snapshot, tasks: [{ ...running, status: "waiting_approval" }], runs: [run] });
     const base = await controlled.getExecutionDetail("run-1");
-    vi.spyOn(controlled, "getExecutionDetail").mockResolvedValue({ ...base, execution: run, task: running, permissions: [{ id: "perm-1", executionId: "run-1", toolCallId: "t", title: "Executar npm test", toolKind: "execute", toolName: "shell", locations: [], requiresElevation: false, options: [], status: "pending", selectedOptionId: null, createdAt: run.startedAt!, resolvedAt: null } as never] });
+    vi.spyOn(controlled, "getExecutionDetail").mockResolvedValue({ ...base, execution: run, task: running, permissions: [{ id: "perm-1", executionId: "run-1", toolCallId: "t", title: "Executar npm test", toolKind: "execute", toolName: "shell", locations: [], requiresElevation: false,
+      options: [{ id: "ok", name: "Permitir uma vez", kind: "allow_once" }, { id: "always", name: "Sempre permitir", kind: "allow_always" }, { id: "no", name: "Recusar", kind: "reject_once" }], status: "pending", selectedOptionId: null, createdAt: run.startedAt!, resolvedAt: null }] });
+    const respond = vi.spyOn(controlled, "respondPermission");
+    const decide = vi.spyOn(controlled, "decideApproval");
     render(<App client={controlled} />);
-    expect(await screen.findByText("Executar npm test")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: /Abrir sessão e decidir/ }));
-    expect(window.location.hash).toBe("#/executions/run-1");
-    expect(screen.queryByText("Revisar proposta")).not.toBeInTheDocument();
+    await waitFor(() => expect(window.location.hash).toBe("#/inbox"));
+    expect(screen.queryByRole("link", { name: "Aprovações" })).not.toBeInTheDocument();
+    const card = within(await screen.findByRole("group", { name: "Permissão: Executar npm test" }));
+    expect(card.getByRole("button", { name: "Sempre permitir" })).toBeDisabled();
+    expect(screen.getByRole("link", { name: "Abrir tarefa: Resultado" })).toHaveAttribute("href", "#/tasks/task-1");
+    await userEvent.click(card.getByRole("button", { name: "Permitir uma vez" }));
+    expect(respond).toHaveBeenCalledWith("run-1", "perm-1", "ok");
+    expect(decide).not.toHaveBeenCalled();
   });
 
-  it("treats waiting_approval with a live lease as an ACP decision, and without one as scope approval", async () => {
-    window.location.hash = "#/approvals";
+  it("approves the folders of a task from Precisa de você", async () => {
+    window.location.hash = "#/inbox";
     const controlled = client();
     const snapshot = await controlled.getSnapshot();
-    const waiting = { ...snapshot.tasks[0]!, status: "waiting_approval" as const, dispatchLease: "lease-1" };
-    const run = { ...snapshot.runs[0]!, status: "running" as const, finishedAt: null };
-    vi.spyOn(controlled, "getSnapshot").mockResolvedValue({ ...snapshot, tasks: [waiting], runs: [run], approvals: [] });
-    const base = await controlled.getExecutionDetail("run-1");
-    vi.spyOn(controlled, "getExecutionDetail").mockResolvedValue({ ...base, execution: run, task: waiting, permissions: [{ id: "perm-1", executionId: "run-1", toolCallId: "t", title: "Gravar arquivo", toolKind: "edit", toolName: "patch", locations: [], requiresElevation: false, options: [], status: "pending", selectedOptionId: null, createdAt: run.startedAt!, resolvedAt: null } as never] });
+    vi.spyOn(controlled, "getSnapshot").mockResolvedValue({ ...snapshot, tasks: [{ ...snapshot.tasks[0]!, status: "waiting_approval", dispatchLease: null }], runs: [] });
+    const decide = vi.spyOn(controlled, "decideApproval");
     render(<App client={controlled} />);
-    await userEvent.click(await screen.findByRole("button", { name: /Abrir sessão e decidir/ }));
-    expect(window.location.hash).toBe("#/executions/run-1");
+    const scope = within(await screen.findByRole("group", { name: "Pastas de Resultado" }));
+    await userEvent.click(scope.getByRole("button", { name: /Aprovar pastas/ }));
+    expect(decide).toHaveBeenCalledWith("task-1", "approve");
+    expect(await screen.findByText("Pastas aprovadas. A tarefa voltou à fila.")).toBeInTheDocument();
   });
 
   it("creates a task from the sidebar composer and reports execution, failure, and retry", async () => {

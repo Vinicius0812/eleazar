@@ -18,9 +18,9 @@ export interface InboxItem {
 const order: readonly InboxReason[] = ["permission", "publication", "scope", "failure", "pull_request"];
 
 const actionCopy: Record<InboxReason, string> = {
-  permission: "Decidir permissão",
-  publication: "Revisar publicação",
-  scope: "Revisar escopo",
+  permission: "Abrir tarefa",
+  publication: "Revisar entrega",
+  scope: "Abrir tarefa",
   failure: "Ver motivo",
   pull_request: "Ver pull request",
 };
@@ -36,8 +36,8 @@ export function needsYou(snapshot: Pick<ControlRoomSnapshot, "tasks" | "runs"> &
     const pending = (snapshot.actions ?? []).some((action) => action.taskId === task.id && action.status === "pending");
     const reason = reasonOf(task, pending, card.run !== undefined && isLiveExecution(task, card.run), Boolean(card.pullRequest));
     const taskHash = `#/tasks/${encodeURIComponent(task.id)}`;
-    const href = reason === "permission" && card.run ? `#/executions/${encodeURIComponent(card.run.id)}`
-      : reason === "publication" || reason === "pull_request" ? `${taskHash}/publish` : taskHash;
+    // A permission is answered in the inbox itself or on the task screen, never on the run page.
+    const href = reason === "publication" || reason === "pull_request" ? `${taskHash}/publish` : taskHash;
     return [{ task, reason, fact: card.fact, at: card.at, href, action: actionCopy[reason] }];
   });
   return items.sort((left, right) => order.indexOf(left.reason) - order.indexOf(right.reason) || right.at.localeCompare(left.at));

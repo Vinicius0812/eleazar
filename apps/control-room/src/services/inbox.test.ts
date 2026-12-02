@@ -17,7 +17,7 @@ describe("needsYou", () => {
       actions: [action("push")],
     });
     expect(items.map((item) => [item.task.id, item.reason])).toEqual([["permissao", "permission"], ["push", "publication"], ["escopo", "scope"], ["falhou", "failure"]]);
-    expect(items[0]!.href).toBe("#/executions/run-permissao");
+    expect(items[0]!.href).toBe("#/tasks/permissao");
     expect(items[1]!.href).toBe("#/tasks/push/publish");
     expect(items[1]!.fact).toBe("Envio da branch aguardando aprovação");
     expect(items[3]!.href).toBe("#/tasks/falhou");
