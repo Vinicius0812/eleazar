@@ -2067,13 +2067,13 @@ kbd {
   gap: 8px;
   margin-top: 10px;
 }
-.model-runtime dl {
+dl.model-runtime {
   display: grid;
   gap: 4px;
   margin: 8px 0 0;
   font-size: 12px;
 }
-.model-runtime dl > div {
+dl.model-runtime > div {
   display: flex;
   gap: 8px;
 }
@@ -2083,6 +2083,27 @@ kbd {
 .model-runtime dd {
   margin: 0;
   overflow-wrap: anywhere;
+}
+/* Technical choices most rounds never need: edit approval, earlier conversation, agent version. */
+.advanced-options {
+  margin: 10px 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 12px;
+}
+.advanced-options > summary {
+  cursor: pointer;
+  color: var(--text-muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+.advanced-options[open] > summary {
+  margin-bottom: 6px;
+}
+.advanced-resume {
+  display: grid;
+  gap: 4px;
+  margin-top: 8px;
 }
 @media (max-width: 560px) {
   .composer-target {

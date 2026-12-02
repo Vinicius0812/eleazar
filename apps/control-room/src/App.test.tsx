@@ -357,10 +357,10 @@ describe("Task workspace", () => {
     render(<App client={controlled} />);
 
     await user.click(await screen.findByRole("button", { name: "Executar tarefa" }));
-    const provider = screen.getByLabelText("Provedor");
+    const provider = screen.getByLabelText("Agente");
     expect(provider).toHaveValue("auto");
     await user.selectOptions(provider, "claude");
-    expect(screen.getByText(/sua sessão oficial já autenticada e trabalha no escopo aprovado/i)).toBeInTheDocument();
+    expect(screen.getByText(/já entrou e trabalha só nas pastas desta tarefa/i)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Executar agora" }));
     expect(executeTask).toHaveBeenCalledWith(queued.id, "claude");
   });
@@ -380,7 +380,7 @@ describe("Task workspace", () => {
     const user = userEvent.setup();
     render(<App client={controlled} />);
     await user.click(await screen.findByRole("button", { name: "Executar tarefa" }));
-    const provider = screen.getByLabelText("Provedor");
+    const provider = screen.getByLabelText("Agente");
     await within(provider).findByRole("option", { name: "Quarto agente" });
     expect(within(provider).getAllByRole("option").map((option) => option.textContent)).toEqual(["Automático (recomendado)", "Codex (falta entrar na conta)", "Quarto agente", "Antigravity"]);
     expect(within(provider).getByRole("option", { name: /Codex/ })).toBeDisabled();
@@ -422,7 +422,7 @@ describe("Task workspace", () => {
     await user.click(await screen.findByRole("button", { name: "Executar tarefa" }));
     expect(getProviderConfig).not.toHaveBeenCalled();
     expect(screen.queryByLabelText("Modelo")).not.toBeInTheDocument();
-    await user.selectOptions(screen.getByLabelText("Provedor"), "codex");
+    await user.selectOptions(screen.getByLabelText("Agente"), "codex");
     const model = await screen.findByLabelText("Modelo");
     expect(getProviderConfig).toHaveBeenCalledWith("codex", "directory-1");
     expect(within(model).getAllByRole("option").map((option) => option.textContent)).toEqual(["Padrão anunciado (Modelo A)", "Modelo A", "Modelo B"]);
@@ -459,14 +459,14 @@ describe("Task workspace", () => {
     const user = userEvent.setup();
     render(<App client={controlled} />);
     await user.click(await screen.findByRole("button", { name: "Executar tarefa" }));
-    await user.selectOptions(screen.getByLabelText("Provedor"), "codex");
-    const resume = await screen.findByLabelText(/Tentar retomar a sessão anterior/);
+    await user.selectOptions(screen.getByLabelText("Agente"), "codex");
+    const resume = await screen.findByLabelText(/Continuar a conversa anterior/);
     expect(resume).not.toBeChecked();
     await user.click(resume);
     await user.click(screen.getByRole("button", { name: "Executar agora" }));
     expect(executeTask).toHaveBeenCalledWith(queued.id, "codex", { sessionId: "sess-1" });
     expect(await screen.findByText("Retomada nao suportada.")).toBeInTheDocument();
-    await user.click(screen.getByLabelText(/Tentar retomar a sessão anterior/));
+    await user.click(screen.getByLabelText(/Continuar a conversa anterior/));
     await user.click(screen.getByRole("button", { name: "Executar agora" }));
     expect(executeTask).toHaveBeenLastCalledWith(queued.id, "codex");
   });
@@ -482,7 +482,7 @@ describe("Task workspace", () => {
     const user = userEvent.setup();
     render(<App client={controlled} />);
     await user.click(await screen.findByRole("button", { name: "Executar tarefa" }));
-    await user.selectOptions(screen.getByLabelText("Provedor"), "claude");
+    await user.selectOptions(screen.getByLabelText("Agente"), "claude");
     const model = await screen.findByLabelText("Modelo");
     expect(getProviderConfig).toHaveBeenCalledWith("claude", queued.targetDirectoryId);
     expect(within(model).getAllByRole("option").map((option) => option.textContent)).toEqual(["Padrão anunciado (sonnet)", "sonnet", "opus"]);
@@ -504,7 +504,7 @@ describe("Task workspace", () => {
     const user = userEvent.setup();
     render(<App client={controlled} />);
     await user.click(await screen.findByRole("button", { name: "Executar tarefa" }));
-    await user.selectOptions(screen.getByLabelText("Provedor"), "claude");
+    await user.selectOptions(screen.getByLabelText("Agente"), "claude");
     expect(await screen.findByRole("alert")).toHaveTextContent("Claude indisponivel");
     expect(screen.queryByLabelText("Modelo")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Executar agora" }));
@@ -525,15 +525,15 @@ describe("Task workspace", () => {
     const user = userEvent.setup();
     render(<App client={controlled} />);
     await user.click(await screen.findByRole("button", { name: "Executar tarefa" }));
-    await user.selectOptions(screen.getByLabelText("Provedor"), "codex");
-    await user.selectOptions(screen.getByLabelText("Provedor"), "claude");
+    await user.selectOptions(screen.getByLabelText("Agente"), "codex");
+    await user.selectOptions(screen.getByLabelText("Agente"), "claude");
     expect(await screen.findByText("haiku")).toBeInTheDocument();
     await act(async () => releaseCodex(catalog("codex", "9.0.0", ["gpt-late"], null)));
     expect(screen.queryByText("gpt-late")).not.toBeInTheDocument();
     expect(screen.queryByText("9.0.0")).not.toBeInTheDocument();
     await user.selectOptions(screen.getByLabelText("Modelo"), "haiku");
-    await user.selectOptions(screen.getByLabelText("Provedor"), "codex");
-    await user.selectOptions(screen.getByLabelText("Provedor"), "claude");
+    await user.selectOptions(screen.getByLabelText("Agente"), "codex");
+    await user.selectOptions(screen.getByLabelText("Agente"), "claude");
     expect(await screen.findByLabelText("Modelo")).toHaveValue("");
     await user.click(screen.getByRole("button", { name: "Executar agora" }));
     expect(executeTask).toHaveBeenCalledWith(queued.id, "claude");
@@ -550,7 +550,7 @@ describe("Task workspace", () => {
     const user = userEvent.setup();
     render(<App client={controlled} />);
     await user.click(await screen.findByRole("button", { name: "Executar tarefa" }));
-    await user.selectOptions(screen.getByLabelText("Provedor"), "antigravity");
+    await user.selectOptions(screen.getByLabelText("Agente"), "antigravity");
     await user.selectOptions(await screen.findByLabelText("Modelo"), "gemini-4-neon");
     await user.click(screen.getByRole("button", { name: "Executar agora" }));
     expect(config).toHaveBeenCalledWith("antigravity", queued.targetDirectoryId);
@@ -573,30 +573,30 @@ describe("Task workspace", () => {
     const user = userEvent.setup();
     render(<App client={controlled} />);
     await user.click(await screen.findByRole("button", { name: "Executar tarefa" }));
-    await user.selectOptions(screen.getByLabelText("Provedor"), "codex");
-    expect(await screen.findByLabelText(/retomar a sessão anterior \(run-codex\)/)).not.toBeChecked();
-    await user.selectOptions(screen.getByLabelText("Provedor"), "claude");
-    const resume = await screen.findByLabelText(/retomar a sessão anterior \(run-claude\)/);
+    await user.selectOptions(screen.getByLabelText("Agente"), "codex");
+    expect(await screen.findByLabelText(/conversa anterior com o Codex/)).not.toBeChecked();
+    await user.selectOptions(screen.getByLabelText("Agente"), "claude");
+    const resume = await screen.findByLabelText(/conversa anterior com o Claude/);
     expect(screen.queryByLabelText(/run-codex/)).not.toBeInTheDocument();
     await user.click(resume);
     await user.click(screen.getByRole("button", { name: "Executar agora" }));
     expect(executeTask).toHaveBeenCalledWith(queued.id, "claude", { sessionId: "s-claude" });
     await user.click(await screen.findByRole("button", { name: "Executar tarefa" }));
-    expect(screen.getByLabelText("Provedor")).toHaveValue("auto");
-    expect(screen.queryByLabelText(/retomar a sessão/)).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Agente")).toHaveValue("auto");
+    expect(screen.queryByLabelText(/conversa anterior/)).not.toBeInTheDocument();
     // Declared false, undeclared and a failed catalog must never offer resuming.
     config.mockImplementation(async (provider) => catalog(provider, "1", [], null, false));
-    await user.selectOptions(screen.getByLabelText("Provedor"), "codex");
-    await screen.findByText("Detalhes do runtime");
-    expect(screen.queryByLabelText(/retomar a sessão/)).not.toBeInTheDocument();
+    await user.selectOptions(screen.getByLabelText("Agente"), "codex");
+    await screen.findByText(/Versão do/);
+    expect(screen.queryByLabelText(/conversa anterior/)).not.toBeInTheDocument();
     config.mockImplementation(async (provider) => catalog(provider, "2", [], null));
-    await user.selectOptions(screen.getByLabelText("Provedor"), "claude");
+    await user.selectOptions(screen.getByLabelText("Agente"), "claude");
     await screen.findByText("2");
-    expect(screen.queryByLabelText(/retomar a sessão/)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/conversa anterior/)).not.toBeInTheDocument();
     config.mockRejectedValue(new Error("catalogo indisponivel"));
-    await user.selectOptions(screen.getByLabelText("Provedor"), "codex");
+    await user.selectOptions(screen.getByLabelText("Agente"), "codex");
     expect(await screen.findByRole("alert")).toHaveTextContent("catalogo indisponivel");
-    expect(screen.queryByLabelText(/retomar a sessão/)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/conversa anterior/)).not.toBeInTheDocument();
   });
 
   it("shows a catalog failure and runs Codex without inventing a model", async () => {
@@ -610,7 +610,7 @@ describe("Task workspace", () => {
     const user = userEvent.setup();
     render(<App client={controlled} />);
     await user.click(await screen.findByRole("button", { name: "Executar tarefa" }));
-    await user.selectOptions(screen.getByLabelText("Provedor"), "codex");
+    await user.selectOptions(screen.getByLabelText("Agente"), "codex");
     expect(await screen.findByText(/Codex indisponivel/)).toBeInTheDocument();
     expect(screen.queryByLabelText("Modelo")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Executar agora" }));

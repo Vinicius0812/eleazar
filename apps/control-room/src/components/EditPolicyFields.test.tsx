@@ -11,16 +11,19 @@ afterEach(cleanup);
 const event = (id: number, path: string, decision = "approved"): ExecutionEvent => ({ id: `event-${id}`, executionId: "run", sequence: id, createdAt: "2026-12-01T12:00:00Z", kind: "permission_auto_decision", payload: { locations: [path], decision, toolName: "Write", toolCallId: `tool-${id}`, reason: "Verificado no escopo", mode: "scope" } });
 
 describe("Edit policy controls", () => {
-  it("identifies the host decision, duration, approved directories and unavailable expansion", async () => {
+  it("explains in plain words who approves edits, for how long and in which folders", async () => {
     const onChange = vi.fn(); const user = userEvent.setup();
     const view = render(<EditPolicyFields value="scope" onChange={onChange} busy={false} supportsScope roots={[{ name: "API", path: "C:\\P\\API" }, { name: "Web", path: "C:\\P\\Web" }]} worktree />);
-    expect(screen.getByRole("combobox", { name: "Política de edição" })).toHaveValue("scope");
-    expect(screen.getByText(/O Eleazar aprova automaticamente/)).toHaveTextContent("somente para este turno");
-    expect(screen.getByText(/Ampliação por caminho externo pendente e indisponível/)).toBeInTheDocument();
-    await user.click(screen.getByText("Diretórios já aprovados (2)")); expect(screen.getByText("C:\\P\\API")).toBeInTheDocument(); expect(screen.getByText(/worktrees isoladas/)).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Aprovar edições" })).toHaveValue("scope");
+    expect(screen.getByRole("option", { name: "Automático (padrão)" })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "Uma a uma" })).toBeInTheDocument();
+    expect(screen.getByText(/O Eleazar aprova sozinho/)).toHaveTextContent("Vale só para esta rodada");
+    expect(screen.queryByText(/Ampliação por caminho externo/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/ACP|raízes|allow_once|worktree/)).not.toBeInTheDocument();
+    await user.click(screen.getByText("Pastas desta tarefa (2)")); expect(screen.getByText("C:\\P\\API")).toBeInTheDocument(); expect(screen.getByText(/cópia separada/)).toBeInTheDocument();
     await user.selectOptions(screen.getByRole("combobox"), "review"); expect(onChange).toHaveBeenCalledWith("review");
-    view.rerender(<EditPolicyFields value="review" onChange={onChange} busy={false} supportsScope="auto" />);
-    expect(screen.getByText(/Se o Automático escolher Claude/)).toHaveTextContent("Os demais provedores mantêm seu fluxo atual");
+    view.rerender(<EditPolicyFields value="scope" onChange={onChange} busy={false} supportsScope="auto" />);
+    expect(screen.getByText(/Se o Automático escolher o Claude/)).toHaveTextContent("os outros agentes seguem o próprio jeito");
   });
 
   it("resets the execution dialog to in-scope edits for a new turn", () => {
@@ -50,6 +53,6 @@ describe("Edit policy controls", () => {
     expect(within(section).getByText("2 aprovada(s) uma vez · 1 negada(s)")).toBeInTheDocument();
     expect(within(section).getAllByText(/Auditoria/)).toHaveLength(2);
     await userEvent.click(within(section).getByText("Auditoria (3 pedido(s))"));
-    expect(within(section).getAllByText("Aprovação automática (allow_once)", { exact: false })).toHaveLength(3);
+    expect(within(section).getAllByText("Aprovada automaticamente, uma vez", { exact: false })).toHaveLength(3);
   });
 });

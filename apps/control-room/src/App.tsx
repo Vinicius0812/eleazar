@@ -1496,9 +1496,9 @@ export function App({ client }: { client: ControlRoomClient }) {
               <span className="task-id">{dialog.task.id} · {projectName(dialog.task.projectId)}</span>
               <h3>{dialog.task.title}</h3>
               <p className="form-intro">
-                A execução usa uma sessão já autenticada do provedor. O resultado e os logs ficarão no histórico desta tarefa.
+                O agente começa assim que você confirmar. O resultado fica no histórico desta tarefa.
               </p>
-              {providersError && <div className="error" role="alert">Não foi possível consultar os provedores: {providersError}</div>}
+              {providersError && <div className="error" role="alert">Não foi possível consultar os agentes: {providersError}</div>}
               <ExecutionLaunchFields launch={launch} busy={busy} roots={(data?.projects.find((item) => item.id === dialog.task.projectId)?.directories ?? []).filter((item) => dialog.task.directoryIds.includes(item.id))} worktree={dialog.task.usesWorktree} />
               <div className="form-actions">
                 <button type="button" className="secondary" disabled={busy} onClick={() => setDialog(null)}>Cancelar</button>

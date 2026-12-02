@@ -69,7 +69,7 @@ function ProviderCard({ status, busy, verifying, onVerify, onChange }: { status:
       <dl className="provider-facts">
         <div><dt>Versão</dt><dd>{status.version ?? "Não informada"}</dd></div>
         <div><dt>Login</dt><dd>{loginText(status.authenticated)}</dd></div>
-        <div><dt>Conexão ACP</dt><dd>{!verification ? "Não verificada" : verification.connected ? `Responde · ${new Date(verification.checkedAt).toLocaleTimeString("pt-BR")}` : "Falhou"}</dd></div>
+        <div><dt>Conexão</dt><dd>{!verification ? "Não verificada" : verification.connected ? `Responde · ${new Date(verification.checkedAt).toLocaleTimeString("pt-BR")}` : "Falhou"}</dd></div>
         <div><dt>Uso</dt><dd>{usageText(status)}</dd></div>
         <div className="wide"><dt>Executável</dt><dd>{status.executable ? <><code>{status.executable.path}</code> ({sources[status.executable.source] ?? status.executable.source})</> : "Não encontrado"}</dd></div>
       </dl>

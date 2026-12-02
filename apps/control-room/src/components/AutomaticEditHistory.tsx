@@ -25,14 +25,14 @@ export function AutomaticEditHistory({ events }: { events: ExecutionEvent[] }) {
   if (!groups.length) return null;
   return <section className="session-tools automatic-edit-history" aria-label="Decisões automáticas por arquivo">
     <h3>Decisões automáticas · Eleazar</h3>
-    <p>Somente neste turno, sem permissão persistente. Aprovar uma edição não confirma que a ferramenta terminou com sucesso.</p>
+    <p>Só nesta rodada, sem permissão permanente. Aprovar uma edição não garante que ela deu certo.</p>
     <ul>{groups.map((group) => <li key={group.path}>
       <code>{group.path}</code>
       <span>{group.approved} aprovada(s) uma vez · {group.denied} negada(s)</span>
       <details><summary>Auditoria ({group.events.length} pedido(s))</summary><ol>{group.events.map((event) => <li key={event.id}>
         <time dateTime={event.createdAt}>{new Date(event.createdAt).toLocaleTimeString("pt-BR")}</time>{" · "}
-        {String(event.payload.toolName ?? "Ferramenta")} · {event.payload.decision === "approved" ? "Aprovação automática (allow_once)" : "Negada automaticamente"}
-        <p>{String(event.payload.reason ?? "Política deste turno")}</p>
+        {String(event.payload.toolName ?? "Ferramenta")} · {event.payload.decision === "approved" ? "Aprovada automaticamente, uma vez" : "Negada automaticamente"}
+        <p>{String(event.payload.reason ?? "Regra desta rodada")}</p>
         <code>Pedido: {String(event.payload.toolCallId ?? "")}</code>
       </li>)}</ol></details>
     </li>)}</ul>

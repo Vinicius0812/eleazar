@@ -30,7 +30,7 @@ describe("run message normalization", () => {
 
   it("gives transport-aware advice for an outdated Codex and a safe default otherwise", () => {
     const outdated = '{"detail":"This model requires a newer version of Codex"}';
-    expect(failureHint(outdated, "acp")).toContain("Detalhes do runtime");
+    expect(failureHint(outdated, "acp")).toContain("Opções avançadas");
     expect(failureHint(outdated, "acp")).not.toContain("codex-sdk");
     expect(failureHint(outdated, "legacy")).toContain("@openai/codex-sdk");
     const unknown = failureHint(outdated);

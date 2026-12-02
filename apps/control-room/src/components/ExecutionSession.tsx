@@ -80,8 +80,8 @@ export function ExecutionSession({ client, executionId, showRequest = true, show
         )}
       </div>
       {editPolicy && <details className="edit-policy-summary">
-        <summary>{editPolicy.mode === "scope" ? "Editar no escopo" : "Revisar edições"} · somente neste turno</summary>
-        <p>Próximos turnos voltam ao padrão. Ampliação externa de escopo indisponível; estas são as raízes efetivas autorizadas:</p>
+        <summary>Aprovar edições: {editPolicy.mode === "scope" ? "Automático" : "Uma a uma"} · só nesta rodada</summary>
+        <p>A próxima rodada volta ao padrão. Pastas em que o agente pode editar:</p>
         <ul>{(Array.isArray(editPolicy.roots) ? editPolicy.roots : []).filter((root): root is string => typeof root === "string").map((root) => <li key={root}><code>{root}</code></li>)}</ul>
       </details>}
       {outcome && showOutcome && (
@@ -147,12 +147,12 @@ export function PermissionCard({ permission, busy, onChoose }: { permission: Exe
       <h4>{permission.title}</h4>
       <p>{permission.toolName ?? permission.toolKind ?? "Ferramenta"} solicita permissão para continuar.</p>
       {permission.locations.length > 0 && <ul className="permission-paths">{permission.locations.map((path) => <li key={path}><code>{path}</code></li>)}</ul>}
-      {permission.requiresElevation && <p className="permission-warning">Esta ação exige elevação de escopo e não pode ser aprovada neste fluxo. Rejeite ou cancele a execução.</p>}
+      {permission.requiresElevation && <p className="permission-warning">Esta ação sai das pastas da tarefa e não pode ser aprovada aqui. Recuse ou cancele a rodada.</p>}
       <div className="permission-options">
         {permission.options.map((option) => {
           const blocked = option.kind === "allow_always" || (option.kind === "allow_once" && permission.requiresElevation);
           return <button key={option.id} className={option.kind.startsWith("allow") ? "primary" : "secondary"} disabled={busy || blocked}
-            title={blocked ? "Bloqueado: permissão persistente ou elevação não é aprovada por esta interface." : undefined}
+            title={blocked ? "Indisponível: o Eleazar não concede permissões permanentes nem fora das pastas da tarefa." : undefined}
             onClick={() => onChoose(option.id)}>{option.name}</button>;
         })}
       </div>
