@@ -14,6 +14,8 @@ import { SkillCatalog } from "../core/skill-catalog.js";
 import { applyImport, exportBundle, parseBundle, previewImport, type BundleFile, type ConflictChoice } from "../core/catalog-bundle.js";
 import { createZip, readZip } from "../adapters/zip.js";
 import type { CommitSuggestionService } from "./commit-suggestion.js";
+import type { ConversationService } from "../core/conversation-service.js";
+import { conversationModes, type ConversationEvent, type ConversationMode } from "../core/conversations.js";
 
 const uiOrigins = new Set([
   "http://127.0.0.1:5173", "http://localhost:5173",
@@ -21,9 +23,10 @@ const uiOrigins = new Set([
 ]);
 
 /** A small, local JSON API intended for the future React Control Room UI. */
-export function createControlRoomServer(service: ControlRoomService, executor?: ControlRoomTaskExecutor, providers?: ProviderStatusService, actions?: OutboundActionService, pullRequests?: PullRequestService, explorer: TaskFileExplorer = new TaskFileExplorer(service), terminals?: ProjectTerminals, suggestions?: CommitSuggestionService): Server {
+export function createControlRoomServer(service: ControlRoomService, executor?: ControlRoomTaskExecutor, providers?: ProviderStatusService, actions?: OutboundActionService, pullRequests?: PullRequestService, explorer: TaskFileExplorer = new TaskFileExplorer(service), terminals?: ProjectTerminals, suggestions?: CommitSuggestionService, conversations?: ConversationService): Server {
   return createServer(async (request, response) => {
     try {
+      if (await routeConversations(conversations, executor, request, response)) return;
       await route(service, executor, providers, actions, pullRequests, explorer, terminals, request, response, suggestions);
     } catch (error) {
       const message = error instanceof Error ? error.message : "Erro interno.";
@@ -387,6 +390,100 @@ async function route(service: ControlRoomService, executor: ControlRoomTaskExecu
     return json(response, 200, refreshMatch[1] ? await pullRequests.refresh(decodeURIComponent(refreshMatch[1])) : await pullRequests.refreshAll());
   }
   json(response, 404, { error: "Rota nao encontrada." });
+}
+
+/** Proposals being turned into tasks right now; a second click on Executar is refused. */
+const startingProposals = new Set<string>();
+
+/**
+ * The main chat: conversations, messages (chat or coordinator), the replayable event stream and
+ * the proposal cards. Returns false for any other path so the regular routes handle it.
+ */
+async function routeConversations(conversations: ConversationService | undefined, executor: ControlRoomTaskExecutor | undefined, request: IncomingMessage, response: ServerResponse): Promise<boolean> {
+  const url = new URL(request.url ?? "/", "http://127.0.0.1");
+  if (!url.pathname.startsWith("/api/control-room/conversations")) return false;
+  const method = request.method ?? "GET";
+  assertSafeLocalRequest(request);
+  setLocalCors(response, request.headers.origin);
+  if (method === "OPTIONS") {
+    response.writeHead(204, { "access-control-allow-methods": "GET, POST, OPTIONS", "access-control-allow-headers": "content-type, last-event-id" });
+    response.end();
+    return true;
+  }
+  if (method !== "GET" && method !== "HEAD") assertJsonMutation(request);
+  if (!conversations) throw Object.assign(new Error("Chat nao configurado neste host local."), { statusCode: 404 });
+  if (url.pathname === "/api/control-room/conversations") {
+    if (method === "GET") { json(response, 200, conversations.list()); return true; }
+    if (method === "POST") {
+      const body = await readBody(request);
+      const title = optionalString(body, "title"); const projectId = optionalString(body, "projectId");
+      json(response, 201, conversations.create({ ...(title ? { title } : {}), ...(projectId ? { projectId } : {}) }));
+      return true;
+    }
+  }
+  const match = /^\/api\/control-room\/conversations\/([^/]+)(?:\/(messages|events|cancel|delete)|\/messages\/([^/]+)\/redirect|\/proposals\/([^/]+)\/(execute|dismiss))?$/.exec(url.pathname);
+  if (!match?.[1]) { json(response, 404, { error: "Rota nao encontrada." }); return true; }
+  const id = decodeURIComponent(match[1]);
+  const action = match[2];
+  if (method === "GET" && !action && !match[3] && !match[4]) { json(response, 200, conversations.get(id)); return true; }
+  if (method === "GET" && action === "events") { streamConversationEvents(conversations, id, request, response); return true; }
+  if (method !== "POST") { json(response, 404, { error: "Rota nao encontrada." }); return true; }
+  const body = await readBody(request);
+  if (action === "messages") {
+    const mode = optionalString(body, "mode") ?? "chat";
+    if (!conversationModes.includes(mode as ConversationMode)) throw new Error("Modo de conversa invalido.");
+    json(response, 202, conversations.send(id, typeof body.text === "string" ? body.text : "", mode as ConversationMode));
+    return true;
+  }
+  if (action === "cancel") { conversations.cancel(id); json(response, 200, conversations.get(id)); return true; }
+  if (action === "delete") { conversations.delete(id); json(response, 200, { deleted: id }); return true; }
+  if (match[3]) { json(response, 202, conversations.redirect(id, decodeURIComponent(match[3]))); return true; }
+  const proposalId = decodeURIComponent(match[4] ?? "");
+  if (match[5] === "dismiss") { json(response, 200, conversations.updateProposal(id, proposalId, { status: "dismissed" })); return true; }
+  // Executar: the same action as "Criar e executar", with the folders the operator just confirmed on the card.
+  if (!executor) throw new Error("Executor de provedores nao configurado neste host local.");
+  if (startingProposals.has(proposalId)) throw Object.assign(new Error("Esta proposta ja esta sendo executada."), { statusCode: 409 });
+  const { proposal } = conversations.proposal(id, proposalId);
+  if (proposal.status !== "proposed") throw Object.assign(new Error("Esta proposta nao esta mais disponivel."), { statusCode: 409 });
+  const provider = optionalString(body, "provider") ?? proposal.agent;
+  if (provider !== "auto" && !isProviderName(provider)) throw new Error("Provedor invalido.");
+  const model = optionalString(body, "model");
+  startingProposals.add(proposalId);
+  try {
+    const result = await executor.createAndStart({ projectId: proposal.projectId, targetDirectoryId: proposal.targetDirectoryId, directoryIds: proposal.directoryIds,
+      title: proposal.title, prompt: proposal.prompt, scopeConfirmed: true },
+      { ...(provider === "auto" ? {} : { provider }), ...(model ? { model } : {}), editPolicy: turnEditPolicy(body) });
+    const message = conversations.updateProposal(id, proposalId, { status: "executed", taskId: result.task.id });
+    json(response, 201, { message, task: result.task, ...(result.executionError ? { executionError: result.executionError } : {}) });
+  } finally {
+    startingProposals.delete(proposalId);
+  }
+  return true;
+}
+
+function streamConversationEvents(conversations: ConversationService, conversationId: string, request: IncomingMessage, response: ServerResponse): void {
+  const lastId = request.headers["last-event-id"];
+  let cursor = 0;
+  if (lastId) {
+    const match = new RegExp(`^${escapeRegExp(conversationId)}:(\\d+)$`).exec(Array.isArray(lastId) ? lastId[0] ?? "" : lastId);
+    if (!match) throw new Error("Last-Event-ID invalido para esta conversa.");
+    cursor = Number(match[1]);
+  }
+  const replay = conversations.events(conversationId, cursor);
+  response.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache, no-transform", connection: "keep-alive", "x-accel-buffering": "no" });
+  response.write(": connected\n\n");
+  let closed = false;
+  const deliver = (event: ConversationEvent) => {
+    if (closed || event.sequence <= cursor) return;
+    cursor = event.sequence;
+    if (!response.write(`id: ${event.id}\nevent: ${event.kind}\ndata: ${JSON.stringify(event)}\n\n`)) { cleanup(); response.end(); }
+  };
+  const unsubscribe = conversations.onEvent(conversationId, deliver);
+  const heartbeat = setInterval(() => { if (!closed) response.write(": heartbeat\n\n"); }, 15_000);
+  heartbeat.unref();
+  function cleanup() { if (closed) return; closed = true; clearInterval(heartbeat); unsubscribe(); }
+  response.on("close", cleanup);
+  for (const event of replay) deliver(event);
 }
 
 function streamExecutionEvents(service: ControlRoomService, executionId: string, request: IncomingMessage, response: ServerResponse): void {

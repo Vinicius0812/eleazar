@@ -182,7 +182,7 @@ export class ControlRoomService {
       targetDirectoryId,
       directoryIds,
       usesWorktree: false,
-      status: directoryIds.length > 1 ? "waiting_approval" : "queued",
+      status: directoryIds.length > 1 && !input.scopeConfirmed ? "waiting_approval" : "queued",
       worktreePath: null,
       dispatchLease: null,
       ...(input.comparisonId ? { comparisonId: input.comparisonId } : {}),

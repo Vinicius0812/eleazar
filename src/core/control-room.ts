@@ -369,6 +369,11 @@ export interface NewTask {
   comparisonId?: string;
   agentProfileId?: string;
   skillIds?: readonly string[];
+  /**
+   * The operator chose these folders themselves (in the task form or on a coordinator card), so a
+   * scope with several folders goes straight to the queue instead of waiting for a second approval.
+   */
+  scopeConfirmed?: boolean;
 }
 
 /** Where a skill came from. Imported ones keep the original file untouched; the Eleazar works on its own copy. */
