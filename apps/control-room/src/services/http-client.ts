@@ -39,12 +39,12 @@ export function createHttpControlRoomClient(baseUrl = apiBase): ControlRoomClien
       const failedRuns = snapshot.executions.filter((run) => run.status === "failed");
       const pendingActions = (snapshot.actions ?? []).filter((action) => action.status === "pending");
       const alerts = [
-        ...(approvals.length ? [{ id: "waiting-approval", level: "warning" as const, title: "Decisao pendente", message: `${approvals.length} tarefa(s) aguardam revisao.` }] : []),
-        ...(pendingActions.length ? [{ id: "pending-actions", level: "warning" as const, title: "Publicacao pendente", message: `${pendingActions.length} commit, push ou pull request aguarda(m) a sua aprovacao na tarefa.` }] : []),
+        ...(approvals.length ? [{ id: "waiting-approval", level: "warning" as const, title: "Pastas aguardando aprovação", message: `${approvals.length} tarefa(s) aguardam a sua aprovação.` }] : []),
+        ...(pendingActions.length ? [{ id: "pending-actions", level: "warning" as const, title: "Entrega pendente", message: `${pendingActions.length} commit, push ou pull request aguarda(m) a sua aprovação na tarefa.` }] : []),
         ...failedRuns.map((run) => ({
           id: `failed-${run.id}`,
           level: "error" as const,
-          title: `Execucao falhou${run.provider ? ` no ${run.provider}` : ""}`,
+          title: `Parou com erro${run.provider ? ` no ${run.provider}` : ""}`,
           message: readableProviderMessage(run.summary)
         }))
       ];

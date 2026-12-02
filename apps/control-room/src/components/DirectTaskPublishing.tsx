@@ -31,14 +31,14 @@ export function DirectTaskPublishing({ task, actions, client, busy, locked, onRe
     <section className="task-turn direct-publication" aria-label="Arquivos para commit direto" aria-busy={loading}>
       <header className="direct-publication-header">
         <div className="task-turn-heading"><FolderGit2 size={18} aria-hidden="true" /><h2>Publicar alterações</h2></div>
-        <span className="direct-publication-status">{loading ? "Lendo o Git…" : error || directory?.error ? "Indisponível" : "Direto na pasta"}</span>
+        <span className="direct-publication-status">{loading ? "Lendo o Git…" : error || directory?.error ? "Indisponível" : "Na própria pasta"}</span>
       </header>
-      <p className="direct-publication-description">A publicação usa a pasta principal já cadastrada nesta tarefa. Marque somente os arquivos que deseja incluir no commit.</p>
+      <p className="direct-publication-description">A entrega usa a pasta principal já cadastrada nesta tarefa. Marque somente os arquivos que deseja incluir no commit.</p>
       {directory && <dl className="direct-publication-context">
         <div><dt>Pasta da tarefa · {directory.directoryName}</dt><dd><code>{directory.path}</code></dd></div>
         <div><dt><GitBranch size={13} aria-hidden="true" /> Branch atual</dt><dd><code>{directory.branch || "Não disponível"}</code></dd></div>
       </dl>}
-      {(error || directory?.error) && <div className="direct-publication-error" role="alert"><strong>Não foi possível consultar a publicação</strong><p>{error || directory?.error}</p></div>}
+      {(error || directory?.error) && <div className="direct-publication-error" role="alert"><strong>Não foi possível consultar a entrega</strong><p>{error || directory?.error}</p></div>}
       <div className="direct-publication-toolbar">
         <p>{loading ? "Consultando a raiz da tarefa…" : directory?.error || error ? "Tente novamente após corrigir o acesso à API ou ao Git." : `${directory?.files.length ?? 0} arquivo(s) alterado(s) · nenhum arquivo é incluído automaticamente.`}</p>
         <button className="secondary" disabled={busy || locked || loading} onClick={() => setRefresh((value) => value + 1)}><RefreshCw size={14} aria-hidden="true" /> {error || directory?.error ? "Tentar novamente" : "Atualizar arquivos"}</button>

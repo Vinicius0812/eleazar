@@ -153,7 +153,7 @@ export function TaskComposer({ projects, initialProjectId, busy, error, onSubmit
           </select>
         </label>
         <label>
-          Diretório-alvo
+          Pasta principal
           <select value={target?.id ?? ""} required onChange={(event) => {
             const directoryId = event.target.value;
             setTargetDirectoryId(directoryId);
@@ -191,7 +191,7 @@ export function TaskComposer({ projects, initialProjectId, busy, error, onSubmit
         </details>
       )}
       <details className="composer-options">
-        <summary>Tipo, prioridade e escopo</summary>
+        <summary>Tipo, prioridade e pastas</summary>
         <label>
           Tipo de tarefa
           <select name="kind" defaultValue={template?.kind === "review" || template?.kind === "planning" ? template.kind : "auto"}>
@@ -199,11 +199,11 @@ export function TaskComposer({ projects, initialProjectId, busy, error, onSubmit
             <option value="review">Revisão</option>
             <option value="planning">Planejamento</option>
           </select>
-          <small>Revisão e planejamento podem ser executados pelo Claude Code usando somente o texto informado.</small>
+          <small>Revisão e planejamento usam só o texto do pedido.</small>
         </label>
         {additional.length > 0 && (
           <fieldset className="task-scope">
-            <legend>Diretórios adicionais afetados</legend>
+            <legend>Outras pastas que a tarefa usa</legend>
             {additional.map((directory) => (
               <label key={directory.id} className="scope-option">
                 <input type="checkbox" checked={directoryIds.includes(directory.id)} onChange={(event) => {
@@ -213,7 +213,7 @@ export function TaskComposer({ projects, initialProjectId, busy, error, onSubmit
                 {directory.name}
               </label>
             ))}
-            <small>Mais de um diretório exige aprovação antes do despacho.</small>
+            <small>Com mais de uma pasta, você aprova as pastas antes de o agente começar.</small>
           </fieldset>
         )}
         {comparable && (
@@ -233,7 +233,7 @@ export function TaskComposer({ projects, initialProjectId, busy, error, onSubmit
                 </label>
               ))}
             </div>}
-            <small>Cada agente trabalha na própria branch e worktree. Os dois começam assim que a tarefa é criada, e você escolhe qual versão manter.</small>
+            <small>Cada agente trabalha na própria cópia separada, com branch própria. Os dois começam assim que a tarefa é criada, e você escolhe qual versão manter.</small>
             {compare && rivals[0] === rivals[1] && <small className="error-text">Escolha dois agentes diferentes.</small>}
           </fieldset>
         )}

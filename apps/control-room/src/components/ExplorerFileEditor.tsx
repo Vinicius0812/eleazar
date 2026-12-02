@@ -39,7 +39,7 @@ export function ExplorerFileEditor({ file, locked, save, onSaved, children }: {
         <button className="secondary" disabled={saving} onClick={() => { drafts.delete(key); setDraft(null); setError(""); setNotice("Edição cancelada."); }}>Cancelar edição</button>
         <button className="text-button" onClick={async () => { try { await navigator.clipboard.writeText(draft.content); setNotice("Rascunho copiado."); } catch { textarea.current?.focus(); textarea.current?.select(); setNotice("Rascunho selecionado. Use Ctrl+C para copiar."); } }}>Copiar rascunho</button>
       </>}
-      {locked && <p className="explorer-note">Aguarde o turno do agente terminar para salvar.</p>}
+      {locked && <p className="explorer-note">Aguarde a rodada do agente terminar para salvar.</p>}
       {file.editUnavailable && <p className="explorer-note">{file.editUnavailable}</p>}
     </div>
     {notice && <p className="explorer-edit-status" role="status">{notice}</p>}

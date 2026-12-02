@@ -45,10 +45,10 @@ describe("Task tabs", () => {
     render(<App client={client()} />);
     const tabs = within(await screen.findByRole("navigation", { name: "Seções da tarefa" }));
     expect(tabs.getByRole("link", { name: /Conversa/ })).toHaveAttribute("aria-current", "page");
-    await user.click(tabs.getByRole("link", { name: /Publicação/ }));
+    await user.click(tabs.getByRole("link", { name: /Entregar/ }));
     expect(window.location.hash).toBe("#/tasks/task-1/publish");
-    expect(await screen.findByText("Nada para publicar por aqui")).toBeInTheDocument();
-    expect(within(screen.getByRole("navigation", { name: "Você está em" })).getByText("Publicação")).toHaveAttribute("aria-current", "location");
+    expect(await screen.findByText("Nada para entregar por aqui")).toBeInTheDocument();
+    expect(within(screen.getByRole("navigation", { name: "Você está em" })).getByText("Entregar")).toHaveAttribute("aria-current", "location");
     await user.click(within(screen.getByRole("navigation", { name: "Seções da tarefa" })).getByRole("link", { name: /Arquivos/ }));
     expect(window.location.hash).toBe("#/tasks/task-1/files");
     expect(await screen.findByRole("button", { name: /README\.md/ })).toBeInTheDocument();
@@ -111,7 +111,7 @@ describe("Agent comparison", () => {
     const user = userEvent.setup();
     render(<App client={controlled} />);
     await user.type(await screen.findByLabelText("Solicitação"), "Corrigir o login");
-    await user.click(screen.getByText("Tipo, prioridade e escopo"));
+    await user.click(screen.getByText("Tipo, prioridade e pastas"));
     await user.click(await screen.findByLabelText(/Rodar com dois agentes/));
     await user.selectOptions(screen.getByLabelText("Segundo agente"), "claude");
     await user.click(screen.getByRole("button", { name: /Criar e comparar/ }));
@@ -122,7 +122,7 @@ describe("Agent comparison", () => {
     const diffs = within(await screen.findByRole("group", { name: "Diffs de README.md" }));
     expect(await diffs.findByText("versao-a")).toBeInTheDocument();
     expect(diffs.getByText("versao-b")).toBeInTheDocument();
-    await user.click(within(screen.getByRole("article", { name: "Tentativa Corrigir · codex" })).getByRole("button", { name: /Ficar com esta versão/ }));
+    await user.click(within(screen.getByRole("article", { name: "Versão Corrigir · codex" })).getByRole("button", { name: /Ficar com esta versão/ }));
     expect(choose).toHaveBeenCalledWith("cmp", "a");
     await waitFor(() => expect(window.location.hash).toBe("#/tasks/a"));
   });
@@ -332,7 +332,7 @@ describe("Skills and agents", () => {
     const user = userEvent.setup();
     render(<App client={controlled} />);
     await user.click(await screen.findByRole("button", { name: "Importar" }));
-    const dialog = within(await screen.findByRole("dialog", { name: "Importar skills e agentes" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Importar skills e perfis" }));
     expect(dialog.getByRole("note")).toHaveTextContent("skills/<nome>/SKILL.md");
     await user.click(dialog.getByRole("button", { name: /Entendi, escolher arquivos/ }));
     const file = new File(["---\nname: nova\n---\nConteúdo"], "SKILL.md", { type: "text/markdown" });
@@ -356,13 +356,13 @@ describe("Skills and agents", () => {
     const create = vi.spyOn(controlled, "createAgent").mockResolvedValue(agent);
     const user = userEvent.setup();
     render(<App client={controlled} />);
-    await user.click(await screen.findByRole("button", { name: /Novo agente/ }));
-    const form = within(screen.getByRole("form", { name: "Novo agente" }));
+    await user.click(await screen.findByRole("button", { name: /Novo perfil/ }));
+    const form = within(screen.getByRole("form", { name: "Novo perfil" }));
     await user.type(form.getByLabelText("Nome"), "Revisor");
     await user.type(form.getByLabelText("Função"), "Revisa código");
-    await user.selectOptions(form.getByLabelText("Provedor preferido"), "claude");
+    await user.selectOptions(form.getByLabelText("Agente preferido"), "claude");
     await user.click(await form.findByRole("checkbox", { name: /gerar-prompts/ }));
-    await user.click(form.getByRole("button", { name: "Criar agente" }));
+    await user.click(form.getByRole("button", { name: "Criar perfil" }));
     expect(create).toHaveBeenCalledWith({ name: "Revisor", role: "Revisa código", instructions: "", skillIds: ["s1"], provider: "claude", model: null });
   });
 
@@ -732,7 +732,7 @@ describe("Task workspace", () => {
     await user.click(screen.getByRole("button", { name: "Executar tarefa" }));
     await user.click(screen.getByRole("button", { name: "Executar agora" }));
     expect(executeTask).toHaveBeenCalledWith(queued.id, "auto");
-    await waitFor(() => expect(status).toHaveTextContent("Em execução"));
+    await waitFor(() => expect(status).toHaveTextContent("Trabalhando"));
     expect(screen.getByText("Provedor iniciado no diretório-alvo.")).toBeInTheDocument();
 
     snapshot = {
@@ -740,7 +740,7 @@ describe("Task workspace", () => {
       tasks: [{ ...queued, status: "failed" }],
       runs: [{ ...activeRun, status: "failed", summary: JSON.stringify({ error: "O checkout ficou indisponível." }) }],
     };
-    await waitFor(() => expect(status).toHaveTextContent("Falhou"), { timeout: 4_000 });
+    await waitFor(() => expect(status).toHaveTextContent("Parou com erro"), { timeout: 4_000 });
     expect(screen.getByText("O checkout ficou indisponível.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Tentar de novo" })).toHaveClass("primary");
     await user.click(screen.getByText("Mais"));
@@ -801,10 +801,10 @@ describe("Task workspace", () => {
       history: completed.runs,
     }));
     const { container } = await act(async () => render(<App client={controlled} />));
-    expect(screen.getByRole("status", { name: "Status da tarefa" })).toHaveTextContent("Em execução");
+    expect(screen.getByRole("status", { name: "Status da tarefa" })).toHaveTextContent("Trabalhando");
 
     await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
-    expect(screen.getByRole("status", { name: "Status da tarefa" })).toHaveTextContent("Concluída");
+    expect(screen.getByRole("status", { name: "Status da tarefa" })).toHaveTextContent("Pronta para revisar");
     expect(screen.getByText("Concluído.").tagName).toBe("STRONG");
     expect(screen.getByRole("link", { name: "Leia" })).toHaveAttribute("rel", "noopener noreferrer");
     expect(screen.getByText("[Imagem: Imagem do agente]")).toBeInTheDocument();
@@ -818,7 +818,7 @@ describe("Task workspace", () => {
     // The run page stays reachable from the history.
     window.location.hash = `#/executions/${run.id}`;
     const history = await screen.findByRole("complementary", { name: "Histórico da tarefa" });
-    await user.click(within(history).getByRole("button", { name: /Falhou/ }));
+    await user.click(within(history).getByRole("button", { name: /Parou com erro/ }));
     await waitFor(() => expect(getExecutionDetail).toHaveBeenCalledWith(previous.id));
     expect(await screen.findByText("Falha anterior")).toBeInTheDocument();
   });
@@ -867,7 +867,7 @@ describe("Control Room routes", () => {
     expect(screen.queryByText("API LOCAL")).not.toBeInTheDocument();
     expect(screen.queryByText(/Ambiente local/i)).not.toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Próximas tarefas" })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Execuções recentes" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Rodadas recentes" })).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Seus projetos" })).not.toBeInTheDocument();
   });
 
@@ -889,7 +889,7 @@ describe("Control Room routes", () => {
     expect(next.queryByText("Em andamento")).not.toBeInTheDocument();
     expect(next.queryByText("Falha anterior")).not.toBeInTheDocument();
     expect(next.getByRole("button", { name: /Ver fila/ })).toBeInTheDocument();
-    expect(within(screen.getByRole("region", { name: "Execuções recentes" })).getByText("Resultado")).toBeInTheDocument();
+    expect(within(screen.getByRole("region", { name: "Rodadas recentes" })).getByText("Resultado")).toBeInTheDocument();
   });
 
   it("switches themes and persists the manual preference", async () => {

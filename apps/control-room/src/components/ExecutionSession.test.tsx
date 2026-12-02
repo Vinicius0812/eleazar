@@ -30,7 +30,7 @@ describe("preparation", () => {
     render(<ExecutionSession executionId="run-1" onChanged={changed} client={fakeClient({ getExecutionDetail: async () => current,
       streamExecutionEvents: (_id, options) => new Promise<boolean>((resolve) => { emit = options.onEvent; finish = resolve; }) })} />);
     expect(await screen.findByText("Preparando…")).toBeInTheDocument();
-    expect(screen.getByText(/Criando a worktree da tarefa/)).toBeInTheDocument();
+    expect(screen.getByText(/Criando a cópia separada da tarefa/)).toBeInTheDocument();
     current = { ...planned, execution: { ...planned.execution, status: "failed", finishedAt: at, summary: "git worktree falhou (codigo 128): Filename too long" } };
     emit(event(1, "failed", { summary: "git worktree falhou" })); finish(true);
     expect(await screen.findByText(/Filename too long/)).toBeInTheDocument();
@@ -44,7 +44,7 @@ describe("preparation", () => {
     let current = planned; const changed = vi.fn();
     render(<ExecutionSession executionId="run-1" onChanged={changed} client={fakeClient({ getExecutionDetail: async () => current,
       streamExecutionEvents: (_id, options) => new Promise<boolean>(() => { emit = options.onEvent; }) })} />);
-    expect(await screen.findByText("Preparando a execução…")).toBeInTheDocument();
+    expect(await screen.findByText("Preparando a rodada…")).toBeInTheDocument();
     await waitFor(() => expect(screen.getByText("Preparando…")).toBeInTheDocument());
     current = detail();
     emit(event(1, "started", {}));
@@ -157,7 +157,7 @@ describe("ExecutionSession", () => {
     expect(screen.getByText("Pedido original")).toBeInTheDocument();
     expect(screen.getByText("Agora corrija o teste")).toBeInTheDocument();
     expect(getExecutionDetail).not.toHaveBeenCalled();
-    const turn = screen.getByText("Turno 1").closest("details")!;
+    const turn = screen.getByText("Rodada 1").closest("details")!;
     turn.open = true;
     fireEvent(turn, new Event("toggle"));
     expect(await screen.findByText("Resposta do turno 1")).toBeInTheDocument();
@@ -240,12 +240,12 @@ describe("ExecutionSession", () => {
     const view = render(<ExecutionSession client={client} executionId="run-1" onChanged={onChanged} />);
     await userEvent.click(await screen.findByRole("button", { name: "Permitir uma vez" }));
     view.rerender(<ExecutionSession client={client} executionId="run-2" onChanged={onChanged} />);
-    await screen.findByRole("button", { name: "Cancelar execução" });
+    await screen.findByRole("button", { name: "Cancelar rodada" });
     releaseResponse();
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(onChanged).not.toHaveBeenCalled();
     expect(screen.queryByText("Editar arquivo")).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Cancelar execução" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Cancelar rodada" })).toBeEnabled();
   });
 
   it("shows the normalized failure reason together with the partial agent text", async () => {
@@ -253,7 +253,7 @@ describe("ExecutionSession", () => {
     failed.execution = { ...failed.execution, summary: '{"detail":"Cota do provedor esgotada"}', output: '{"detail":"Cota do provedor esgotada"}' };
     render(<ExecutionSession client={fakeClient({ getExecutionDetail: async () => failed })} executionId="run-1" />);
     expect(await screen.findByText("parcial")).toBeInTheDocument();
-    expect(screen.getByText("Motivo da falha")).toBeInTheDocument();
+    expect(screen.getByText("Por que parou")).toBeInTheDocument();
     expect(screen.getByText("Cota do provedor esgotada")).toBeInTheDocument();
     expect(screen.queryByText(/detail/)).not.toBeInTheDocument();
   });
@@ -271,7 +271,7 @@ describe("ExecutionSession", () => {
     expect(await screen.findByText("Motivo do cancelamento")).toBeInTheDocument();
     expect(screen.getByText("Cancelada pelo operador")).toBeInTheDocument();
     expect(screen.getByText("Quase lá")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Cancelar execução" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Cancelar rodada" })).not.toBeInTheDocument();
   });
 
   it("does not show a failure block for a completed run", async () => {
@@ -284,7 +284,7 @@ describe("ExecutionSession", () => {
   it("says so, without inventing a cause, when a failed run has no recorded reason", async () => {
     const failed = detail({ status: "failed", events: [event(1, "agent_message_chunk", { text: "Parcial" }), event(2, "failed", {})] });
     render(<ExecutionSession client={fakeClient({ getExecutionDetail: async () => failed })} executionId="run-1" />);
-    expect(await screen.findByText("A execução falhou e nenhum detalhe foi registrado.")).toBeInTheDocument();
+    expect(await screen.findByText("A rodada parou com erro e nenhum detalhe foi registrado.")).toBeInTheDocument();
     expect(screen.getByText("Parcial")).toBeInTheDocument();
   });
 
@@ -299,7 +299,7 @@ describe("ExecutionSession", () => {
     const same = detail({ status: "failed", events: [] });
     same.execution = { ...same.execution, summary: '{"detail":"Cota esgotada"}', output: '{"detail":"Cota esgotada"}' };
     render(<ExecutionSession client={fakeClient({ getExecutionDetail: async () => same })} executionId="run-1" />);
-    expect(await screen.findByText("Motivo da falha")).toBeInTheDocument();
+    expect(await screen.findByText("Por que parou")).toBeInTheDocument();
     expect(screen.getAllByText("Cota esgotada")).toHaveLength(1);
   });
 
@@ -315,7 +315,7 @@ describe("ExecutionSession", () => {
     const stream = vi.fn(async () => { throw new Error("socket fechado"); });
     render(<ExecutionSession client={fakeClient({ streamExecutionEvents: stream })} executionId="run-1" retryDelayMs={() => 0} />);
     expect(await screen.findByText(/Falha na conexão com o fluxo de eventos: socket fechado/)).toBeInTheDocument();
-    expect(screen.queryByText("Motivo da falha")).not.toBeInTheDocument();
+    expect(screen.queryByText("Por que parou")).not.toBeInTheDocument();
   });
 
   it("disables allowing an action that requires elevation", async () => {
@@ -329,13 +329,13 @@ describe("ExecutionSession", () => {
     const cancelExecution = vi.fn(async () => { throw new Error("Nao foi possivel cancelar."); });
     const client = fakeClient({ cancelExecution, streamExecutionEvents: () => new Promise<boolean>(() => undefined) });
     render(<ExecutionSession client={client} executionId="run-1" />);
-    await userEvent.click(await screen.findByRole("button", { name: "Cancelar execução" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Cancelar rodada" }));
     expect(cancelExecution).toHaveBeenCalledWith("run-1");
     expect(await screen.findByText("Nao foi possivel cancelar.")).toBeInTheDocument();
     cleanup();
     render(<ExecutionSession client={fakeClient({ getExecutionDetail: async () => detail({ status: "cancelled" }) })} executionId="run-1" />);
     await screen.findByText("Sessão encerrada");
-    expect(screen.queryByRole("button", { name: "Cancelar execução" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Cancelar rodada" })).not.toBeInTheDocument();
   });
 
   it("gives up with a visible error and a retry button after repeated failures", async () => {

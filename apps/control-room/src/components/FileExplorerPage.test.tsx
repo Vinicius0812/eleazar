@@ -128,7 +128,7 @@ describe("FileExplorerPage", () => {
     const user = userEvent.setup();
     render(<FileExplorerPage client={client} task={undefined} project={undefined} initial={{ taskId: "t1" }} onBack={() => undefined} />);
     expect(await screen.findByRole("button", { name: /novo\.ts/ })).toBeInTheDocument();
-    expect(screen.getByText(/worktree da branch/)).toBeInTheDocument();
+    expect(screen.getByText(/cópia separada na branch/)).toBeInTheDocument();
 
     await user.click(screen.getByRole("tab", { name: "Todos os arquivos" }));
     const tree = screen.getByRole("tree");

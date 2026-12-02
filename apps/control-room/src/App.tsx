@@ -99,28 +99,18 @@ import type {
 } from "./services/contracts.js";
 import { priorityOrder } from "./services/contracts.js";
 import { failureHint, readableRunSummary } from "./services/run-messages.js";
+import { isolationLabel as isolationLabels, runStatusLabel as runStatuses, taskStatusLabel as statuses } from "./services/labels.js";
 const priorities = { critical: "Crítica", high: "Alta", normal: "Normal", low: "Baixa" };
-const statuses = {
-  queued: "Na fila",
-  planning: "Planejando",
-  running: "Em execução",
-  waiting_approval: "Aguardando aprovação",
-  completed: "Concluída",
-  failed: "Falhou",
-  cancelled: "Cancelada",
-};
-const isolationLabels: Record<ProjectIsolation, string> = { worktree: "Worktree por tarefa", direct: "Direto na pasta" };
-const runStatuses = { ...statuses, planned: "Preparando" };
 // Grouped by what the operator came to do: act on work, look back at it, or set things up.
 const navigation = [
   { id: "inbox", label: "Precisa de você", icon: Inbox, group: "Trabalho" },
   { id: "overview", label: "Visão geral", icon: LayoutDashboard, group: "Trabalho" },
   { id: "tasks", label: "Fila de tarefas", icon: ListTodo, group: "Trabalho" },
-  { id: "executions", label: "Execuções", icon: Activity, group: "Histórico" },
+  { id: "executions", label: "Rodadas", icon: Activity, group: "Histórico" },
   { id: "logs", label: "Logs", icon: Terminal, group: "Histórico" },
   { id: "projects", label: "Projetos", icon: FolderGit2, group: "Configuração" },
-  { id: "providers", label: "Provedores", icon: PlugZap, group: "Configuração" },
-  { id: "agents", label: "Agentes", icon: Bot, group: "Configuração" },
+  { id: "providers", label: "Agentes", icon: PlugZap, group: "Configuração" },
+  { id: "agents", label: "Perfis", icon: Bot, group: "Configuração" },
   { id: "skills", label: "Skills", icon: BookOpen, group: "Configuração" },
 ];
 const navigationGroups = [...new Set(navigation.map((item) => item.group))];
@@ -173,7 +163,7 @@ function Panel({
 function importSummary(result: { skills: { added: string[]; replaced: string[]; skipped: string[] }; agents: { added: string[]; replaced: string[]; skipped: string[] }; warnings: string[] }): string {
   const part = (label: string, group: { added: string[]; replaced: string[]; skipped: string[] }) =>
     `${label}: ${group.added.length} nova(s), ${group.replaced.length} substituída(s), ${group.skipped.length} mantida(s)`;
-  return `Importação concluída. ${part("Skills", result.skills)}; ${part("agentes", result.agents)}.${result.warnings.length ? ` Avisos: ${result.warnings.join(" ")}` : ""}`;
+  return `Importação concluída. ${part("Skills", result.skills)}; ${part("perfis", result.agents)}.${result.warnings.length ? ` Avisos: ${result.warnings.join(" ")}` : ""}`;
 }
 function message(reason: unknown) {
   return reason instanceof Error
@@ -207,12 +197,12 @@ function pageFromHash(hash: string): PageRoute {
 function ExecutionFeedback({ run, latestLog }: { run: Run; latestLog?: LogEntry | undefined }) {
   const failed = run.status === "failed";
   return (
-    <section className={`execution-feedback ${failed ? "error" : ""}`} aria-label="Resultado da última execução">
-      <strong>{failed ? "Motivo da falha" : "Resultado da última execução"}</strong>
+    <section className={`execution-feedback ${failed ? "error" : ""}`} aria-label="Resultado da última rodada">
+      <strong>{failed ? "Por que parou" : "Resultado da última rodada"}</strong>
       <p className="execution-summary">{readableRunSummary(run.summary)}</p>
       {failed && <p className="execution-hint">{failureHint(run.summary, run.transport)}</p>}
       <dl>
-        <div><dt>Provedor</dt><dd>{run.provider ?? "Não informado"}</dd></div>
+        <div><dt>Agente</dt><dd>{run.provider ?? "Não informado"}</dd></div>
         <div><dt>Encerrada</dt><dd>{run.finishedAt ? new Date(run.finishedAt).toLocaleString("pt-BR") : "Ainda em andamento"}</dd></div>
       </dl>
       {latestLog && <p className="execution-log"><strong>Último log:</strong> {latestLog.message}</p>}
@@ -220,7 +210,7 @@ function ExecutionFeedback({ run, latestLog }: { run: Run; latestLog?: LogEntry 
   );
 }
 function ProviderStatusPanel({ providers, loading, error, onRefresh }: { providers: ProviderStatus[]; loading: boolean; error: string; onRefresh(): void }) {
-  return <Panel id="provider-summary" title="Provedores" eyebrow="CAPACIDADE LOCAL" action={<button className="text-button" onClick={onRefresh} disabled={loading}><RefreshCw size={14} className={loading ? "spinning" : ""} /> Atualizar status</button>}>
+  return <Panel id="provider-summary" title="Agentes" eyebrow="CONTAS CONECTADAS" action={<button className="text-button" onClick={onRefresh} disabled={loading}><RefreshCw size={14} className={loading ? "spinning" : ""} /> Atualizar status</button>}>
     {error && <div className="provider-note error">{error}</div>}
     <div className="provider-list">
       {providers.map((provider) => <article className="provider-row" key={provider.provider}>
@@ -230,10 +220,10 @@ function ProviderStatusPanel({ providers, loading, error, onRefresh }: { provide
           {provider.usage.quota ? <><strong>{provider.usage.quota.usedPercent.toLocaleString("pt-BR")}% da cota</strong><progress className={`provider-progress ${provider.usage.quota.state}`} max={100} value={Math.min(provider.usage.quota.usedPercent, 100)} aria-label={`Cota do ${provider.label}`} /><small>{quotaStateLabel[provider.usage.quota.state]}</small></> : provider.usage.usedPercent !== null ? <><strong>{provider.usage.usedPercent}% usado</strong><progress className="provider-progress" max={100} value={provider.usage.usedPercent} aria-label={`Uso do ${provider.label}`} /><small>{provider.usage.resetAt ? `Reset: ${new Date(provider.usage.resetAt).toLocaleString("pt-BR")}` : "Reset não informado"}</small></> : provider.usage.totalTokens !== null ? <><strong>{provider.usage.totalTokens.toLocaleString("pt-BR")} tokens</strong><small>Uso observado no Eleazar</small></> : <><strong>Sem consumo disponível</strong><small>Não informado pelo provedor</small></>}
         </div>
       </article>)}
-      {!providers.length && !loading && <div className="empty">Nenhum provedor respondeu ao diagnóstico local.</div>}
+      {!providers.length && !loading && <div className="empty">Nenhum agente respondeu ao diagnóstico local.</div>}
     </div>
-    <p className="provider-note">O Automático evita quem passou de 80% da cota e pula quem a esgotou. <a className="text-button" href="#/providers">Gerenciar provedores <ArrowRight size={14} aria-hidden="true" /></a></p>
-    {providers[0] && <p className="provider-note">Dados atualizados em {new Date(providers[0].fetchedAt).toLocaleString("pt-BR")}. O saldo é exibido apenas quando o provedor o informa.</p>}
+    <p className="provider-note">O Automático evita quem passou de 80% da cota e pula quem a esgotou. <a className="text-button" href="#/providers">Gerenciar agentes <ArrowRight size={14} aria-hidden="true" /></a></p>
+    {providers[0] && <p className="provider-note">Dados atualizados em {new Date(providers[0].fetchedAt).toLocaleString("pt-BR")}. O saldo é exibido apenas quando o agente o informa.</p>}
   </Panel>;
 }
 export function App({ client }: { client: ControlRoomClient }) {
@@ -502,7 +492,7 @@ export function App({ client }: { client: ControlRoomClient }) {
     void mutate(() => client.pinTask(task.id, !task.pinnedAt), task.pinnedAt ? "Tarefa desafixada." : "Tarefa fixada no topo do projeto.");
   }
   function removeTask(task: Task) {
-    if (!window.confirm(`Excluir "${task.title}"? A conversa, as execuções e os registros desta tarefa serão apagados e não podem ser recuperados. A branch, se houver, continua no repositório.`)) return;
+    if (!window.confirm(`Excluir "${task.title}"? A conversa, as rodadas e os registros desta tarefa serão apagados e não podem ser recuperados. A branch, se houver, continua no repositório.`)) return;
     const leaving = taskRoute === task.id || publishRoute === task.id;
     void mutate(() => client.deleteTask(task.id), "Tarefa excluída.", () => { if (leaving) window.location.hash = projectHash(task.projectId).slice(1); });
   }
@@ -510,7 +500,7 @@ export function App({ client }: { client: ControlRoomClient }) {
     <button type="button" className={compact ? "icon-button" : "text-button"} disabled={busy} onClick={() => togglePin(task)} aria-label={`${task.pinnedAt ? "Desafixar" : "Fixar"} ${task.title}`} title={task.pinnedAt ? "Desafixar" : "Fixar no topo do projeto"}>
       {task.pinnedAt ? <PinOff size={15} aria-hidden="true" /> : <Pin size={15} aria-hidden="true" />}{!compact && (task.pinnedAt ? " Desafixar" : " Fixar")}
     </button>
-    <button type="button" className={`${compact ? "icon-button" : "text-button"} danger`} disabled={busy || task.status === "planning" || task.status === "running"} onClick={() => removeTask(task)} aria-label={`Excluir ${task.title}`} title={task.status === "running" || task.status === "planning" ? "Cancele a execução antes de excluir" : "Excluir tarefa"}>
+    <button type="button" className={`${compact ? "icon-button" : "text-button"} danger`} disabled={busy || task.status === "planning" || task.status === "running"} onClick={() => removeTask(task)} aria-label={`Excluir ${task.title}`} title={task.status === "running" || task.status === "planning" ? "Cancele a rodada antes de excluir" : "Excluir tarefa"}>
       <Trash2 size={15} aria-hidden="true" />{!compact && " Excluir"}
     </button>
   </>;
@@ -522,7 +512,7 @@ export function App({ client }: { client: ControlRoomClient }) {
       const link = document.createElement("a");
       link.href = url; link.download = fileName; document.body.append(link); link.click(); link.remove();
       window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
-      setNotice(`Catálogo exportado: ${skills.length} skill(s) e ${agentProfiles.length} agente(s) em ${fileName}.`);
+      setNotice(`Exportado: ${skills.length} skill(s) e ${agentProfiles.length} perfil(is) em ${fileName}.`);
     } catch (reason) { setFormError(message(reason)); }
     finally { setBusy(false); }
   }
@@ -577,10 +567,10 @@ export function App({ client }: { client: ControlRoomClient }) {
     });
   }
   function submitComparison(input: CreateTaskInput, rivals: string[]) {
-    void mutate(() => client.startComparison(input, rivals), "Os agentes estão trabalhando, cada um na própria branch. Acompanhe a comparação aqui.", (started) => {
+    void mutate(() => client.startComparison(input, rivals), "Os agentes estão trabalhando, cada um na própria cópia separada. Acompanhe a comparação aqui.", (started) => {
       setProjectFilter(input.projectId);
       window.location.hash = `/comparisons/${encodeURIComponent(started.comparisonId)}`;
-      if (started.errors[0]) setError(`Uma das tentativas não começou e ficou na fila: ${started.errors[0].error}`);
+      if (started.errors[0]) setError(`Uma das versões não começou e ficou na fila: ${started.errors[0].error}`);
     });
   }
   function submitRelatedTask(event: FormEvent<HTMLFormElement>, task: Task) {
@@ -645,7 +635,7 @@ export function App({ client }: { client: ControlRoomClient }) {
   const selectedActions = selectedTask ? (data?.actions ?? []).filter((action) => action.taskId === selectedTask.id) : [];
   const selectedTaskFinished = selectedTask?.status === "completed" || selectedTask?.status === "failed";
   const pageTitle: Record<Exclude<PageRoute, "not-found">, [string, string]> = {
-    overview: ["Sala de controle", "Acompanhe o trabalho. Direcione o próximo passo."], inbox: ["Precisa de você", "Tudo o que espera uma decisão sua, em todos os projetos: permissões, pastas, entregas e erros."], skills: ["Skills", "Instruções reutilizáveis que qualquer provedor pode seguir."], agents: ["Agentes", "Perfis com função, instruções e skills, independentes do provedor."], projects: ["Projetos", "Cadastre e acompanhe os diretórios do workspace."], tasks: ["Fila de tarefas", "Priorize, execute e acompanhe o próximo trabalho."], executions: ["Execuções", "Consulte as tentativas e seus resultados persistidos."], approvals: ["Precisa de você", ""], providers: ["Provedores", "Conecte a sua conta em cada agente e escolha quem participa do Automático."], logs: ["Logs", "Atividade recente registrada pelo núcleo local."]
+    overview: ["Sala de controle", "Acompanhe o trabalho. Direcione o próximo passo."], inbox: ["Precisa de você", "Tudo o que espera uma decisão sua, em todos os projetos: permissões, pastas, entregas e erros."], skills: ["Skills", "Instruções reutilizáveis que qualquer agente pode seguir."], agents: ["Perfis", "Função, instruções e skills que acompanham o pedido, qualquer que seja o agente."], projects: ["Projetos", "Cadastre e acompanhe as pastas do workspace."], tasks: ["Fila de tarefas", "Priorize, execute e acompanhe o próximo trabalho."], executions: ["Rodadas", "Cada vez que um agente trabalhou numa tarefa, com o resultado."], approvals: ["Precisa de você", ""], providers: ["Agentes", "Conecte a sua conta em cada agente e escolha quem participa do Automático."], logs: ["Logs", "Atividade recente registrada pelo núcleo local."]
   };
   const commandItems: CommandItem[] = [
     { id: "action-new-task", group: "Ações", label: "Nova tarefa", hint: "Descrever o que fazer", icon: Plus, run: () => { window.location.hash = "/tasks/new"; } },
@@ -671,8 +661,8 @@ export function App({ client }: { client: ControlRoomClient }) {
       ...(projectView.section === "files" ? [{ label: "Arquivos" }] : projectView.section === "terminal" ? [{ label: "Terminal" }] : [])]
     : comparisonId ? [tasksCrumb, { label: "Comparação de agentes" }]
     : filesRoute ? [...taskCrumbs(filesTask, undefined, false), { label: "Arquivos" }]
-    : publishRoute ? [...taskCrumbs(selectedTask, undefined, false), { label: "Publicação" }]
-    : executionRoute ? [...(executionDetail ? taskCrumbs(tasks.find((task) => task.id === executionDetail.task.id) ?? executionDetail.task, undefined, false) : [{ label: "Execuções", href: "#/executions" }]), { label: "Execução" }]
+    : publishRoute ? [...taskCrumbs(selectedTask, undefined, false), { label: "Entregar" }]
+    : executionRoute ? [...(executionDetail ? taskCrumbs(tasks.find((task) => task.id === executionDetail.task.id) ?? executionDetail.task, undefined, false) : [{ label: "Rodadas", href: "#/executions" }]), { label: "Rodada" }]
     : taskRoute === "new" ? [tasksCrumb, { label: "Nova tarefa" }]
     : taskRoute ? taskCrumbs(selectedTask, undefined, true)
     : active === "not-found" ? [{ label: "Página não encontrada" }]
@@ -701,7 +691,7 @@ export function App({ client }: { client: ControlRoomClient }) {
     const support = notificationSupport();
     if (support === "unsupported") { setNotice("Este navegador não oferece notificações."); return; }
     const permission = support === "granted" ? support : await window.Notification.requestPermission();
-    if (permission === "granted") { setNotificationsOn(true); setNotice("Notificações ativadas: avisaremos quando algo precisar de você ou um turno terminar."); }
+    if (permission === "granted") { setNotificationsOn(true); setNotice("Notificações ativadas: avisaremos quando algo precisar de você ou uma rodada terminar."); }
     else setNotice("O navegador bloqueou as notificações. Libere-as nas configurações do site para ativar.");
   }
   // The level right above the current screen; the overview is the top and has none.
@@ -857,8 +847,8 @@ export function App({ client }: { client: ControlRoomClient }) {
                          <option value="worktree">{isolationLabels.worktree}</option>
                          <option value="direct">{isolationLabels.direct}</option>
                        </select>
-                       <small>{viewedProject.isolation === "worktree" ? "Cada tarefa ganha uma branch e uma worktree próprias." : "Os agentes alteram a pasta do projeto, uma tarefa por vez."}</small>
-                     </label> : <p className="project-isolation-note">Pastas sem Git: os agentes trabalham direto nelas.</p>}
+                       <small>{viewedProject.isolation === "worktree" ? "Cada tarefa trabalha numa cópia separada, com branch própria; seus arquivos ficam intactos até você entregar." : "Os agentes alteram a pasta do projeto, uma tarefa por vez."}</small>
+                     </label> : <p className="project-isolation-note">Pastas sem Git: os agentes trabalham na própria pasta.</p>}
                      terminal={<ProjectTerminal key={viewedProject.id} client={client} project={viewedProject} />} />
                  : <div className="empty">Projeto não encontrado. <a className="text-button" href="#/projects">Voltar aos projetos</a></div>}
              </section>
@@ -873,7 +863,7 @@ export function App({ client }: { client: ControlRoomClient }) {
                {formError && <div className="error" role="alert">{formError}</div>}
                {!data ? <div className="loading-area page"><LoadingOverlay label="Carregando comparação…" /></div>
                  : <ComparisonPage client={client} comparisonId={comparisonId} tasks={tasks} runs={data.runs} busy={busy} statusLabel={(task) => statuses[task.status]}
-                     onChoose={(taskId) => void mutate(() => client.chooseComparisonAttempt(comparisonId, taskId), "Versão escolhida. As outras tentativas foram deixadas de lado, com as branches preservadas.", () => openTask(taskId))} />}
+                     onChoose={(taskId) => void mutate(() => client.chooseComparisonAttempt(comparisonId, taskId), "Versão escolhida. As outras foram deixadas de lado, com as branches preservadas.", () => openTask(taskId))} />}
              </section>
            ) : taskRoute ? (
              <section className={`task-workspace${selectedTask ? " with-side" : ""}`} aria-labelledby="task-workspace-title">
@@ -918,9 +908,9 @@ export function App({ client }: { client: ControlRoomClient }) {
                    publishing={selectedTask.branch ? <TaskPublishing task={selectedTask} actions={selectedActions} busy={busy} pullRequests={(data?.pullRequests ?? []).filter((item) => item.taskId === selectedTask.id)}
                      onSuggest={() => client.suggestCommit(selectedTask.id)}
                      onRefreshPullRequests={() => void mutate(async () => { const result = await client.refreshPullRequests(selectedTask.id); if (result.warnings[0]) throw new Error(result.warnings[0]); return result; }, "Pull request atualizado.")} locked={!selectedTaskFinished}
-                     onRequest={(input) => void mutate(() => client.requestTaskAction(selectedTask.id, input), "Ação registrada. Revise o que será feito e aprove para executar.")}
+                     onRequest={(input) => void mutate(() => client.requestTaskAction(selectedTask.id, input), "Entrega registrada. Revise o que será feito e aprove para executar.")}
                      onDecide={(actionId, decision) => void mutate(() => client.decideTaskAction(actionId, decision), decision === "approve" ? "Ação aprovada; confira o resultado abaixo." : "Ação rejeitada.")}
-                     onRemoveWorktree={() => void mutate(() => client.removeTaskWorktrees(selectedTask.id), "Worktree removida; a branch foi mantida.")} /> : !selectedTask.usesWorktree && client.getDirectPublishing ? <DirectTaskPublishing task={selectedTask} actions={selectedActions} client={client} busy={busy} locked={!selectedTaskFinished}
+                     onRemoveWorktree={() => void mutate(() => client.removeTaskWorktrees(selectedTask.id), "Cópia separada removida; a branch foi mantida.")} /> : !selectedTask.usesWorktree && client.getDirectPublishing ? <DirectTaskPublishing task={selectedTask} actions={selectedActions} client={client} busy={busy} locked={!selectedTaskFinished}
                      onRequest={(input) => void mutate(() => client.requestTaskAction(selectedTask.id, input), "Ação registrada. Revise os arquivos e aprove para executar.")}
                      onDecide={(actionId, decision) => void mutate(() => client.decideTaskAction(actionId, decision), "Decisão registrada; confira o resultado abaixo.")} /> : undefined}
                    actions={<>
@@ -999,9 +989,9 @@ export function App({ client }: { client: ControlRoomClient }) {
                     color: "blue",
                   },
                   {
-                    label: "Execuções ativas",
+                    label: "Rodadas em andamento",
                     value: data.runs.filter((run) => run.status === "planned" || run.status === "running").length,
-                    detail: "Preparadas ou em execução",
+                    detail: "Preparando ou trabalhando",
                     icon: Activity,
                     color: "green",
                   },
@@ -1028,11 +1018,11 @@ export function App({ client }: { client: ControlRoomClient }) {
               {active === "skills" ? <SkillsPage skills={skills} busy={busy} catalogActions={catalogActions}
                 onCreate={(input) => void mutate(() => client.createSkill(input), "Skill criada.", reloadCatalog)}
                 onUpdate={(id, input) => void mutate(() => client.updateSkill(id, input), "Skill salva. O arquivo original, se houver, não foi alterado.", reloadCatalog)}
-                onDelete={(skill) => { if (window.confirm(`Excluir a skill "${skill.name}" do Eleazar? Ela sai dos agentes que a usam. ${skill.sourcePath ? "O arquivo original não é apagado." : ""}`)) void mutate(() => client.deleteSkill(skill.id), "Skill excluída.", reloadCatalog); }} />
+                onDelete={(skill) => { if (window.confirm(`Excluir a skill "${skill.name}" do Eleazar? Ela sai dos perfis que a usam. ${skill.sourcePath ? "O arquivo original não é apagado." : ""}`)) void mutate(() => client.deleteSkill(skill.id), "Skill excluída.", reloadCatalog); }} />
               : active === "agents" ? <AgentsPage agents={agentProfiles} skills={skills} providers={providers} busy={busy} catalogActions={catalogActions}
-                onCreate={(input) => void mutate(() => client.createAgent(input), "Agente criado. Escolha-o ao criar uma tarefa.", reloadCatalog)}
-                onUpdate={(id, input) => void mutate(() => client.updateAgent(id, input), "Agente salvo.", reloadCatalog)}
-                onDelete={(agent) => { if (window.confirm(`Excluir o agente "${agent.name}"? As tarefas que já o usaram mantêm o histórico.`)) void mutate(() => client.deleteAgent(agent.id), "Agente excluído.", reloadCatalog); }} />
+                onCreate={(input) => void mutate(() => client.createAgent(input), "Perfil criado. Escolha-o ao criar uma tarefa.", reloadCatalog)}
+                onUpdate={(id, input) => void mutate(() => client.updateAgent(id, input), "Perfil salvo.", reloadCatalog)}
+                onDelete={(agent) => { if (window.confirm(`Excluir o perfil "${agent.name}"? As tarefas que já o usaram mantêm o histórico.`)) void mutate(() => client.deleteAgent(agent.id), "Perfil excluído.", reloadCatalog); }} />
               : active === "providers" ? <ProvidersPage providers={providers} loading={providersLoading} error={providersError} pending={providerPending} onRefresh={refreshProviders}
                 onVerify={(provider) => void changeProvider(provider, () => client.verifyProvider(provider))}
                 onChange={(provider, patch) => void changeProvider(provider, () => client.updateProvider(provider, patch))} /> :
@@ -1066,20 +1056,20 @@ export function App({ client }: { client: ControlRoomClient }) {
                     </Panel>
                     <Panel
                       id="recent-executions"
-                      title="Execuções recentes"
+                      title="Rodadas recentes"
                       eyebrow="HISTÓRICO"
-                      action={<button className="text-button" onClick={() => navigate("executions")}>Ver execuções <ArrowRight size={15} /></button>}
+                      action={<button className="text-button" onClick={() => navigate("executions")}>Ver rodadas <ArrowRight size={15} /></button>}
                     >
                       <div className="executive-list">
                         {[...data.runs].sort((a, b) => (b.startedAt ?? "").localeCompare(a.startedAt ?? "")).slice(0, 4).map((run) => {
                           const task = tasks.find((item) => item.id === run.taskId);
                           return <button className="executive-row" key={run.id} onClick={() => openExecution(run.id)}>
                              <span className={`status ${run.status}`}>{runStatuses[run.status]}</span>
-                            <span className="executive-row-copy"><strong>{task?.title ?? "Tarefa indisponível"}</strong><small>{run.provider ?? "Provedor não informado"} · {run.finishedAt ? new Date(run.finishedAt).toLocaleString("pt-BR") : "Em andamento"}</small></span>
+                            <span className="executive-row-copy"><strong>{task?.title ?? "Tarefa indisponível"}</strong><small>{run.provider ?? "Agente não informado"} · {run.finishedAt ? new Date(run.finishedAt).toLocaleString("pt-BR") : "Em andamento"}</small></span>
                             <ChevronRight size={17} />
                           </button>;
                         })}
-                        {!data.runs.length && <div className="empty">Ainda não há execuções registradas.</div>}
+                        {!data.runs.length && <div className="empty">Nenhuma rodada ainda.</div>}
                       </div>
                     </Panel>
                   </div>}
@@ -1158,7 +1148,7 @@ export function App({ client }: { client: ControlRoomClient }) {
                           <tr>
                             <th>Tarefa</th>
                             <th>Projeto</th>
-                            <th>Diretório</th>
+                            <th>Pasta</th>
                             <th>Prioridade</th>
                             <th>Status</th>
                             <th>
@@ -1228,7 +1218,7 @@ export function App({ client }: { client: ControlRoomClient }) {
                       </div>
                     )}
                     <div className="panel-footer">
-                      <span>{taskView === "board" ? "Raias definidas pelo estado da tarefa, da execução e das publicações" : "Ordenadas por prioridade e data de criação"}</span>
+                      <span>{taskView === "board" ? "Colunas definidas pelo estado da tarefa, da rodada e das entregas" : "Ordenadas por prioridade e data de criação"}</span>
                       <span>
                         <Clock3 size={13} /> Estado atual
                       </span>
@@ -1237,7 +1227,7 @@ export function App({ client }: { client: ControlRoomClient }) {
                   {active === "executions" &&
                   <Panel
                     id="runs"
-                     title="Histórico de execuções"
+                     title="Histórico de rodadas"
                     action={
                       <span className="live-label">
                         <span className="dot green" />
@@ -1258,7 +1248,7 @@ export function App({ client }: { client: ControlRoomClient }) {
                                 {run.id}
                               </span>
                               <span className="provider-tag">
-                                {run.provider ?? "Nenhum provedor"}
+                                {run.provider ?? "Nenhum agente"}
                               </span>
                             </div>
                             <h3>{task?.title ?? "Tarefa indisponível"}</h3>
@@ -1276,13 +1266,13 @@ export function App({ client }: { client: ControlRoomClient }) {
                             {run.status === "failed" && (
                               <ExecutionFeedback run={run} latestLog={latestLogForRun(run.id)} />
                             )}
-                            {(run.status === "completed" || run.status === "failed") && <button className={`text-button ${run.status === "failed" ? "danger" : ""}`} onClick={() => openExecution(run.id)}>{run.status === "failed" ? "Ver erro detalhado" : "Abrir resultado"}</button>}
+                            {(run.status === "completed" || run.status === "failed") && <button className={`text-button ${run.status === "failed" ? "danger" : ""}`} onClick={() => openExecution(run.id)}>{run.status === "failed" ? "Ver por que parou" : "Abrir resultado"}</button>}
                           </article>
                         );
                       })}
                     </div>
                     {!data.runs.length && (
-                       <div className="empty">Ainda não há execuções registradas.</div>
+                       <div className="empty">Nenhuma rodada ainda.</div>
                     )}
                   </Panel>}
                   {active === "logs" &&
@@ -1388,7 +1378,7 @@ export function App({ client }: { client: ControlRoomClient }) {
               : dialog.kind === "edit-project"
               ? "Editar projeto"
               : dialog.kind === "catalog-import"
-              ? "Importar skills e agentes"
+              ? "Importar skills e perfis"
                : dialog.kind === "execute"
                  ? "Executar tarefa"
                  : dialog.kind === "related"
@@ -1467,7 +1457,7 @@ export function App({ client }: { client: ControlRoomClient }) {
                   <option value="worktree">{isolationLabels.worktree}</option>
                   <option value="direct">{isolationLabels.direct}</option>
                 </select>
-                <small>Direto na pasta altera os seus arquivos, sem branch própria, e roda uma tarefa por vez em cada pasta. A worktree só vale para repositórios Git.</small>
+                <small>Na própria pasta altera os seus arquivos, sem branch própria, e roda uma tarefa por vez em cada pasta. A cópia separada só vale para repositórios Git.</small>
               </label>
               <div className="form-actions">
                 <button
@@ -1515,7 +1505,7 @@ export function App({ client }: { client: ControlRoomClient }) {
                 <button className="primary" disabled={busy} onClick={() => void mutate(() => {
                   const options = launch.options();
                   return untilPreparing(dialog.task.id, Object.keys(options).length ? client.executeTask(dialog.task.id, launch.provider, options) : client.executeTask(dialog.task.id, launch.provider));
-                }, "Execução iniciada. O painel atualizará enquanto o provedor trabalha.")}>
+                }, "O agente começou. Esta tela se atualiza enquanto ele trabalha.")}>
                   <Play size={16} /> {busy ? "Iniciando…" : "Executar agora"}
                 </button>
               </div>

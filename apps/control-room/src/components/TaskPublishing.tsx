@@ -54,7 +54,7 @@ export function TaskPublishing({ task, actions, pullRequests = [], busy, locked,
     <article className="task-turn task-publishing" aria-labelledby="task-publishing-title">
       <div className="task-turn-heading">
         <GitBranch size={16} aria-hidden="true" />
-        <h2 id="task-publishing-title">Publicação</h2>
+        <h2 id="task-publishing-title">Entregar</h2>
       </div>
       <p className="task-publishing-branch">{direct ? "Branch atual da pasta" : "Branch da tarefa"}: <code>{task.branch}</code></p>
       {pullRequests.map((pullRequest) => (
@@ -108,10 +108,10 @@ export function TaskPublishing({ task, actions, pullRequests = [], busy, locked,
           </div>}
           {(Object.keys(kindLabel) as OutboundActionKind[]).filter((kind) => !direct || kind !== "pull_request").map((kind) =>
             <button key={kind} className="secondary" disabled={busy || locked || (kind === "commit" && commitDisabled) || (kind === "push" && pushDisabled)} onClick={() => setDraft(kind)}>{kindLabel[kind]}</button>)}
-          {!direct && <button className="text-button" disabled={busy || locked} onClick={onRemoveWorktree}>Remover worktree</button>}
+          {!direct && <button className="text-button" disabled={busy || locked} onClick={onRemoveWorktree}>Remover cópia separada</button>}
         </div>
       )}
-      {locked && <p className="task-publishing-note">Disponível quando o agente terminar o turno.</p>}
+      {locked && <p className="task-publishing-note">Disponível quando o agente terminar a rodada.</p>}
       {latest && (
         <div className={latest.status === "failed" ? "task-failure" : "task-agent-log"}>
           <strong>{kindLabel[latest.kind]}</strong>

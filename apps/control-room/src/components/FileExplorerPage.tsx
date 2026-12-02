@@ -256,7 +256,7 @@ export function FileExplorerPage({ client, task, project, initial, onBack, tabs,
         <div className="explorer-heading">
           <span className="eyebrow">EXPLORADOR DE ARQUIVOS</span>
           <h1>{task?.title ?? "Tarefa"}</h1>
-          <p>{projectName}{root ? <> · {root.mode === "worktree" ? <>worktree da branch <code>{root.branch}</code></> : "direto na pasta do projeto"}</> : null}</p>
+          <p>{projectName}{root ? <> · {root.mode === "worktree" ? <>cópia separada na branch <code>{root.branch}</code></> : "na própria pasta do projeto"}</> : null}</p>
         </div>
         <button className="secondary" disabled={!root || listLoading} onClick={() => void refresh()}><RefreshCw size={15} aria-hidden="true" /> Atualizar</button>
       </header>}

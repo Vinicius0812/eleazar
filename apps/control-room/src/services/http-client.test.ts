@@ -93,7 +93,7 @@ describe("HTTP Control Room client", () => {
     }), { status: 200 }));
     vi.stubGlobal("fetch", fetch);
     const snapshot = await createHttpControlRoomClient("http://127.0.0.1:4317/api/control-room").getSnapshot();
-    expect(snapshot.alerts).toMatchObject([{ level: "error", title: "Execucao falhou no codex", message: "Atualize o Codex" }]);
+    expect(snapshot.alerts).toMatchObject([{ level: "error", title: "Parou com erro no codex", message: "Atualize o Codex" }]);
   });
 
   it("parses frames split at any chunk boundary, ignoring comments and malformed data", () => {

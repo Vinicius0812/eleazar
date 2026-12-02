@@ -5,9 +5,9 @@ export type BoardPlace = LaneId | "archive";
 
 export const lanes: ReadonlyArray<{ id: LaneId; label: string; empty: string }> = [
   { id: "queued", label: "Na fila", empty: "Nada esperando para começar." },
-  { id: "working", label: "Trabalhando", empty: "Nenhum agente em execução." },
+  { id: "working", label: "Trabalhando", empty: "Nenhum agente trabalhando." },
   { id: "needs_you", label: "Precisa de você", empty: "Nada depende de você agora." },
-  { id: "review", label: "Para revisar", empty: "Nenhum turno concluído para revisar." },
+  { id: "review", label: "Pronta para revisar", empty: "Nada pronto para revisar." },
   { id: "in_review", label: "Em revisão", empty: "Nenhum pull request em revisão." },
   { id: "ready", label: "Pronto para merge", empty: "Nenhum pull request aprovado." }
 ];
@@ -44,20 +44,20 @@ export function placeTask(task: Task, runs: readonly Run[], actions: readonly Ta
   if (task.status === "cancelled") return card("archive", "Cancelada", task.updatedAt);
   if (pending) return card("needs_you", pendingCopy[pending.kind], pending.createdAt);
   if (task.status === "waiting_approval") {
-    return run && isLiveExecution(task, run) ? card("needs_you", "Agente aguarda uma permissão") : card("needs_you", "Escopo aguardando aprovação", task.updatedAt);
+    return run && isLiveExecution(task, run) ? card("needs_you", "Agente aguarda uma permissão") : card("needs_you", "Pastas aguardando aprovação", task.updatedAt);
   }
-  if (task.status === "failed") return card("needs_you", "Execução falhou");
-  if (task.status === "planning") return card("working", "Preparando execução", task.updatedAt);
-  if (task.status === "running") return card("working", "Agente trabalhando");
+  if (task.status === "failed") return card("needs_you", "Parou com erro");
+  if (task.status === "planning") return card("working", "Preparando", task.updatedAt);
+  if (task.status === "running") return card("working", "Trabalhando");
   if (task.status === "completed") {
     const latest = own[0];
-    if (latest?.status === "failed") return card("needs_you", "Publicação falhou", latest.finishedAt ?? latest.createdAt);
+    if (latest?.status === "failed") return card("needs_you", "Entrega falhou", latest.finishedAt ?? latest.createdAt);
     // With several repositories, the pull request that needs the most attention decides the lane.
     const verdicts = pullRequests.filter((item) => item.taskId === task.id).map((pullRequest) => ({ pullRequest, ...judge(pullRequest) }))
       .sort((left, right) => urgency.indexOf(left.place) - urgency.indexOf(right.place));
     if (verdicts[0]) return { ...card(verdicts[0].place, verdicts[0].fact), pullRequest: verdicts[0].pullRequest };
     if (latest?.status === "completed") return card("review", doneCopy[latest.kind], latest.finishedAt ?? latest.createdAt);
-    return card("review", "Turno concluído");
+    return card("review", "Pronta para revisar");
   }
   return card("queued", "Pronta para executar", task.updatedAt);
 }

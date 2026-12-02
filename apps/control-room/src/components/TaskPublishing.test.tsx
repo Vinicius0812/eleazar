@@ -147,8 +147,8 @@ describe("TaskPublishing", () => {
   it("bloqueia novas ações enquanto o agente trabalha", () => {
     render(<TaskPublishing task={{ ...task, status: "running" }} actions={[]} busy={false} locked {...handlers()} />);
     expect(screen.getByRole("button", { name: "Commit" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Remover worktree" })).toBeDisabled();
-    expect(screen.getByText("Disponível quando o agente terminar o turno.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Remover cópia separada" })).toBeDisabled();
+    expect(screen.getByText("Disponível quando o agente terminar a rodada.")).toBeInTheDocument();
   });
 });
 

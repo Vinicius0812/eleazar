@@ -34,15 +34,15 @@ interface Props {
 /** Each person connects their own account here: the screen shows the official command and checks the result. */
 export function ProvidersPage({ providers, loading, error, pending, onRefresh, onVerify, onChange }: Props) {
   return (
-    <section className="providers-page" aria-label="Provedores">
+    <section className="providers-page" aria-label="Agentes">
       <div className="providers-intro">
-        <p>O Eleazar usa a conta em que você já entrou na CLI de cada provedor. Ele nunca faz login por você nem guarda senhas ou tokens.</p>
+        <p>O Eleazar usa a conta em que você já entrou em cada agente. Ele nunca faz login por você nem guarda senhas ou tokens.</p>
         <button className="secondary" onClick={onRefresh} disabled={loading || pending !== null}><RefreshCw size={16} className={loading ? "spinning" : ""} aria-hidden="true" /> Atualizar status</button>
       </div>
       {error && <div className="error" role="alert">{error}</div>}
-      {!providers.length && !loading && <div className="empty" role="status">Nenhum provedor registrado.</div>}
+      {!providers.length && !loading && <div className="empty" role="status">Nenhum agente registrado.</div>}
       <div className={`provider-cards loading-host${loading && !providers.length ? " loading-area" : ""}`}>
-        {loading && <LoadingOverlay label="Consultando os provedores…" />}
+        {loading && <LoadingOverlay label="Consultando os agentes…" />}
         {providers.map((status) => (
           <ProviderCard key={status.provider} status={status} busy={pending !== null || loading} verifying={pending === status.provider} onVerify={onVerify} onChange={onChange} />
         ))}
@@ -96,7 +96,7 @@ function ProviderCard({ status, busy, verifying, onVerify, onChange }: { status:
         <label>
           Modelo padrão
           <select value={savedModel ?? ""} disabled={busy || (!models.length && !savedModel)} onChange={(event) => onChange(provider, { defaultModel: event.target.value || null })}>
-            <option value="">Padrão do provedor</option>
+            <option value="">Padrão do agente</option>
             {savedModel && !models.some((model) => model.id === savedModel) && <option value={savedModel}>{savedModel}</option>}
             {models.map((model) => <option key={model.id} value={model.id}>{model.name}</option>)}
           </select>
@@ -139,7 +139,7 @@ function QuotaPanel({ status, busy, onChange }: { status: ProviderStatus; busy: 
         </label>
         <button className="secondary" disabled={busy || parsed === saved || (parsed !== null && parsed <= 0)}>Salvar orçamento</button>
       </form>
-      <small>A partir de 80% o Automático prefere os outros provedores; com 100% ele deixa de escolher este até o dia seguinte. Escolher o {label} manualmente continua possível.</small>
+      <small>A partir de 80% o Automático prefere os outros agentes; com 100% ele deixa de escolher este até o dia seguinte. Escolher o {label} manualmente continua possível.</small>
     </section>
   );
 }

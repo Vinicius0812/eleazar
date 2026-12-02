@@ -26,7 +26,7 @@ export function SkillsPage({ skills, busy, catalogActions, onCreate, onUpdate, o
   return (
     <section className="catalog-page" aria-label="Skills">
       <div className="catalog-intro">
-        <p>Skills são instruções no formato SKILL.md. O Eleazar as envia junto com o pedido, então funcionam com qualquer provedor: escolha-as na tarefa ou vincule-as a um agente.</p>
+        <p>Skills são instruções no formato SKILL.md. O Eleazar as envia junto com o pedido, então funcionam com qualquer agente: escolha-as na tarefa ou vincule-as a um perfil.</p>
         <div className="catalog-actions">
           {catalogActions}
           <button className="primary" disabled={busy} onClick={() => setSelectedId("new")}><Plus size={15} aria-hidden="true" /> Nova skill</button>

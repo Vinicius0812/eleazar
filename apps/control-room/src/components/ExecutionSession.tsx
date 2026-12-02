@@ -57,7 +57,7 @@ export function ExecutionSession({ client, executionId, showRequest = true, show
     : persisted || execution.summary?.trim() || "";
   const body = !active && !items.some((item) => item.kind === "message") ? persistedBody : "";
   const waiting = !active ? null : preparing
-    ? task.usesWorktree ? "Criando a worktree da tarefa. Em repositórios grandes isso pode levar alguns minutos." : "Preparando a execução…"
+    ? task.usesWorktree ? "Criando a cópia separada da tarefa. Em repositórios grandes isso pode levar alguns minutos." : "Preparando a rodada…"
     : pending.length ? "O agente aguarda a sua decisão para continuar."
     : hasEvents ? "O agente está trabalhando…" : "Aguardando a primeira resposta do agente…";
 
@@ -75,7 +75,7 @@ export function ExecutionSession({ client, executionId, showRequest = true, show
         {execution.transport === "legacy" && <span className="provider-tag">Legado</span>}
         {active && (
           <button className="secondary session-cancel" disabled={pendingAction} onClick={() => void session.cancel()}>
-            <Ban size={15} aria-hidden="true" /> {pendingAction ? "Aguarde…" : "Cancelar execução"}
+            <Ban size={15} aria-hidden="true" /> {pendingAction ? "Aguarde…" : "Cancelar rodada"}
           </button>
         )}
       </div>
@@ -118,11 +118,11 @@ function repeatsReason(output: string, reason: string | null): boolean {
 }
 
 type OutcomeKind = "failed" | "cancelled" | "interrupted";
-const outcomeTitle: Record<OutcomeKind, string> = { failed: "Motivo da falha", cancelled: "Motivo do cancelamento", interrupted: "Execução interrompida" };
+const outcomeTitle: Record<OutcomeKind, string> = { failed: "Por que parou", cancelled: "Motivo do cancelamento", interrupted: "Rodada interrompida" };
 const outcomeFallback: Record<OutcomeKind, string> = {
-  failed: "A execução falhou e nenhum detalhe foi registrado.",
-  cancelled: "A execução foi cancelada e nenhum motivo foi registrado.",
-  interrupted: "A execução foi interrompida e nenhum motivo foi registrado."
+  failed: "A rodada parou com erro e nenhum detalhe foi registrado.",
+  cancelled: "A rodada foi cancelada e nenhum motivo foi registrado.",
+  interrupted: "A rodada foi interrompida e nenhum motivo foi registrado."
 };
 
 /**

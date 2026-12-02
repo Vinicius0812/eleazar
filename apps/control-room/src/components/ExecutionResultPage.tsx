@@ -4,8 +4,9 @@ import { ExecutionSession } from "./ExecutionSession.js";
 import { LoadingOverlay } from "./LoadingOverlay.js";
 import { fileExplorerHash } from "./FileExplorerPage.js";
 import type { ControlRoomClient, ExecutionDetail, ExecutionFileChange, Run, Task } from "../services/contracts.js";
+import { runStatusLabel } from "../services/labels.js";
 
-const executionStatus: Record<Run["status"], string> = { planned: "Preparando", running: "Em execução", completed: "Concluída", failed: "Falhou", cancelled: "Cancelada" };
+const executionStatus: Record<Run["status"], string> = runStatusLabel;
 
 export function ExecutionResultPage({ client, onSessionChanged, detail, loading, error, onBack, onSelect, onCreateRelated }: {
   client: ControlRoomClient;
@@ -17,7 +18,7 @@ export function ExecutionResultPage({ client, onSessionChanged, detail, loading,
   onSelect(executionId: string): void;
   onCreateRelated(task: Task): void;
 }) {
-  if (loading) return <main className="execution-page"><div className="loading-area page"><LoadingOverlay label="Carregando resultado da execução…" /></div></main>;
+  if (loading) return <main className="execution-page"><div className="loading-area page"><LoadingOverlay label="Carregando o resultado da rodada…" /></div></main>;
   if (!detail) return <main className="execution-page"><button className="text-button" onClick={onBack}><ArrowLeft size={16} /> Voltar ao painel</button><div className="error" role="alert">{error || "A execução não foi encontrada."}</div></main>;
   const { execution, task, project, history, files } = detail;
   const directories = new Map(project.directories.map((directory) => [directory.id, directory.name]));
@@ -33,12 +34,12 @@ export function ExecutionResultPage({ client, onSessionChanged, detail, loading,
         <div className="execution-heading">
           <span className="eyebrow">RESULTADO DA EXECUÇÃO</span>
           <h1>{task.title}</h1>
-          <p>{project.name} · {execution.provider ?? "Provedor não informado"}{execution.model ? ` · ${execution.model}` : ""}</p>
+          <p>{project.name} · {execution.provider ?? "Agente não informado"}{execution.model ? ` · ${execution.model}` : ""}</p>
         </div>
         <span className={`status ${execution.status}`}>{executionStatus[execution.status]}</span>
       </header>
-      <section className="execution-meta" aria-label="Metadados da execução">
-        <div><span>Execução</span><strong>{execution.id}</strong></div>
+      <section className="execution-meta" aria-label="Detalhes da rodada">
+        <div><span>Rodada</span><strong>{execution.id}</strong></div>
         <div><span>Início</span><strong>{formatDate(execution.startedAt)}</strong></div>
         <div><span>Duração</span><strong>{duration(execution)}</strong></div>
         <div><span>Encerramento</span><strong>{formatDate(execution.finishedAt)}</strong></div>
@@ -52,17 +53,17 @@ export function ExecutionResultPage({ client, onSessionChanged, detail, loading,
             {grouped.size ? [...grouped].map(([directory, changed]) => <div className="file-group" key={directory}>
               <h3>{directory}</h3>
               {changed.map((file) => <FileChangeCard file={file} key={file.id} href={file.kind === "preexisting" ? undefined : fileExplorerHash(task.id, { directoryId: file.directoryId, path: file.path })} />)}
-            </div>) : <p className="empty">Nenhum arquivo foi atribuído a esta execução. Alterações preexistentes ou uma coleta Git indisponível ficam registradas nos logs.</p>}
+            </div>) : <p className="empty">Nenhum arquivo foi atribuído a esta rodada. Alterações preexistentes ou uma coleta Git indisponível ficam registradas nos logs.</p>}
           </section>
         </article>
         <aside className="execution-history" aria-label="Histórico da tarefa">
           <div className="result-document-heading"><History size={17} /><h2>Histórico</h2></div>
-          <p>{history.length} tentativa{history.length === 1 ? "" : "s"} desta tarefa</p>
+          <p>{history.length} rodada{history.length === 1 ? "" : "s"} desta tarefa</p>
           <div className="history-list">
             {history.map((item) => <button key={item.id} className={`history-item ${item.id === execution.id ? "current" : ""}`} onClick={() => onSelect(item.id)} aria-current={item.id === execution.id ? "page" : undefined}>
               <span className={`status ${item.status}`}>{executionStatus[item.status]}</span>
               <strong>{formatDate(item.finishedAt ?? item.startedAt)}</strong>
-              <small>{item.provider ?? "Provedor não informado"}</small>
+              <small>{item.provider ?? "Agente não informado"}</small>
             </button>)}
           </div>
         </aside>

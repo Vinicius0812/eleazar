@@ -34,7 +34,7 @@ export function CommitAssistant({ branch, disabled, onSuggest, onReview, onCance
   return <form ref={form} className="task-publishing-form" aria-label="Assistente de commit" onSubmit={(event) => { event.preventDefault(); if (!blocked && step === 4) { try { onReview({ kind: "commit", ...message() }); } catch (cause) { setError((cause as Error).message); } } }}>
     <strong ref={step === null ? heading : undefined} tabIndex={-1}>Assistente de commit</strong>
     {step === null ? <>
-      {onSuggest && <><p id="commit-context">Ao pedir uma sugestão, o título da tarefa e estatísticas resumidas serão enviados ao provedor escolhido pelo Automático. Sem prompts, conteúdo de arquivos ou diffs. A sugestão deve ser revisada. Exige um provedor com sessão sem ferramentas; atualmente Claude Code. Se o Automático escolher outro provedor, continue pelo passo a passo.</p>
+      {onSuggest && <><p id="commit-context">Ao pedir uma sugestão, o título da tarefa e estatísticas resumidas serão enviados ao agente escolhido pelo Automático. Sem prompts, conteúdo de arquivos ou diffs. A sugestão deve ser revisada. Exige um provedor com sessão sem ferramentas; atualmente Claude Code. Se o Automático escolher outro provedor, continue pelo passo a passo.</p>
       <button type="button" className="primary" disabled={blocked} aria-describedby="commit-context" onClick={() => void suggest()}>{loading ? "Gerando sugestão…" : "Sugerir mensagem completa"}</button></>}
       <button type="button" className="secondary" disabled={blocked} onClick={() => setStep(0)}>Montar passo a passo</button>
     </> : <>

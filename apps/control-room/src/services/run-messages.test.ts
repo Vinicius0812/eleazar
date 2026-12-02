@@ -37,13 +37,13 @@ describe("run message normalization", () => {
     expect(unknown).toContain("npm run doctor");
     expect(unknown).not.toContain("codex-sdk");
     expect(failureHint(outdated, null)).toBe(unknown);
-    expect(failureHint("falha qualquer", "legacy")).toBe("Consulte a mensagem e o log abaixo antes de reenfileirar a tarefa.");
+    expect(failureHint("falha qualquer", "legacy")).toBe("Veja a mensagem e o registro abaixo antes de tentar de novo.");
   });
 
   it("uses distinct fallbacks only when there is no content", () => {
     expect(readableSummary(null)).toBeNull();
     expect(readableSummary("   ")).toBeNull();
     expect(readableRunSummary(null)).toContain("não retornou detalhes adicionais");
-    expect(readableProviderMessage("")).toContain("logs persistidos");
+    expect(readableProviderMessage("")).toContain("consulte os registros");
   });
 });

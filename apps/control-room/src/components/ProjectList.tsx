@@ -6,7 +6,7 @@ import type { ControlRoomClient, Project, Run, Task } from "../services/contract
 import { projectHash } from "./ProjectPage.js";
 
 const activity = (age: string) => age === "agora" ? "Atividade agora" : `Atividade há ${age}`;
-const isolationText = { worktree: "Worktree por tarefa", direct: "Direto na pasta" } as const;
+const isolationText = { worktree: "Cópia separada", direct: "Na própria pasta" } as const;
 
 /** One card per project with only the general facts; settings live on the project's own screen. */
 export function ProjectList({ client, projects, tasks, runs }: { client: ControlRoomClient; projects: Project[]; tasks: Task[]; runs: Run[] }) {

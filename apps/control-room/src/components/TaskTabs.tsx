@@ -5,7 +5,7 @@ export type TaskTab = "conversation" | "files" | "publish";
 const tabs: ReadonlyArray<{ id: TaskTab; label: string; icon: typeof MessageSquare }> = [
   { id: "conversation", label: "Conversa", icon: MessageSquare },
   { id: "files", label: "Arquivos", icon: FolderTree },
-  { id: "publish", label: "Publicação", icon: Send },
+  { id: "publish", label: "Entregar", icon: Send },
 ];
 
 export function taskTabHash(taskId: string, tab: TaskTab): string {
