@@ -27,11 +27,11 @@ describe("TaskSidePanel", () => {
     render(<TaskSidePanel task={task({ comparisonId: "c" })} project={{ id: "p", name: "P", path: "C:\\p", isolation: "worktree", createdAt: at, directories: [{ id: "d", name: "Principal", path: "C:\\p", createdAt: at, isGitRepository: true }] }}
       runs={[run("r1", "codex")]} siblings={[{ task: sibling, runs: [run("s1", "claude", { taskId: "s" })] }]} providers={providers} />);
     const panel = within(screen.getByRole("complementary", { name: "Detalhes da tarefa" }));
-    expect(panel.getByText("Executor nesta tentativa")).toBeInTheDocument();
-    expect(panel.getByText("Tentativa concorrente na comparação")).toBeInTheDocument();
-    expect(panel.getByRole("link", { name: "Abrir tentativa" })).toHaveAttribute("href", "#/tasks/s");
+    expect(panel.getByText("Fez esta versão")).toBeInTheDocument();
+    expect(panel.getByText("Outra versão na comparação")).toBeInTheDocument();
+    expect(panel.getByRole("link", { name: "Abrir versão" })).toHaveAttribute("href", "#/tasks/s");
     expect(panel.getByText("eleazar/t")).toBeInTheDocument();
     expect(panel.getByText("Principal")).toBeInTheDocument();
-    expect(panel.getAllByText("Padrão do provedor")).toHaveLength(2);
+    expect(panel.getAllByText("Padrão do agente")).toHaveLength(2);
   });
 });

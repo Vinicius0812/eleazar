@@ -243,6 +243,22 @@ describe("publicacao direta com selecao", () => {
     return { ...context, task, executor, actions, directoryId, branch, request };
   }
 
+  it("com confirmed, a tela de revisão vale como aprovação: registra e executa o commit em um passo", async () => {
+    const { service, repository, task, actions, branch } = await directFixture();
+    const server = createControlRoomServer(service, undefined, undefined, actions);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const address = server.address(); if (!address || typeof address === "string") throw new Error("Endereco ausente");
+      const response = await fetch(`http://127.0.0.1:${address.port}/api/control-room/tasks/${task.id}/actions`, { method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ kind: "commit", title: "📝 docs: nota", expectedBranch: branch, files: ["nota.txt"], confirmed: true }) });
+      expect(response.status).toBe(201);
+      expect(await response.json()).toMatchObject({ kind: "commit", status: "completed", requestedBy: "local-operator", decidedAt: expect.any(String) });
+    } finally { await new Promise<void>((resolve) => server.close(() => resolve())); }
+    expect((await git(repository, ["log", "-1", "--format=%s"])).trim()).toBe("📝 docs: nota");
+    // The audit trail is the same as a two-step approval.
+    expect(actions.list(task.id)).toMatchObject([{ kind: "commit", status: "completed" }]);
+  }, 60_000);
+
   it("resolve a raiz principal da tarefa no servidor sem escolher outro checkout do projeto composto", async () => {
     const { service, store, repository } = await fixture();
     const secondary = (await fixture()).repository;

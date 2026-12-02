@@ -91,7 +91,7 @@ export function ComparisonPage({ client, comparisonId, tasks, runs, busy, status
           const additions = changes.reduce((total, change) => total + (change.additions ?? 0), 0);
           const deletions = changes.reduce((total, change) => total + (change.deletions ?? 0), 0);
           return (
-            <article key={task.id} className={`comparison-attempt ${task.status === "cancelled" ? "set-aside" : ""}`} aria-label={`Tentativa ${task.title}`}>
+            <article key={task.id} className={`comparison-attempt ${task.status === "cancelled" ? "set-aside" : ""}`} aria-label={`Versão ${task.title}`}>
               <header>
                 <AgentGlyph provider={run?.provider} />
                 <a href={`#/tasks/${encodeURIComponent(task.id)}`}><strong>{run?.provider ?? task.title}</strong></a>

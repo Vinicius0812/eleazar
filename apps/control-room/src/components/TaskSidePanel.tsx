@@ -2,13 +2,13 @@ import { Bot, Coins, FolderOpen, GitBranch, GitPullRequest, Info, Send, Sparkles
 
 import { AgentGlyph } from "./AgentGlyph.js";
 import type { AgentProfile, Project, ProviderStatus, Run, Skill, Task, TaskOutboundAction, TaskPullRequest } from "../services/contracts.js";
+import { runStatusLabel } from "../services/labels.js";
 
 const kindLabel: Record<string, string> = {
   implementation: "Implementação", review: "Revisão", planning: "Planejamento", research: "Pesquisa",
   testing: "Testes", documentation: "Documentação", unknown: "Geral",
 };
 const priorityLabel: Record<Task["priority"], string> = { critical: "Crítica", high: "Alta", normal: "Normal", low: "Baixa" };
-const runLabel: Record<Run["status"], string> = { planned: "Preparando", running: "Trabalhando", completed: "Concluiu", failed: "Falhou", cancelled: "Cancelado" };
 
 export interface RecruitedAgent {
   key: string;
@@ -42,8 +42,8 @@ export function recruitedAgents(task: Task, runs: readonly Run[], siblings: Read
   };
   const ordered = [...runs].filter((run) => run.taskId === task.id).reverse();
   const first = ordered.find((run) => run.provider)?.provider;
-  for (const run of ordered) add(run, run.provider === first ? (task.comparisonId ? "Executor nesta tentativa" : "Executor principal") : "Continuou a tarefa");
-  for (const sibling of siblings) for (const run of [...sibling.runs].reverse()) add(run, "Tentativa concorrente na comparação", sibling.task.id);
+  for (const run of ordered) add(run, run.provider === first ? (task.comparisonId ? "Fez esta versão" : "Executor principal") : "Continuou a tarefa");
+  for (const sibling of siblings) for (const run of [...sibling.runs].reverse()) add(run, "Outra versão na comparação", sibling.task.id);
   return agents;
 }
 
@@ -69,7 +69,7 @@ export function TaskSidePanel({ task, project, runs, siblings = [], providers, a
     <aside className="task-side" aria-label="Detalhes da tarefa">
       <section>
         <h2><Bot size={15} aria-hidden="true" /> Agentes</h2>
-        {!agents.length && <p className="task-side-empty">Nenhum agente trabalhou nesta tarefa ainda. Ao executar, o Eleazar escolhe ou usa o provedor que você indicar.</p>}
+        {!agents.length && <p className="task-side-empty">Nenhum agente trabalhou nesta tarefa ainda. Ao executar, o Automático escolhe um, ou vai quem você indicar.</p>}
         <ul className="task-side-agents">
           {agents.map((agent) => (
             <li key={agent.key}>
@@ -78,17 +78,16 @@ export function TaskSidePanel({ task, project, runs, siblings = [], providers, a
                 <strong>{agent.label}</strong>
                 <span className="task-side-role">{agent.role}</span>
                 <dl>
-                  <div><dt>Modelo</dt><dd>{agent.model ?? "Padrão do provedor"}</dd></div>
-                  <div><dt>Provedor</dt><dd>{agent.provider}{agent.transport ? ` · ${agent.transport === "acp" ? "ACP" : "CLI"}` : ""}</dd></div>
-                  <div><dt>Turnos</dt><dd>{agent.turns} · {runLabel[agent.last.status]}</dd></div>
+                  <div><dt>Modelo</dt><dd>{agent.model ?? "Padrão do agente"}</dd></div>
+                  <div><dt>Rodadas</dt><dd>{agent.turns} · {runStatusLabel[agent.last.status]}</dd></div>
                   {agent.tokens > 0 && <div><dt>Tokens</dt><dd>{agent.tokens.toLocaleString("pt-BR")}</dd></div>}
                 </dl>
-                {agent.taskId && <a className="text-button" href={`#/tasks/${encodeURIComponent(agent.taskId)}`}>Abrir tentativa</a>}
+                {agent.taskId && <a className="text-button" href={`#/tasks/${encodeURIComponent(agent.taskId)}`}>Abrir versão</a>}
               </div>
             </li>
           ))}
         </ul>
-        {task.comparisonId && <a className="text-button" href={`#/comparisons/${encodeURIComponent(task.comparisonId)}`}>Comparar as tentativas</a>}
+        {task.comparisonId && <a className="text-button" href={`#/comparisons/${encodeURIComponent(task.comparisonId)}`}>Comparar as versões</a>}
       </section>
 
       {(profile || (task.skillIds?.length ?? 0) > 0) && (
@@ -116,16 +115,16 @@ export function TaskSidePanel({ task, project, runs, siblings = [], providers, a
       <section>
         <h2>{task.branch ? <GitBranch size={15} aria-hidden="true" /> : <FolderOpen size={15} aria-hidden="true" />} Onde trabalha</h2>
         <dl className="task-side-facts">
-          <div><dt>Modo</dt><dd>{task.branch ? "Worktree própria" : "Direto na pasta"}</dd></div>
+          <div><dt>Modo</dt><dd>{task.branch ? "Cópia separada" : "Na própria pasta"}</dd></div>
           {task.branch && <div><dt>Branch</dt><dd><code>{task.branch}</code></dd></div>}
-          <div><dt>Diretórios</dt><dd>{directories.map((directory) => directory.name).join(", ") || "Indisponível"}</dd></div>
+          <div><dt>Pastas</dt><dd>{directories.map((directory) => directory.name).join(", ") || "Indisponível"}</dd></div>
         </dl>
       </section>
 
       {(pending.length > 0 || pullRequests.length > 0) && (
         <section>
-          <h2><Send size={15} aria-hidden="true" /> Publicação</h2>
-          {pending.length > 0 && <a className="text-button" href={`#/tasks/${encodeURIComponent(task.id)}/publish`}>{pending.length} ação aguardando aprovação</a>}
+          <h2><Send size={15} aria-hidden="true" /> Entregar</h2>
+          {pending.length > 0 && <a className="text-button" href={`#/tasks/${encodeURIComponent(task.id)}/publish`}>{pending.length} entrega aguardando aprovação</a>}
           {pullRequests.map((pullRequest) => (
             <a key={`${pullRequest.directoryId}-${pullRequest.number}`} className="task-side-pr" href={pullRequest.url} target="_blank" rel="noreferrer">
               <GitPullRequest size={13} aria-hidden="true" /> #{pullRequest.number} · {pullRequest.state === "open" ? "aberto" : pullRequest.state === "merged" ? "mesclado" : "fechado"}

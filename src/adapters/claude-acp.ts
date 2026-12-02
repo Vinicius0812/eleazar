@@ -26,9 +26,9 @@ export class ClaudeAcpClient extends AcpClient {
           blockWritesOutsideWorkingDirectories: true,
           ask: ["Edit", "Write"]
         } },
-        tools: request.tools === "deny" ? [] : ["Read", "Glob", "Grep", "Edit", "Write"],
+        tools: request.tools === "deny" ? [] : request.tools === "read" ? ["Read", "Glob", "Grep"] : ["Read", "Glob", "Grep", "Edit", "Write"],
         mcpServers: {},
-        disallowedTools: ["Bash", "WebFetch", "WebSearch", "mcp__*"]
+        disallowedTools: request.tools === "read" ? ["Edit", "Write", "NotebookEdit", "Bash", "WebFetch", "WebSearch", "mcp__*"] : ["Bash", "WebFetch", "WebSearch", "mcp__*"]
       } } })
     });
   }

@@ -24,6 +24,7 @@ import type {
   TaskTransition
 } from "../core/control-room.js";
 import type { ProviderPreferences } from "../core/contracts.js";
+import type { Conversation, ConversationEvent, ConversationEventKind, ConversationMessage, ConversationStore, TaskProposal } from "../core/conversations.js";
 
 /** Operator choices of an existing database, read without migrating or writing to it. */
 export function readProviderPreferences(databasePath: string): Map<string, ProviderPreferences> {
@@ -36,7 +37,7 @@ export function readProviderPreferences(databasePath: string): Map<string, Provi
 }
 
 /** SQLite persistence for the local Control Room. Database paths normally live under .eleazar/. */
-export class SqliteControlRoomStore implements ControlRoomStore {
+export class SqliteControlRoomStore implements ControlRoomStore, ConversationStore {
   readonly #db: Database.Database;
   #closed = false;
 
@@ -72,6 +73,10 @@ export class SqliteControlRoomStore implements ControlRoomStore {
       const item = row as Row;
       return mapProject(row, this.#directoriesFor(stringValue(item, "id")));
     }).filter(isPresent);
+  }
+  setProjectAutoDelegate(id: string, autoDelegate: boolean): LocalProject | null {
+    this.#db.prepare("UPDATE projects SET auto_delegate = ? WHERE id = ?").run(autoDelegate ? 1 : 0, id);
+    return this.getProject(id);
   }
   setProjectIsolation(id: string, isolation: LocalProject["isolation"]): LocalProject | null {
     this.#db.prepare("UPDATE projects SET isolation = ? WHERE id = ?").run(isolation, id);
@@ -548,8 +553,17 @@ export class SqliteControlRoomStore implements ControlRoomStore {
         kind TEXT, priority TEXT NOT NULL, project_id TEXT REFERENCES projects(id), created_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS provider_settings (provider_id TEXT PRIMARY KEY, enabled INTEGER NOT NULL, automatic INTEGER NOT NULL,
         executable_path TEXT, default_model TEXT, updated_at TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS conversations (id TEXT PRIMARY KEY, title TEXT NOT NULL, project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS conversation_messages (id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        role TEXT NOT NULL, mode TEXT NOT NULL, kind TEXT NOT NULL, content TEXT NOT NULL, proposals_json TEXT NOT NULL DEFAULT '[]',
+        status TEXT NOT NULL, error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS conversation_messages_by_conversation ON conversation_messages(conversation_id, created_at);
+      CREATE TABLE IF NOT EXISTS conversation_events (conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, sequence INTEGER NOT NULL,
+        kind TEXT NOT NULL, payload_json TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY(conversation_id, sequence));
     `);
     this.#addColumnIfMissing("projects", "isolation", "TEXT NOT NULL DEFAULT 'worktree'");
+    this.#addColumnIfMissing("projects", "auto_delegate", "INTEGER NOT NULL DEFAULT 0");
     this.#addColumnIfMissing("provider_settings", "daily_token_budget", "INTEGER");
     this.#addColumnIfMissing("executions", "prompt", "TEXT");
     this.#addColumnIfMissing("tasks", "dispatch_lease", "TEXT");
@@ -636,6 +650,61 @@ export class SqliteControlRoomStore implements ControlRoomStore {
         AND NOT EXISTS (SELECT 1 FROM task_directory_scopes scope WHERE scope.task_id = tasks.id)`);
   }
 
+  createConversation(conversation: Conversation): void {
+    this.#db.prepare("INSERT INTO conversations (id, title, project_id, created_at, updated_at) VALUES (@id, @title, @projectId, @createdAt, @updatedAt)").run(conversation);
+  }
+  getConversation(id: string): Conversation | null { return mapConversation(this.#db.prepare("SELECT * FROM conversations WHERE id = ?").get(id)); }
+  listConversations(): Conversation[] {
+    return this.#db.prepare("SELECT * FROM conversations ORDER BY updated_at DESC").all().map(mapConversation).filter(isPresent);
+  }
+  updateConversation(conversation: Conversation): void {
+    this.#db.prepare("UPDATE conversations SET title = @title, project_id = @projectId, updated_at = @updatedAt WHERE id = @id").run(conversation);
+  }
+  deleteConversation(id: string): void {
+    this.#db.transaction(() => {
+      this.#db.prepare("DELETE FROM conversation_events WHERE conversation_id = ?").run(id);
+      this.#db.prepare("DELETE FROM conversation_messages WHERE conversation_id = ?").run(id);
+      this.#db.prepare("DELETE FROM conversations WHERE id = ?").run(id);
+    })();
+  }
+  saveConversationMessage(message: ConversationMessage): void {
+    this.#db.prepare(`INSERT INTO conversation_messages (id, conversation_id, role, mode, kind, content, proposals_json, status, error, created_at, updated_at)
+      VALUES (@id, @conversationId, @role, @mode, @kind, @content, @proposalsJson, @status, @error, @createdAt, @updatedAt)
+      ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, content = excluded.content, proposals_json = excluded.proposals_json,
+        status = excluded.status, error = excluded.error, updated_at = excluded.updated_at`)
+      .run({ id: message.id, conversationId: message.conversationId, role: message.role, mode: message.mode, kind: message.kind, content: message.content,
+        proposalsJson: JSON.stringify(message.proposals), status: message.status, error: message.error, createdAt: message.createdAt, updatedAt: message.updatedAt });
+  }
+  getConversationMessage(id: string): ConversationMessage | null {
+    return mapConversationMessage(this.#db.prepare("SELECT * FROM conversation_messages WHERE id = ?").get(id));
+  }
+  listConversationMessages(conversationId: string): ConversationMessage[] {
+    return this.#db.prepare("SELECT * FROM conversation_messages WHERE conversation_id = ? ORDER BY created_at, rowid").all(conversationId).map(mapConversationMessage).filter(isPresent);
+  }
+  appendConversationEvent(conversationId: string, kind: ConversationEventKind, payload: Record<string, unknown>, createdAt: string): ConversationEvent {
+    return this.#db.transaction(() => {
+      const row = this.#db.prepare("SELECT COALESCE(MAX(sequence), 0) AS last FROM conversation_events WHERE conversation_id = ?").get(conversationId) as { last: number };
+      const sequence = row.last + 1;
+      this.#db.prepare("INSERT INTO conversation_events (conversation_id, sequence, kind, payload_json, created_at) VALUES (?, ?, ?, ?, ?)")
+        .run(conversationId, sequence, kind, JSON.stringify(payload), createdAt);
+      return { conversationId, sequence, id: `${conversationId}:${sequence}`, kind, payload, createdAt };
+    })();
+  }
+  listConversationEvents(conversationId: string, afterSequence = 0): ConversationEvent[] {
+    return this.#db.prepare("SELECT * FROM conversation_events WHERE conversation_id = ? AND sequence > ? ORDER BY sequence").all(conversationId, afterSequence).map((row) => {
+      const item = row as Row;
+      const id = stringValue(item, "conversation_id"); const sequence = Number(item.sequence);
+      return { conversationId: id, sequence, id: `${id}:${sequence}`, kind: stringValue(item, "kind") as ConversationEventKind,
+        payload: JSON.parse(stringValue(item, "payload_json")) as Record<string, unknown>, createdAt: stringValue(item, "created_at") };
+    });
+  }
+  lastConversationEventSequence(conversationId: string): number {
+    return (this.#db.prepare("SELECT COALESCE(MAX(sequence), 0) AS last FROM conversation_events WHERE conversation_id = ?").get(conversationId) as { last: number }).last;
+  }
+  failStreamingConversationMessages(reason: string, at: string): number {
+    return this.#db.prepare("UPDATE conversation_messages SET status = 'failed', error = ?, updated_at = ? WHERE status = 'streaming'").run(reason, at).changes;
+  }
+
   #addColumnIfMissing(table: "projects" | "tasks" | "executions" | "task_transitions" | "provider_settings", column: string, definition: string): void {
     const columns = this.#db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
     if (!columns.some((item) => item.name === column)) this.#db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
@@ -647,9 +716,25 @@ const isPresent = <T>(value: T | null): value is T => value !== null;
 const stringValue = (row: Row, key: string): string => String(row[key]);
 const nullableString = (row: Row, key: string): string | null => row[key] === null ? null : String(row[key]);
 
+function mapConversation(row: unknown): Conversation | null {
+  if (!row) return null;
+  const item = row as Row;
+  return { id: stringValue(item, "id"), title: stringValue(item, "title"), projectId: nullableString(item, "project_id"),
+    createdAt: stringValue(item, "created_at"), updatedAt: stringValue(item, "updated_at") };
+}
+function mapConversationMessage(row: unknown): ConversationMessage | null {
+  if (!row) return null;
+  const item = row as Row;
+  let proposals: TaskProposal[] = [];
+  try { const parsed: unknown = JSON.parse(stringValue(item, "proposals_json")); if (Array.isArray(parsed)) proposals = parsed as TaskProposal[]; } catch { proposals = []; }
+  return { id: stringValue(item, "id"), conversationId: stringValue(item, "conversation_id"), role: stringValue(item, "role") as ConversationMessage["role"],
+    mode: stringValue(item, "mode") as ConversationMessage["mode"], kind: stringValue(item, "kind") as ConversationMessage["kind"], content: stringValue(item, "content"),
+    proposals, status: stringValue(item, "status") as ConversationMessage["status"], error: nullableString(item, "error"),
+    createdAt: stringValue(item, "created_at"), updatedAt: stringValue(item, "updated_at") };
+}
 function mapProject(row: unknown, directories: LocalProjectDirectory[]): LocalProject | null {
   if (!row) return null; const item = row as Row;
-  return { id: stringValue(item, "id"), name: stringValue(item, "name"), path: stringValue(item, "path"), directories, isolation: item.isolation === "direct" ? "direct" : "worktree", createdAt: stringValue(item, "created_at") };
+  return { id: stringValue(item, "id"), name: stringValue(item, "name"), path: stringValue(item, "path"), directories, isolation: item.isolation === "direct" ? "direct" : "worktree", autoDelegate: item.auto_delegate === 1, createdAt: stringValue(item, "created_at") };
 }
 function mapDirectory(row: unknown): LocalProjectDirectory | null {
   if (!row) return null; const item = row as Row;

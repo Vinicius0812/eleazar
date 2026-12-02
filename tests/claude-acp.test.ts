@@ -50,6 +50,15 @@ describe("Claude ACP stdio", () => {
     expect(permission).not.toHaveBeenCalled();
   });
 
+  it("opens a read-only chat session (Read, Glob, Grep) and grants no permission", async () => {
+    const permission = vi.fn(() => "allow");
+    const result = await client().run({ cwd: process.cwd(), prompt: "CHAT", tools: "read", onPermission: permission });
+    expect(result).toMatchObject({ status: "success", response: "Claude partial denied" });
+    expect(permission).not.toHaveBeenCalled();
+    const codex = new CodexAcpClient({ entryPath: "unused", resolveRuntime: async () => { throw new Error("must not launch"); } });
+    expect(await codex.run({ cwd: process.cwd(), prompt: "private", tools: "read" })).toMatchObject({ status: "error", error: expect.stringContaining("somente leitura") });
+  });
+
   it("fails closed for ACP providers without a tool-free policy before starting a process", async () => {
     const resolveRuntime = vi.fn(async () => { throw new Error("must not launch"); });
     const codex = new CodexAcpClient({ entryPath: "unused", resolveRuntime });

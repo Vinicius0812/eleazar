@@ -41,11 +41,11 @@ export function readableSummary(summary: string | null | undefined): string | nu
 }
 
 export function readableRunSummary(summary: string | null): string {
-  return readableSummary(summary) ?? "O provedor não retornou detalhes adicionais.";
+  return readableSummary(summary) ?? "O agente não retornou detalhes adicionais.";
 }
 
 export function readableProviderMessage(summary: string | null): string {
-  return readableSummary(summary) ?? "O provedor nao retornou detalhes. Abra a tarefa e consulte os logs persistidos.";
+  return readableSummary(summary) ?? "O agente não retornou detalhes. Abra a tarefa e consulte os registros.";
 }
 
 /**
@@ -56,12 +56,12 @@ export function readableProviderMessage(summary: string | null): string {
 export function failureHint(summary: string | null, transport?: "acp" | "legacy" | null): string {
   if (/requires a newer version of codex|vers[aã]o mais nova.*codex/i.test(readableRunSummary(summary))) {
     if (transport === "acp") {
-      return "Verifique e atualize o runtime do Codex que o Eleazar usa (versão e origem em \"Detalhes do runtime\" no diálogo Executar) e reinicie o Control Room. Depois, confira o diagnóstico com `npm run doctor`.";
+      return "Verifique e atualize o Codex que o Eleazar usa (a versão aparece em \"Opções avançadas\" ao executar) e reinicie o Control Room. Depois, confira o diagnóstico com `npm run doctor`.";
     }
     if (transport === "legacy") {
       return "Atualize o pacote @openai/codex-sdk usado pelo Eleazar e reinicie o Control Room; atualizar apenas o CLI global pode não atualizar o binário chamado pelo SDK.";
     }
-    return "O Codex usado nesta execução está desatualizado. Rode `npm run doctor` para ver a versão efetiva, atualize o runtime indicado e reinicie o Control Room.";
+    return "O Codex usado nesta rodada está desatualizado. Rode `npm run doctor` para ver a versão efetiva, atualize o programa indicado e reinicie o Control Room.";
   }
-  return "Consulte a mensagem e o log abaixo antes de reenfileirar a tarefa.";
+  return "Veja a mensagem e o registro abaixo antes de tentar de novo.";
 }

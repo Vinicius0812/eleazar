@@ -92,8 +92,11 @@ export interface AgentRunRequest {
   editPolicy?: EditPolicy;
   /** Provisioned by the host store, never accepted from a client execution payload. */
   managedWorktreeRoots?: readonly string[];
-  /** Text-only helpers must fail closed when a provider cannot disable its tools. */
-  tools?: "deny";
+  /**
+   * Text-only helpers (`deny`) and the read-only chat (`read`: Read, Glob, Grep) must fail closed when
+   * a provider cannot restrict its tools. Neither ever grants a permission.
+   */
+  tools?: "deny" | "read";
   prompt: string;
   cwd: string;
   model?: string;

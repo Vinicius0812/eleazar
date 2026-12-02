@@ -11,7 +11,7 @@ export interface TokenUsage { input?: number; output?: number; thinking?: number
 export interface ProjectDirectory { id: string; name: string; path: string; createdAt: string; isGitRepository: boolean; }
 /** Where agents work: an isolated worktree per task, or the project's own folders. */
 export type ProjectIsolation = "worktree" | "direct";
-export interface Project { id: string; name: string; path: string; directories: ProjectDirectory[]; isolation: ProjectIsolation; createdAt: string; }
+export interface Project { id: string; name: string; path: string; directories: ProjectDirectory[]; isolation: ProjectIsolation; autoDelegate?: boolean; createdAt: string; }
 export interface Task { id: string; projectId: string; targetDirectoryId: string | null; directoryIds: string[]; usesWorktree: boolean; title: string; prompt: string; priority: Priority; status: TaskStatus; kind: string; worktreePath: string | null; branch?: string | null; dispatchLease?: string | null; comparisonId?: string | null; pinnedAt?: string | null; agentProfileId?: string | null; skillIds?: string[]; createdAt: string; updatedAt: string; }
 export type SkillSource = "eleazar" | "claude" | "codex";
 /** Instructions in the SKILL.md format; they travel in the prompt, so any provider can follow them. */
@@ -71,7 +71,8 @@ export interface TaskOutboundAction { id: string; taskId: string; kind: Outbound
 /** Last known pull request of one task directory, as read from GitHub by the local host. */
 export interface TaskPullRequest { taskId: string; directoryId: string; headBranch: string; number: number; url: string; title: string; state: "open" | "closed" | "merged"; isDraft: boolean; reviewDecision: "approved" | "changes_requested" | "review_required" | null; mergeable: "mergeable" | "conflicting" | "unknown"; checks: { total: number; passed: number; failed: number; pending: number; failing: string[] }; fetchedAt: string; }
 export interface PullRequestRefresh { pullRequests: TaskPullRequest[]; warnings: string[]; }
-export interface OutboundActionInput { kind: OutboundActionKind; title?: string; body?: string; directoryId?: string; files?: string[]; expectedBranch?: string; }
+/** `confirmed`: sent from the review screen, so the host records and runs it in one step. */
+export interface OutboundActionInput { kind: OutboundActionKind; title?: string; body?: string; directoryId?: string; files?: string[]; expectedBranch?: string; confirmed?: boolean; }
 export type DirectPublishingDirectory = import("../../../../src/core/control-room.js").DirectPublishingDirectory;
 export interface Approval { id: string; taskId: string; title: string; description: string; action: string; }
 export interface Alert { id: string; level: "warning" | "info" | "error"; title: string; message: string; }
@@ -93,7 +94,12 @@ export interface ComparisonStart { comparisonId: string; tasks: Task[]; errors: 
 /** A request the operator runs often, saved to start new tasks from it. */
 export interface TaskTemplate { id: string; name: string; title: string; prompt: string; kind: string | null; priority: Priority; projectId: string | null; createdAt: string; }
 export interface TaskTemplateInput { name: string; title?: string; prompt: string; kind?: string; priority?: Priority; projectId?: string; }
-export interface CreateTaskInput { projectId: string; targetDirectoryId: string; directoryIds: string[]; title: string; prompt: string; priority: Priority; kind?: string; agentProfileId?: string; skillIds?: string[]; }
+/** "Criar e executar": who runs the new task right away (`auto` or a provider id) and how edits are approved. */
+export interface TaskExecuteRequest { provider: ExecutionProvider; model?: string; editPolicy?: EditPolicy; }
+/** A task just created; `executionError` says why it was created but not started. */
+export type CreatedTask = Task & { executionError?: string };
+/** `scopeConfirmed`: the operator picked the folders in the form, so several folders need no second approval. */
+export interface CreateTaskInput { projectId: string; targetDirectoryId: string; directoryIds: string[]; title: string; prompt: string; priority: Priority; kind?: string; agentProfileId?: string; skillIds?: string[]; scopeConfirmed?: boolean; }
 /** `auto` or a registered provider id. */
 export type ExecutionProvider = string;
 export type ExplorerChangeKind = "added" | "modified" | "deleted" | "renamed" | "untracked";
@@ -113,7 +119,32 @@ export interface TerminalEvent { sessionId: string; sequence: number; id: string
 export interface TerminalStreamOptions { afterId?: string | undefined; signal: AbortSignal; onEvent(event: TerminalEvent): void; }
 
 export type { CommitSuggestion } from "../../../../src/core/commit-message.js";
+
+/** Main chat (mirror of src/core/conversations.ts). "chat" only reads files; "coordinator" proposes tasks. */
+export type ConversationMode = "chat" | "coordinator";
+export interface Conversation { id: string; title: string; projectId: string | null; createdAt: string; updatedAt: string; }
+export interface TaskProposal { id: string; projectId: string; targetDirectoryId: string; directoryIds: string[]; title: string; prompt: string; agent: string; status: "proposed" | "executed" | "dismissed"; taskId: string | null; }
+export interface ConversationMessage { id: string; conversationId: string; role: "user" | "assistant"; mode: ConversationMode; kind: "text" | "proposals" | "redirect"; content: string; proposals: TaskProposal[]; status: "streaming" | "done" | "failed" | "cancelled"; error: string | null; createdAt: string; updatedAt: string; }
+export interface ConversationDetail { conversation: Conversation; messages: ConversationMessage[]; active: boolean; lastEventId: string | null; }
+export interface ConversationEvent { conversationId: string; sequence: number; id: string; kind: "message" | "chunk" | "updated"; payload: { message?: ConversationMessage; messageId?: string; text?: string }; createdAt: string; }
+export interface ConversationStreamOptions { afterId?: string | undefined; signal: AbortSignal; onEvent(event: ConversationEvent): void; }
+export interface ProposalExecution { message: ConversationMessage; task: CreatedTask; executionError?: string; }
 export interface ControlRoomClient {
+  listConversations(): Promise<Conversation[]>;
+  createConversation(input?: { title?: string; projectId?: string }): Promise<Conversation>;
+  getConversation(conversationId: string): Promise<ConversationDetail>;
+  sendConversationMessage(conversationId: string, text: string, mode: ConversationMode): Promise<{ user: ConversationMessage; assistant: ConversationMessage }>;
+  /** Resolves when the stream ends; rejects on network/HTTP failure or abort. */
+  streamConversationEvents(conversationId: string, options: ConversationStreamOptions): Promise<void>;
+  cancelConversation(conversationId: string): Promise<void>;
+  deleteConversation(conversationId: string): Promise<void>;
+  /** Sends the request behind a redirect card to the coordinator, with the conversation as context. */
+  redirectConversation(conversationId: string, messageId: string): Promise<{ user: ConversationMessage; assistant: ConversationMessage }>;
+  /** Executar on a proposal card: creates and starts the task (the same action as Criar e executar). */
+  executeProposal(conversationId: string, proposalId: string, options?: { provider?: string }): Promise<ProposalExecution>;
+  dismissProposal(conversationId: string, proposalId: string): Promise<ConversationMessage>;
+  /** Ajustar: ties the card to the task the operator created from the detailed form. */
+  linkProposal(conversationId: string, proposalId: string, taskId: string): Promise<ConversationMessage>;
   suggestCommit(taskId: string): Promise<import("../../../../src/core/commit-message.js").CommitSuggestion>;
   getSnapshot(): Promise<ControlRoomSnapshot>;
   getExecutionDetail(executionId: string): Promise<ExecutionDetail>;
@@ -123,8 +154,11 @@ export interface ControlRoomClient {
   updateProvider(provider: string, patch: ProviderPreferencesPatch): Promise<ProviderStatus[]>;
   registerProject(input: RegisterProjectInput): Promise<Project>;
   updateProjectIsolation(projectId: string, isolation: ProjectIsolation): Promise<Project>;
+  /** "Delegar sem perguntar" for the coordinator's proposals in this project. */
+  updateProjectAutoDelegate(projectId: string, autoDelegate: boolean): Promise<Project>;
   updateProject(projectId: string, input: UpdateProjectInput): Promise<Project>;
-  createTask(input: CreateTaskInput): Promise<Task>;
+  /** With `execute`, the host also starts the task (Criar e executar) and answers once it is claimed. */
+  createTask(input: CreateTaskInput, execute?: TaskExecuteRequest | null): Promise<CreatedTask>;
   getProviderConfig(provider: AcpProvider, directoryId: string): Promise<ProviderConfig>;
   getCodexConfig(directoryId: string): Promise<CodexConfig>;
   executeTask(taskId: string, provider: ExecutionProvider, options?: ExecuteOptions): Promise<Task>;

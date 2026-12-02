@@ -18,7 +18,37 @@ export function createHttpControlRoomClient(baseUrl = apiBase): ControlRoomClien
     if (!response.ok) throw Object.assign(new Error(errorMessage(body, response.status)), { status: response.status });
     return body as T;
   }
+  const conversation = (id: string) => `/conversations/${encodeURIComponent(id)}`;
   return {
+    listConversations() { return request<import("./contracts.js").Conversation[]>("/conversations"); },
+    createConversation(input = {}) { return request<import("./contracts.js").Conversation>("/conversations", { method: "POST", body: JSON.stringify(input) }); },
+    getConversation(id) { return request<import("./contracts.js").ConversationDetail>(conversation(id)); },
+    sendConversationMessage(id, text, mode) { return request(`${conversation(id)}/messages`, { method: "POST", body: JSON.stringify({ text, mode }) }); },
+    async cancelConversation(id) { await request<unknown>(`${conversation(id)}/cancel`, { method: "POST", body: "{}" }); },
+    async deleteConversation(id) { await request<unknown>(`${conversation(id)}/delete`, { method: "POST", body: "{}" }); },
+    redirectConversation(id, messageId) { return request(`${conversation(id)}/messages/${encodeURIComponent(messageId)}/redirect`, { method: "POST", body: "{}" }); },
+    executeProposal(id, proposalId, options = {}) { return request(`${conversation(id)}/proposals/${encodeURIComponent(proposalId)}/execute`, { method: "POST", body: JSON.stringify(options) }); },
+    dismissProposal(id, proposalId) { return request(`${conversation(id)}/proposals/${encodeURIComponent(proposalId)}/dismiss`, { method: "POST", body: "{}" }); },
+    linkProposal(id, proposalId, taskId) { return request(`${conversation(id)}/proposals/${encodeURIComponent(proposalId)}/link`, { method: "POST", body: JSON.stringify({ taskId }) }); },
+    async streamConversationEvents(id, options) {
+      const headers: Record<string, string> = { accept: "text/event-stream" };
+      if (options.afterId) headers["last-event-id"] = options.afterId;
+      const response = await fetch(`${baseUrl}${conversation(id)}/events`, { headers, signal: options.signal });
+      if (!response.ok) throw new Error(errorMessage(await response.json().catch(() => ({})), response.status));
+      if (!response.body) throw new Error("A API local nao retornou um fluxo de eventos.");
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      const parser = createSseParser<import("./contracts.js").ConversationEvent>(isConversationEvent);
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          for (const event of parser.push(decoder.decode(value, { stream: true }))) options.onEvent(event);
+        }
+      } finally {
+        await reader.cancel().catch(() => undefined);
+      }
+    },
     suggestCommit(taskId: string) {
       return request<import("./contracts.js").CommitSuggestion>(`/tasks/${encodeURIComponent(taskId)}/commit-suggestion`, { method: "POST", body: "{}" });
     },
@@ -39,12 +69,12 @@ export function createHttpControlRoomClient(baseUrl = apiBase): ControlRoomClien
       const failedRuns = snapshot.executions.filter((run) => run.status === "failed");
       const pendingActions = (snapshot.actions ?? []).filter((action) => action.status === "pending");
       const alerts = [
-        ...(approvals.length ? [{ id: "waiting-approval", level: "warning" as const, title: "Decisao pendente", message: `${approvals.length} tarefa(s) aguardam revisao.` }] : []),
-        ...(pendingActions.length ? [{ id: "pending-actions", level: "warning" as const, title: "Publicacao pendente", message: `${pendingActions.length} commit, push ou pull request aguarda(m) a sua aprovacao na tarefa.` }] : []),
+        ...(approvals.length ? [{ id: "waiting-approval", level: "warning" as const, title: "Pastas aguardando aprovação", message: `${approvals.length} tarefa(s) aguardam a sua aprovação.` }] : []),
+        ...(pendingActions.length ? [{ id: "pending-actions", level: "warning" as const, title: "Entrega pendente", message: `${pendingActions.length} commit, push ou pull request aguarda(m) a sua aprovação na tarefa.` }] : []),
         ...failedRuns.map((run) => ({
           id: `failed-${run.id}`,
           level: "error" as const,
-          title: `Execucao falhou${run.provider ? ` no ${run.provider}` : ""}`,
+          title: `Parou com erro${run.provider ? ` no ${run.provider}` : ""}`,
           message: readableProviderMessage(run.summary)
         }))
       ];
@@ -119,13 +149,17 @@ export function createHttpControlRoomClient(baseUrl = apiBase): ControlRoomClien
     registerProject(input: RegisterProjectInput) { return request<Project>("/projects", { method: "POST", body: JSON.stringify(input) }); },
     updateProject(projectId, input) { return request<Project>(`/projects/${encodeURIComponent(projectId)}/update`, { method: "POST", body: JSON.stringify(input) }); },
     updateProjectIsolation(projectId, isolation) { return request<Project>(`/projects/${encodeURIComponent(projectId)}/settings`, { method: "POST", body: JSON.stringify({ isolation }) }); },
-    createTask(input: CreateTaskInput) { return request<Task>("/tasks", { method: "POST", body: JSON.stringify(input) }); },
+    updateProjectAutoDelegate(projectId, autoDelegate) { return request<Project>(`/projects/${encodeURIComponent(projectId)}/settings`, { method: "POST", body: JSON.stringify({ autoDelegate }) }); },
+    createTask(input: CreateTaskInput, execute) {
+      return request<import("./contracts.js").CreatedTask>("/tasks", { method: "POST", body: JSON.stringify(execute ? { ...input, execute } : input) });
+    },
     getProviderConfig(provider: AcpProvider, directoryId: string) { return request<ProviderConfig>(`/providers/${provider}/config?directoryId=${encodeURIComponent(directoryId)}`); },
     getCodexConfig(directoryId: string) { return request<CodexConfig>(`/providers/codex/config?directoryId=${encodeURIComponent(directoryId)}`); },
     executeTask(taskId: string, provider: ExecutionProvider, options?: ExecuteOptions) {
       const body: Record<string, string> = { provider };
       if (options?.model) body.model = options.model;
       if (options?.sessionId) body.sessionId = options.sessionId;
+      if (options?.editPolicy) body.editPolicy = options.editPolicy;
       return request<Task>(`/tasks/${encodeURIComponent(taskId)}/execute`, { method: "POST", body: JSON.stringify(body) });
     },
     async cancelExecution(executionId) { await request<unknown>(`/executions/${encodeURIComponent(executionId)}/cancel`, { method: "POST", body: "{}" }); },
@@ -206,6 +240,10 @@ function errorMessage(body: unknown, status: number): string {
  */
 function isExecutionEvent(item: unknown): item is ExecutionEvent {
   const event = item as Partial<ExecutionEvent> | null;
+  return Boolean(event && typeof event.id === "string" && typeof event.kind === "string" && typeof event.sequence === "number" && event.payload && typeof event.payload === "object");
+}
+function isConversationEvent(item: unknown): item is import("./contracts.js").ConversationEvent {
+  const event = item as { id?: unknown; kind?: unknown; sequence?: unknown; payload?: unknown } | null;
   return Boolean(event && typeof event.id === "string" && typeof event.kind === "string" && typeof event.sequence === "number" && event.payload && typeof event.payload === "object");
 }
 function isTerminalEvent(item: unknown): item is TerminalEvent {

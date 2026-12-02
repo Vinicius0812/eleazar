@@ -29,6 +29,11 @@ export interface LocalProject {
   directories: LocalProjectDirectory[];
   /** Plain folders always run in place, whatever this says. */
   isolation: ProjectIsolation;
+  /**
+   * "Delegar sem perguntar": the coordinator's proposals for this project start right away instead
+   * of waiting for Executar on the card. Off unless the operator turns it on.
+   */
+  autoDelegate?: boolean;
   createdAt: string;
 }
 
@@ -369,6 +374,11 @@ export interface NewTask {
   comparisonId?: string;
   agentProfileId?: string;
   skillIds?: readonly string[];
+  /**
+   * The operator chose these folders themselves (in the task form or on a coordinator card), so a
+   * scope with several folders goes straight to the queue instead of waiting for a second approval.
+   */
+  scopeConfirmed?: boolean;
 }
 
 /** Where a skill came from. Imported ones keep the original file untouched; the Eleazar works on its own copy. */
@@ -435,6 +445,7 @@ export interface ControlRoomStore {
   getProject(id: string): LocalProject | null;
   listProjects(): LocalProject[];
   setProjectIsolation(id: string, isolation: ProjectIsolation): LocalProject | null;
+  setProjectAutoDelegate(id: string, autoDelegate: boolean): LocalProject | null;
   /** Replaces name, isolation and the ordered directory list in one transaction. */
   updateProject(project: LocalProject): LocalProject | null;
   /** True when a task scope, worktree or recorded file still points at the directory. */

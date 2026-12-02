@@ -123,6 +123,54 @@ describe("Control Room task executor", () => {
     }
   });
 
+  it("cria e executa em um passo pela API, e devolve o motivo quando a execucao nao comeca", async () => {
+    const { service, store } = await fixture();
+    const project = service.registerProject({ name: "Core", path: process.cwd() });
+    const runner = fakeRunner({ provider: "claude", status: "success", response: "Feito.", durationMs: 1 });
+    const run = vi.spyOn(runner, "run");
+    const executor = new ControlRoomTaskExecutor(service, runner, acpRegistry());
+    const server = createControlRoomServer(service, executor);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("Endereço local indisponível");
+      const create = (body: object) => fetch(`http://127.0.0.1:${address.port}/api/control-room/tasks`, {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body)
+      });
+      const response = await create({ projectId: project.id, title: "Planejar", prompt: "Planeje a etapa", kind: "planning", execute: { provider: "claude", editPolicy: "review" } });
+      expect(response.status).toBe(201);
+      const task = await response.json() as { id: string; status: string; executionError?: string };
+      expect(task.executionError).toBeUndefined();
+      expect(task.status).not.toBe("queued");
+      await settle(store, task.id);
+      expect(run).toHaveBeenCalledWith(expect.objectContaining({ editPolicy: "review" }), "claude");
+      expect(store.listExecutions(task.id)).toMatchObject([{ provider: "claude", status: "completed" }]);
+
+      // Only saved: the old behaviour, without `execute`.
+      const saved = await (await create({ projectId: project.id, title: "Depois", prompt: "Faça depois" })).json() as { id: string; status: string };
+      expect(saved.status).toBe("queued");
+      expect(store.listExecutions(saved.id)).toHaveLength(0);
+      expect((await create({ projectId: project.id, title: "X", prompt: "Y", execute: "sim" })).status).toBe(400);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      store.close();
+    }
+  });
+
+  it("cria a tarefa mesmo quando nenhum agente pode executa-la e explica o motivo", async () => {
+    const { service, store } = await fixture();
+    try {
+      const project = service.registerProject({ name: "Core", path: process.cwd() });
+      const route = vi.fn<ControlRoomTaskRunner["router"]["route"]>().mockResolvedValue({ selected: null, taskKind: "review", candidates: [] });
+      const executor = new ControlRoomTaskExecutor(service, { router: { route }, run: vi.fn<ControlRoomTaskRunner["run"]>() }, acpRegistry());
+      const result = await executor.createAndStart({ projectId: project.id, title: "Revisar", prompt: "Revise o texto." });
+      expect(result.executionError).toContain("Nenhum provedor ativo");
+      expect(store.getTask(result.task.id)).toMatchObject({ status: "queued", dispatchLease: null });
+    } finally {
+      store.close();
+    }
+  });
+
   it("mantém a tarefa na fila quando a autenticação impede escolher Claude", async () => {
     const { service, store } = await fixture();
     try {

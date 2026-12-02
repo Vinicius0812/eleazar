@@ -30,20 +30,20 @@ describe("run message normalization", () => {
 
   it("gives transport-aware advice for an outdated Codex and a safe default otherwise", () => {
     const outdated = '{"detail":"This model requires a newer version of Codex"}';
-    expect(failureHint(outdated, "acp")).toContain("Detalhes do runtime");
+    expect(failureHint(outdated, "acp")).toContain("Opções avançadas");
     expect(failureHint(outdated, "acp")).not.toContain("codex-sdk");
     expect(failureHint(outdated, "legacy")).toContain("@openai/codex-sdk");
     const unknown = failureHint(outdated);
     expect(unknown).toContain("npm run doctor");
     expect(unknown).not.toContain("codex-sdk");
     expect(failureHint(outdated, null)).toBe(unknown);
-    expect(failureHint("falha qualquer", "legacy")).toBe("Consulte a mensagem e o log abaixo antes de reenfileirar a tarefa.");
+    expect(failureHint("falha qualquer", "legacy")).toBe("Veja a mensagem e o registro abaixo antes de tentar de novo.");
   });
 
   it("uses distinct fallbacks only when there is no content", () => {
     expect(readableSummary(null)).toBeNull();
     expect(readableSummary("   ")).toBeNull();
     expect(readableRunSummary(null)).toContain("não retornou detalhes adicionais");
-    expect(readableProviderMessage("")).toContain("logs persistidos");
+    expect(readableProviderMessage("")).toContain("consulte os registros");
   });
 });

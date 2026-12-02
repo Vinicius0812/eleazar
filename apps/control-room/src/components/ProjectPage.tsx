@@ -1,5 +1,5 @@
 import { useMemo, type ReactNode } from "react";
-import { FolderTree, ListTodo, Pin, Plus, TerminalSquare } from "lucide-react";
+import { FolderTree, ListTodo, MessageSquare, Pin, Plus, TerminalSquare } from "lucide-react";
 
 import { AgentGlyph } from "./AgentGlyph.js";
 import { ProjectIcon } from "./ProjectIcon.js";
@@ -7,18 +7,23 @@ import { FileExplorerPage, projectExplorerSource, type FileExplorerLocation } fr
 import { pinnedFirst, relativeTime, type BoardCard } from "../services/board.js";
 import type { ControlRoomClient, Project } from "../services/contracts.js";
 
-export type ProjectSection = "tasks" | "files" | "terminal";
+export type ProjectSection = "tasks" | "chat" | "files" | "terminal";
 
-/** `#/projects/:id`, `#/projects/:id/files?directory=…&path=…` or `#/projects/:id/terminal`. */
-export function projectRoute(hash: string): ({ projectId: string; section: ProjectSection } & FileExplorerLocation) | null {
+/**
+ * `#/projects/:id`, `#/projects/:id/chat[/:conversationId]`, `#/projects/:id/files?directory=…&path=…`
+ * or `#/projects/:id/terminal`.
+ */
+export function projectRoute(hash: string): ({ projectId: string; section: ProjectSection; conversationId?: string } & FileExplorerLocation) | null {
   const [route, query = ""] = hash.replace(/^#\/?/, "").split("?");
   const [page, id, section, ...rest] = (route ?? "").split("/");
-  if (page !== "projects" || !id || rest.length) return null;
-  if (section !== undefined && section !== "files" && section !== "terminal") return null;
+  if (page !== "projects" || !id) return null;
+  if (section !== undefined && section !== "files" && section !== "terminal" && section !== "chat") return null;
+  if (rest.length > (section === "chat" ? 1 : 0)) return null;
   try {
     const params = new URLSearchParams(query);
     const directoryId = params.get("directory"); const path = params.get("path");
-    return { projectId: decodeURIComponent(id), section: section ?? "tasks", ...(directoryId ? { directoryId } : {}), ...(path ? { path } : {}) };
+    return { projectId: decodeURIComponent(id), section: section ?? "tasks", ...(rest[0] ? { conversationId: decodeURIComponent(rest[0]) } : {}),
+      ...(directoryId ? { directoryId } : {}), ...(path ? { path } : {}) };
   } catch { return null; }
 }
 
@@ -33,12 +38,15 @@ export function projectHash(projectId: string, section: ProjectSection = "tasks"
 
 const sections: ReadonlyArray<{ id: ProjectSection; label: string; icon: typeof ListTodo }> = [
   { id: "tasks", label: "Tarefas", icon: ListTodo },
+  { id: "chat", label: "Chat", icon: MessageSquare },
   { id: "files", label: "Arquivos", icon: FolderTree },
   { id: "terminal", label: "Terminal", icon: TerminalSquare },
 ];
 
 /** One project: its folders, its tasks, a file explorer over its folders and a terminal in them. */
-export function ProjectPage({ client, project, cards, section, location, statusLabel, actions, terminal, taskActions, settings }: {
+export function ProjectPage({ client, project, cards, section, location, statusLabel, actions, terminal, chat, taskActions, settings }: {
+  /** Content of the Chat section: a chat with this project pinned in its context. */
+  chat?: ReactNode;
   /** Project settings shown under the heading, such as where agents work. */
   settings?: ReactNode;
   client: ControlRoomClient;
@@ -109,6 +117,7 @@ export function ProjectPage({ client, project, cards, section, location, statusL
           initial={{ taskId: project.id, ...location }} onBack={() => undefined} hashFor={(next) => projectHash(project.id, "files", next)} />
       )}
       {section === "terminal" && terminal}
+      {section === "chat" && chat}
     </section>
   );
 }

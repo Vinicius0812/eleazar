@@ -7,12 +7,12 @@ import { TaskChangesSummary } from "./TaskChangesSummary.js";
 import { isLiveExecution, type ControlRoomClient, type LogEntry, type Run, type Task } from "../services/contracts.js";
 
 const statusCopy: Record<Task["status"], string> = {
-  queued: "A tarefa está pronta para ser executada. Confirme quando quiser começar.",
-  planning: "O Eleazar está preparando a execução. O agente ainda não começou.",
-  running: "A execução está em andamento. Esta página se atualiza enquanto o agente trabalha.",
-  waiting_approval: "Revise o escopo da tarefa para que ela possa voltar à fila.",
-  completed: "A execução foi concluída.",
-  failed: "Consulte o motivo da falha antes de tentar novamente.",
+  queued: "A tarefa está na fila. Execute quando quiser começar.",
+  planning: "O Eleazar está preparando a rodada. O agente ainda não começou.",
+  running: "O agente está trabalhando. Esta página se atualiza sozinha.",
+  waiting_approval: "Aprove as pastas da tarefa para que ela volte à fila.",
+  completed: "O agente terminou. Revise o resultado ou peça o próximo passo.",
+  failed: "Veja por que parou e tente de novo.",
   cancelled: "A tarefa foi cancelada.",
 };
 
@@ -42,8 +42,8 @@ export function TaskWorkspace({ client, onSessionChanged, task, statusLabel, pro
   if (view === "publish") {
     return publishing ? <>{publishing}</> : (
       <div className="empty task-publish-empty">
-        <strong>Nada para publicar por aqui</strong>
-        <p>Esta tarefa trabalha direto na pasta do projeto, sem branch própria. Commit, envio e pull request ficam disponíveis para tarefas em worktree.</p>
+        <strong>Nada para entregar por aqui</strong>
+        <p>Esta tarefa trabalha na própria pasta do projeto, sem branch própria. Commit, envio e pull request ficam disponíveis para tarefas em cópia separada.</p>
       </div>
     );
   }
@@ -66,10 +66,10 @@ export function TaskWorkspace({ client, onSessionChanged, task, statusLabel, pro
           <summary>Contexto da tarefa</summary>
           <dl>
             <div><dt>Projeto</dt><dd>{projectName}</dd></div>
-            <div><dt>Diretório-alvo</dt><dd>{directoryName}</dd></div>
-            {task.directoryIds.length > 1 && <div><dt>Escopo</dt><dd>{scopeNames}</dd></div>}
-            <div><dt>Isolamento</dt><dd>{task.branch ? <>Branch <code>{task.branch}</code> em worktree própria</> : "Direto na pasta, sem branch própria"}</dd></div>
-            {task.branch && task.worktreePath && <div><dt>Worktree</dt><dd><code>{task.worktreePath}</code></dd></div>}
+            <div><dt>Pasta principal</dt><dd>{directoryName}</dd></div>
+            {task.directoryIds.length > 1 && <div><dt>Pastas</dt><dd>{scopeNames}</dd></div>}
+            <div><dt>Onde trabalha</dt><dd>{task.branch ? <>Cópia separada na branch <code>{task.branch}</code></> : "Na própria pasta, sem branch própria"}</dd></div>
+            {task.branch && task.worktreePath && <div><dt>Cópia separada</dt><dd><code>{task.worktreePath}</code></dd></div>}
           </dl>
         </details>
       </article>
@@ -77,14 +77,14 @@ export function TaskWorkspace({ client, onSessionChanged, task, statusLabel, pro
       <article className="task-turn task-agent" aria-labelledby="task-agent-title">
         <div className="task-turn-heading">
           <Terminal size={17} aria-hidden="true" />
-          <h2 id="task-agent-title">Execução</h2>
+          <h2 id="task-agent-title">Andamento</h2>
           {showProvider && run?.provider && <span className="provider-tag">{run.provider}</span>}
         </div>
         <div className="task-progress" role="status" aria-label="Status da tarefa" aria-atomic="true">
           <span className={`status ${task.status}`}>{statusLabel}</span>
-          <p>{awaitsAcpDecision ? "O agente aguarda a sua decisão de permissão nesta sessão." : statusCopy[task.status]}</p>
+          <p>{awaitsAcpDecision ? "O agente espera a sua decisão sobre uma permissão." : statusCopy[task.status]}</p>
         </div>
-        {failure && <div className="task-failure"><strong>Motivo da falha</strong><p>{failure}</p></div>}
+        {failure && <div className="task-failure"><strong>Por que parou</strong><p>{failure}</p></div>}
         {showLog && latestLog && (
           <div className="task-agent-log">
             <strong>Último registro</strong>

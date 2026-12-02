@@ -146,6 +146,13 @@ export class ControlRoomService {
     return updated;
   }
 
+  /** "Delegar sem perguntar" for the coordinator's proposals in this project. */
+  setProjectAutoDelegate(projectId: string, autoDelegate: boolean): LocalProject {
+    const project = this.store.setProjectAutoDelegate(projectId, autoDelegate);
+    if (!project) throw Object.assign(new Error("Projeto nao encontrado."), { statusCode: 404 });
+    return project;
+  }
+
   /** Applies to the next runs. A task that already owns a worktree keeps working in it. */
   setProjectIsolation(projectId: string, isolation: ProjectIsolation): LocalProject {
     assertProjectIsolation(isolation);
@@ -182,7 +189,7 @@ export class ControlRoomService {
       targetDirectoryId,
       directoryIds,
       usesWorktree: false,
-      status: directoryIds.length > 1 ? "waiting_approval" : "queued",
+      status: directoryIds.length > 1 && !input.scopeConfirmed ? "waiting_approval" : "queued",
       worktreePath: null,
       dispatchLease: null,
       ...(input.comparisonId ? { comparisonId: input.comparisonId } : {}),

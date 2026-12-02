@@ -12,22 +12,22 @@ describe("placeTask", () => {
   it("coloca cada tarefa na raia que os fatos indicam", () => {
     expect(placeTask(task(), [])).toMatchObject({ place: "queued", fact: "Pronta para executar" });
     expect(placeTask(task({ status: "running", dispatchLease: "l" }), [run({ status: "running", finishedAt: null })])).toMatchObject({ place: "working", at });
-    expect(placeTask(task({ status: "completed" }), [run()])).toMatchObject({ place: "review", fact: "Turno concluído", at: "2026-01-01T00:05:00.000Z" });
-    expect(placeTask(task({ status: "failed" }), [run({ status: "failed" })])).toMatchObject({ place: "needs_you", fact: "Execução falhou" });
+    expect(placeTask(task({ status: "completed" }), [run()])).toMatchObject({ place: "review", fact: "Pronta para revisar", at: "2026-01-01T00:05:00.000Z" });
+    expect(placeTask(task({ status: "failed" }), [run({ status: "failed" })])).toMatchObject({ place: "needs_you", fact: "Parou com erro" });
     expect(placeTask(task({ status: "cancelled" }), [])).toMatchObject({ place: "archive" });
   });
 
   it("distingue permissão do agente de aprovação de escopo", () => {
     expect(placeTask(task({ status: "waiting_approval", dispatchLease: "l" }), [run({ status: "running", finishedAt: null })])).toMatchObject({ place: "needs_you", fact: "Agente aguarda uma permissão" });
-    expect(placeTask(task({ status: "waiting_approval" }), [])).toMatchObject({ place: "needs_you", fact: "Escopo aguardando aprovação" });
+    expect(placeTask(task({ status: "waiting_approval" }), [])).toMatchObject({ place: "needs_you", fact: "Pastas aguardando aprovação" });
   });
 
   it("uma publicação pendente ou com falha pede a sua atenção; uma concluída vai para revisão", () => {
     const done = task({ status: "completed" });
     expect(placeTask(done, [run()], [action()])).toMatchObject({ place: "needs_you", fact: "Commit aguardando aprovação", at: "2026-01-01T00:06:00.000Z" });
-    expect(placeTask(done, [run()], [action({ kind: "push", status: "failed" })])).toMatchObject({ place: "needs_you", fact: "Publicação falhou" });
+    expect(placeTask(done, [run()], [action({ kind: "push", status: "failed" })])).toMatchObject({ place: "needs_you", fact: "Entrega falhou" });
     expect(placeTask(done, [run()], [action({ kind: "pull_request", status: "completed" }), action({ status: "rejected" })])).toMatchObject({ place: "review", fact: "Pull request aberto" });
-    expect(placeTask(done, [run()], [action({ taskId: "outra" })])).toMatchObject({ place: "review", fact: "Turno concluído" });
+    expect(placeTask(done, [run()], [action({ taskId: "outra" })])).toMatchObject({ place: "review", fact: "Pronta para revisar" });
   });
 });
 

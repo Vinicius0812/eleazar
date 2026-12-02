@@ -1,23 +1,37 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { commitTypes, formatCommitMessage, validateCommitDraft, type CommitDraft, type CommitSuggestion } from "../../../../src/core/commit-message.js";
 
 const empty: CommitDraft = { type: "feat", scope: "", summary: "", details: [] };
 const steps = ["Tipo", "Escopo", "Resumo", "Detalhes", "Revisão"];
 
-export function CommitAssistant({ branch, disabled, onSuggest, onReview, onCancel }: {
+/**
+ * The commit message, ready to edit: it opens straight on the message (suggested when a suggestion
+ * is available), and the step-by-step builder stays one click away. The screen around it is the
+ * review: what is shown here is exactly what runs when the operator confirms.
+ */
+export function CommitAssistant({ branch, disabled, onSuggest, onReview, onCancel, submitLabel = "Fazer commit", files, children }: {
   branch: string; disabled: boolean; onSuggest?: (() => Promise<CommitSuggestion>) | undefined;
   onReview(input: { kind: "commit"; title: string; body: string }): void; onCancel(): void;
+  /** Label of the confirming button: this screen is the approval. */
+  submitLabel?: string;
+  /** Files that go into the commit, shown for review; undefined while unknown. */
+  files?: string[] | undefined;
+  /** Extra fields of a longer flow (the pull request of "Commit, enviar e abrir PR"). */
+  children?: ReactNode;
 }) {
+  const [title, setTitle] = useState("");
+  const [body, setBody] = useState("");
   const [draft, setDraft] = useState<CommitDraft>(empty);
   const [step, setStep] = useState<number | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(Boolean(onSuggest));
   const [error, setError] = useState("");
   const [provider, setProvider] = useState("");
   const [reviewDate, setReviewDate] = useState(() => new Date());
   const form = useRef<HTMLFormElement>(null);
   const heading = useRef<HTMLElement>(null);
-  useEffect(() => { (form.current?.querySelector<HTMLElement>("input, select, textarea") ?? heading.current)?.focus(); }, [step]);
-  function message() { return formatCommitMessage({ ...draft, details: draft.details.filter((detail) => detail.trim()) }, branch, reviewDate); }
+  const asked = useRef(false);
+  useEffect(() => { (form.current?.querySelector<HTMLElement>("input, select, textarea") ?? heading.current)?.focus(); }, [step, loading]);
+  function message(source = draft) { return formatCommitMessage({ ...source, details: source.details.filter((detail) => detail.trim()) }, branch, reviewDate); }
   const blocked = disabled || loading;
   async function suggest() {
     if (!onSuggest) return;
@@ -25,37 +39,49 @@ export function CommitAssistant({ branch, disabled, onSuggest, onReview, onCance
     try {
       const suggestion = await onSuggest();
       const valid = validateCommitDraft(suggestion.draft);
-      setDraft(valid); setProvider(suggestion.provider); setReviewDate(new Date()); setStep(4);
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Sugestão indisponível. Continue manualmente."); }
+      const formatted = formatCommitMessage({ ...valid, details: valid.details.filter((detail) => detail.trim()) }, branch, new Date());
+      setDraft(valid); setProvider(suggestion.provider); setTitle(formatted.title); setBody(formatted.body); setStep(null);
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Sugestão indisponível. Escreva a mensagem."); }
     finally { setLoading(false); }
   }
+  // Opening the assistant is asking for the message: the suggestion comes right away.
+  useEffect(() => { if (onSuggest && !asked.current) { asked.current = true; void suggest(); } }, []);
   const invalidScope = /[()\r\n]/.test(draft.scope);
   const nextDisabled = step === 1 ? invalidScope : step === 2 ? !draft.summary.trim() : false;
-  return <form ref={form} className="task-publishing-form" aria-label="Assistente de commit" onSubmit={(event) => { event.preventDefault(); if (!blocked && step === 4) { try { onReview({ kind: "commit", ...message() }); } catch (cause) { setError((cause as Error).message); } } }}>
-    <strong ref={step === null ? heading : undefined} tabIndex={-1}>Assistente de commit</strong>
+  return <form ref={form} className="task-publishing-form" aria-label="Assistente de commit" onSubmit={(event) => {
+    event.preventDefault();
+    if (blocked || step !== null) return;
+    if (!title.trim()) { setError("Escreva a mensagem do commit."); return; }
+    onReview({ kind: "commit", title: title.trim(), body: body.trim() });
+  }}>
+    <strong ref={step === null ? heading : undefined} tabIndex={-1}>Mensagem do commit{provider ? ` · sugerida por ${provider}` : ""}</strong>
     {step === null ? <>
-      {onSuggest && <><p id="commit-context">Ao pedir uma sugestão, o título da tarefa e estatísticas resumidas serão enviados ao provedor escolhido pelo Automático. Sem prompts, conteúdo de arquivos ou diffs. A sugestão deve ser revisada. Exige um provedor com sessão sem ferramentas; atualmente Claude Code. Se o Automático escolher outro provedor, continue pelo passo a passo.</p>
-      <button type="button" className="primary" disabled={blocked} aria-describedby="commit-context" onClick={() => void suggest()}>{loading ? "Gerando sugestão…" : "Sugerir mensagem completa"}</button></>}
-      <button type="button" className="secondary" disabled={blocked} onClick={() => setStep(0)}>Montar passo a passo</button>
+      {loading && <p role="status">Gerando a sugestão da mensagem…</p>}
+      <label>Título<input value={title} maxLength={200} disabled={loading} onChange={(event) => setTitle(event.target.value)} placeholder="Ex.: ✨ feat(login): aceita e-mail com maiúsculas" /></label>
+      <label>Descrição (opcional)<textarea value={body} rows={4} disabled={loading} onChange={(event) => setBody(event.target.value)} /></label>
+      {onSuggest && <p className="task-publishing-note" id="commit-context">A sugestão usa só o título da tarefa e estatísticas resumidas das alterações, sem conteúdo de arquivos.</p>}
+      {files && <div className="commit-files"><strong>{files.length} arquivo(s) no commit</strong>{files.length ? <ul>{files.map((file) => <li key={file}><code>{file}</code></li>)}</ul> : <p>Nenhum arquivo alterado.</p>}</div>}
+      {children}
+      <div className="permission-options">
+        <button type="submit" className="primary" disabled={blocked || !title.trim()}>{submitLabel}</button>
+        <button type="button" className="secondary" disabled={blocked} onClick={() => setStep(0)}>Montar passo a passo</button>
+        {onSuggest && !loading && <button type="button" className="text-button" disabled={blocked} onClick={() => void suggest()}>Sugerir de novo</button>}
+      </div>
     </> : <>
-      <p ref={(node) => { heading.current = node; }} tabIndex={-1} aria-live="polite">{steps[step]} · {step + 1} de 5{provider ? ` · Sugestão: ${provider}` : ""}</p>
+      <p ref={(node) => { heading.current = node; }} tabIndex={-1} aria-live="polite">{steps[step]} · {step + 1} de 5</p>
       {step === 0 && <label>Tipo<select value={draft.type} onChange={(event) => setDraft({ ...draft, type: event.target.value })}>{commitTypes.map((type) => <option key={type.id} value={type.id}>{type.id} {type.emoji} {type.label}</option>)}</select></label>}
       {step === 1 && <><label>Escopo (opcional)<input maxLength={80} value={draft.scope} onChange={(event) => setDraft({ ...draft, scope: event.target.value })} placeholder="Ex.: PHP 8.5" aria-invalid={invalidScope} aria-describedby={invalidScope ? "commit-scope-error" : undefined} /></label>{invalidScope && <p id="commit-scope-error" role="alert">Use um escopo sem parênteses ou quebras de linha.</p>}</>}
       {step === 2 && <label>Resumo<input required maxLength={160} value={draft.summary} onChange={(event) => setDraft({ ...draft, summary: event.target.value })} /></label>}
       {step === 3 && <label>Detalhes (um por linha, até 12)<textarea rows={4} value={draft.details.join("\n")} onChange={(event) => setDraft({ ...draft, details: event.target.value.split("\n") })} /></label>}
-      {step === 4 && <>
-        <pre className="commit-preview" aria-label="Mensagem do commit">{message().title}{"\n\n"}{message().body}</pre>
-        <p>A próxima etapa mostra os arquivos e exige sua aprovação local. Este formulário não executa o commit.</p>
-      </>}
+      {step === 4 && <pre className="commit-preview" aria-label="Mensagem montada">{message().title}{"\n\n"}{message().body}</pre>}
       <div className="permission-options">
         <button type="button" className="secondary" disabled={blocked} onClick={() => { setError(""); setStep(step === 0 ? null : step - 1); }}>Voltar</button>
         {step < 3 && <button type="button" className="primary" disabled={blocked || nextDisabled} onClick={() => setStep(step + 1)}>Continuar</button>}
         {step === 3 && <button type="button" className="primary" disabled={blocked} onClick={() => { try { message(); setReviewDate(new Date()); setStep(4); setError(""); } catch (cause) { setError((cause as Error).message); } }}>Revisar mensagem</button>}
-        {step === 4 && <button type="submit" className="primary" disabled={blocked}>Revisar antes de executar</button>}
-        {step === 4 && <button type="button" className="text-button" disabled={blocked} onClick={() => setStep(0)}>Editar mensagem por etapas</button>}
+        {step === 4 && <button type="button" className="primary" disabled={blocked} onClick={() => { const built = message(); setTitle(built.title); setBody(built.body); setStep(null); }}>Usar esta mensagem</button>}
       </div>
     </>}
-    {error && <div role="alert"><p>{error}</p><p>Você pode montar passo a passo.</p></div>}
+    {error && <div role="alert"><p>{error}</p></div>}
     <button type="button" className="secondary" disabled={loading} onClick={onCancel}>Cancelar</button>
   </form>;
 }

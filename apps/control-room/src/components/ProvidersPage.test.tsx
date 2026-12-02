@@ -39,6 +39,19 @@ describe("ProvidersPage", () => {
     expect(onChange).toHaveBeenLastCalledWith("codex", { dailyTokenBudget: null });
   });
 
+  it("shows state and login on the card and keeps model, executable, Automático and budget in Ajustes", () => {
+    const { card } = show([status("codex", { authenticated: false })]);
+    const view = card("CODEX");
+    expect(view.getByText("Falta entrar na conta")).toBeInTheDocument();
+    expect(view.getByText("codex login")).toBeInTheDocument();
+    const settings = view.getByText(/^Ajustes/).closest("details")!;
+    expect(settings).not.toHaveAttribute("open");
+    for (const name of ["Participa do Automático", "Modelo padrão", "Caminho do executável", "Orçamento diário do Automático (tokens)"]) {
+      expect(settings).toContainElement(view.getByLabelText(name));
+    }
+    expect(settings).not.toContainElement(view.getByRole("button", { name: /Verificar conexão/ }));
+  });
+
   it("names the state from the reported facts", () => {
     expect(providerState(status("a")).label).toBe("Pronto");
     expect(providerState(status("a", { authenticated: null })).label).toBe("Login não confirmado");

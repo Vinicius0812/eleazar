@@ -5,9 +5,9 @@ export interface PendingNotification { tag: string; title: string; body: string;
 
 const reasonTitle: Record<InboxReason, string> = {
   permission: "O agente pede uma permissão",
-  publication: "Publicação aguarda você",
-  scope: "Escopo aguarda aprovação",
-  failure: "Execução falhou",
+  publication: "Entrega aguarda você",
+  scope: "Pastas aguardam aprovação",
+  failure: "Parou com erro",
   pull_request: "Pull request precisa de você",
 };
 
@@ -25,7 +25,7 @@ export function notificationsBetween(previous: Facts | null, next: Facts): Pendi
   }));
   const wasWorking = new Set(previous.tasks.filter((task) => task.status === "planning" || task.status === "running").map((task) => task.id));
   const finished = next.tasks.filter((task) => task.status === "completed" && wasWorking.has(task.id)).map((task) => ({
-    tag: `${task.id}:completed`, title: "Turno concluído", body: `${task.title} · pronto para revisar`, href: `#/tasks/${encodeURIComponent(task.id)}`,
+    tag: `${task.id}:completed`, title: "Pronta para revisar", body: `${task.title} · o agente terminou`, href: `#/tasks/${encodeURIComponent(task.id)}`,
   }));
   return [...fresh, ...finished];
 }

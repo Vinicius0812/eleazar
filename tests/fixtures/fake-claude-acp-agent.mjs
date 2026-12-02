@@ -69,7 +69,8 @@ function handle(message) {
       options?.settings?.permissions?.blockWritesOutsideWorkingDirectories !== true ||
       !options?.settings?.permissions?.ask?.includes("Edit") || !options?.settings?.permissions?.ask?.includes("Write") ||
       JSON.stringify(options?.mcpServers) !== "{}" || !["Bash", "WebFetch", "WebSearch", "mcp__*"].every((tool) => options?.disallowedTools?.includes(tool)) ||
-      !(JSON.stringify(options?.tools) === JSON.stringify(["Read", "Glob", "Grep", "Edit", "Write"]) || JSON.stringify(options?.tools) === "[]" && JSON.stringify(options?.mcpServers) === "{}") ||
+      !(JSON.stringify(options?.tools) === JSON.stringify(["Read", "Glob", "Grep", "Edit", "Write"]) || JSON.stringify(options?.tools) === "[]" && JSON.stringify(options?.mcpServers) === "{}"
+        || JSON.stringify(options?.tools) === JSON.stringify(["Read", "Glob", "Grep"]) && ["Edit", "Write", "NotebookEdit"].every((tool) => options?.disallowedTools?.includes(tool))) ||
       options?.sandbox !== undefined || params.mcpServers?.length !== 0) {
       return send({ id, error: { code: -32602, message: "Unsafe Claude policy" } });
     }

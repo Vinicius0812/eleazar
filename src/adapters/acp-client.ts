@@ -93,6 +93,9 @@ export class AcpClient {
     if (request.tools === "deny" && !this.deps.supportsToolDenial) {
       return { provider: this.provider, status: "error", response: "", durationMs: 0, error: "Este provedor não oferece sessão sem ferramentas. Continue manualmente." };
     }
+    if (request.tools === "read" && !this.deps.supportsToolDenial) {
+      return { provider: this.provider, status: "error", response: "", durationMs: 0, error: "Este provedor não oferece sessão somente leitura." };
+    }
     const startedAt = Date.now();
     let sessionId: string | undefined;
     const response = new ResponseText();
@@ -201,7 +204,8 @@ export class AcpClient {
         // The turn can end (or the run be aborted) while we await file checks or the operator's choice,
         // so the window is re-validated after every await, and a late decision is never forwarded.
         const cancelled = { outcome: { outcome: "cancelled" as const } };
-        if (request.tools === "deny") return cancelled;
+        // Text-only and read-only sessions never grant anything: a permission request means "do more".
+        if (request.tools === "deny" || request.tools === "read") return cancelled;
         const live = () => turn.active && !request.signal?.aborted;
         if (!live()) return cancelled;
         const options = params.options.map((item) => ({ id: item.optionId, name: item.name, kind: item.kind }));
