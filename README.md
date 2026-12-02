@@ -151,7 +151,7 @@ $env:ELEAZAR_AGENT_IDLE_TIMEOUT_MINUTES = "15"    # inatividade; 0 desliga
 
 ### Navegação
 
-O menu lateral separa **Trabalho** (Precisa de você, Visão geral, Fila de tarefas), **Histórico** (Rodadas, Logs) e **Configuração** (Projetos, Agentes, Perfis, Skills). Abaixo dele, cada projeto lista as tarefas ativas: clicar no nome do projeto abre o quadro já filtrado e a seta recolhe o projeto (a escolha fica salva no navegador). O topo mostra onde você está, como Tarefas › Projeto › Tarefa › Arquivos, e cada nível é um link. **Ctrl+K** (ou **Buscar ou ir para…**) abre a paleta para ir a qualquer tarefa, projeto ou tela, cadastrar um projeto ou trocar o tema.
+O Control Room abre no **Chat**: descreva o pedido e o coordenador (o Claude da sua conta, sem ferramentas) propõe as tarefas, inclusive em projetos diferentes, em cards com **Executar** e **Ajustar**; nada roda sem a sua confirmação. Com o botão **Conversa**, o agente só lê os arquivos e responde, sem criar tarefas. O menu lateral tem **Chat**, **Tarefas**, **Projetos**, **Histórico** e **Configurações**, com **Precisa de você** logo abaixo de **Nova conversa**. Abaixo dele, cada projeto lista as tarefas ativas: clicar no nome do projeto abre o quadro já filtrado e a seta recolhe o projeto (a escolha fica salva no navegador). O topo mostra onde você está, como Tarefas › Projeto › Tarefa › Arquivos, e cada nível é um link. **Ctrl+K** (ou **Buscar ou ir para…**) abre a paleta para ir a qualquer tarefa, projeto ou tela, cadastrar um projeto ou trocar o tema.
 
 ### Explorar arquivos e diff
 

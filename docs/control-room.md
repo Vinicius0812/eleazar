@@ -131,6 +131,19 @@ Tarefas canceladas ficam no **Arquivo**, recolhido abaixo do quadro. Cada cartã
 
 Os ícones em `apps/control-room/src/assets/icons` (marca do Eleazar e glifos dos agentes) são SVGs próprios; os glifos são genéricos e não reproduzem logotipos dos provedores.
 
+### Chat principal
+
+O Control Room abre no **Chat** (`#/` e `#/chat`, conversa salva em `#/chat/:id`). O núcleo fica em `src/core/conversations.ts` (contratos, prompts e o contrato de saída do coordenador) e `src/core/conversation-service.ts` (`ConversationService`); o agente que responde é `AcpConversationAgent` (`src/adapters/acp-conversation-agent.ts`), que usa a conta Claude já conectada via ACP. Testes usam um `ConversationAgent` falso, sem chamar modelos.
+
+- **Coordenador** (padrão): recebe o pedido, a conversa recente e o catálogo (projetos, pastas e agentes habilitados) numa sessão **sem ferramentas** (`tools: "deny"`, pasta temporária vazia) e responde só com JSON `{ "reply", "proposals": [{ projectId, targetDirectoryId, directoryIds, title, prompt, agent }] }`. `parseCoordinatorReply` valida cada proposta contra o catálogo e descarta as que citam projeto, pasta ou agente inexistente (o motivo aparece na resposta). Um pedido pode gerar várias propostas, em projetos diferentes; cada uma vira um card com **Executar**, **Ajustar** e **Descartar**. Nada roda sem o clique.
+- **Conversa** (botão no campo de mensagem): sessão **somente leitura** (`tools: "read"`: Read, Glob e Grep; Edit, Write, Bash, web e MCP bloqueados; nenhuma permissão é concedida) nas pastas dos projetos. Não cria tarefas. Se o pedido exige alterar arquivos ou rodar comandos, o agente termina com um marcador e a interface mostra um card **Levar ao coordenador**, que reenvia o pedido ao coordenador com a conversa como contexto.
+- **Executar** chama `POST /conversations/:id/proposals/:proposalId/execute`, que usa a mesma ação de **Criar e executar** (`createAndStart`). As pastas mostradas no card são a confirmação do escopo: tarefas com várias pastas não pedem uma segunda aprovação (`NewTask.scopeConfirmed`). **Ajustar** abre a Tarefa detalhada preenchida; a tarefa criada fica ligada ao card (`.../link`).
+- Cada card executado acompanha a tarefa (estado e fato do quadro, link para a tarefa) e mostra as permissões pendentes da rodada para responder ali mesmo.
+- Persistência: tabelas `conversations`, `conversation_messages` (propostas em `proposals_json`) e `conversation_events`, criadas ao abrir o banco. Respostas ainda em andamento quando o host para são marcadas como falha na próxima inicialização.
+- Rotas (JSON, loopback): `GET|POST /conversations`, `GET /conversations/:id` (mensagens e `lastEventId`), `POST /conversations/:id/messages` (`{ text, mode: "chat" | "coordinator" }`, `202`), `GET /conversations/:id/events` (SSE; `id` = `<conversa>:<sequência>`, retomado por `Last-Event-ID`), `POST .../cancel`, `.../delete`, `.../messages/:messageId/redirect`, `.../proposals/:proposalId/execute|dismiss|link`.
+
+O menu tem cinco itens: **Chat**, **Tarefas**, **Projetos**, **Histórico** (Rodadas e Registros, com filtro) e **Configurações** (Agentes, Perfis, Skills, notificações, atalhos e tema). **Precisa de você** fica logo abaixo de **Nova conversa**, com a contagem. A antiga visão geral (`#/overview`) leva ao chat; o formulário completo continua em **Tarefa detalhada** (`#/tasks/new`).
+
 ### Navegação da tarefa e "Precisa de você"
 
 - Cada tarefa tem três abas, cada uma com rota própria: **Conversa** (`#/tasks/:id`), **Arquivos** (`#/tasks/:id/files`, a única entrada para os arquivos da tarefa) e **Entregar** (`#/tasks/:id/publish`, commit, push e pull request). A página da rodada (`#/executions/:id`) continua acessível pelo histórico.
@@ -138,7 +151,7 @@ Os ícones em `apps/control-room/src/assets/icons` (marca do Eleazar e glifos do
 - Política de edição, pastas da tarefa, retomada da conversa anterior e versão do agente ficam em **Opções avançadas**, fechado, no diálogo Executar e no campo de nova mensagem.
 - `#/inbox` reúne tudo o que espera o operador em todos os projetos (permissão do agente, entrega, pastas, erro, pull request), a partir dos mesmos fatos da raia **Precisa de você**. Permissões e pastas são decididas ali mesmo; o link de uma permissão abre a tarefa.
 - Vocabulário da interface (`apps/control-room/src/services/labels.ts`): estados Na fila, Preparando, Trabalhando, Aguardando aprovação, Pronta para revisar, Parou com erro, Cancelada; "rodada" é cada vez que um agente trabalha numa tarefa (execução/turno na API); "Agentes" são os provedores e "Perfis" os perfis de agente; "Cópia separada" é a worktree por tarefa e "Na própria pasta" o modo direto; aprovação de edições **Automático** (`scope`) ou **Uma a uma** (`review`). Contratos, rotas e campos da API não mudaram.
-- Atalhos (`?` lista todos): `N` nova tarefa, `/` ou `Ctrl K` busca, `G` + `I/O/T/E/P/V` para as telas, `1`/`2`/`3` para as abas da tarefa. Teclas simples não agem dentro de campos de texto.
+- Atalhos (`?` lista todos): `N` nova conversa, `/` ou `Ctrl K` busca, `G` + `C/I/T/P/E/S/V` para as telas (chat, Precisa de você, tarefas, projetos, histórico, configurações, agentes), `1`/`2`/`3` para as abas da tarefa. Teclas simples não agem dentro de campos de texto.
 - Notificações do navegador são opcionais (botão na barra lateral ou na paleta). Com a aba em segundo plano, avisam quando algo novo passa a precisar do operador ou quando um turno termina.
 
 ### Comparação entre agentes
