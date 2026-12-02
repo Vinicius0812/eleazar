@@ -158,8 +158,48 @@ describe("Task templates", () => {
     await user.type(name, "Outro modelo");
     await user.click(screen.getByRole("button", { name: "Salvar modelo" }));
     expect(createTemplate).toHaveBeenCalledWith({ name: "Outro modelo", prompt: "Revise o PR aberto.", title: "Revisão do PR", kind: "review", priority: "high", projectId: "project-1" });
-    await user.click(screen.getByRole("button", { name: /Criar tarefa/ }));
-    expect(createTask).toHaveBeenCalledWith(expect.objectContaining({ prompt: "Revise o PR aberto.", title: "Revisão do PR", kind: "review", priority: "high" }));
+    await user.click(screen.getByRole("button", { name: /Criar e executar/ }));
+    expect(createTask).toHaveBeenCalledWith(expect.objectContaining({ prompt: "Revise o PR aberto.", title: "Revisão do PR", kind: "review", priority: "high" }), { provider: "auto" });
+  });
+});
+
+describe("Create and execute", () => {
+  it("creates and starts the task in one step with the chosen agent and model", async () => {
+    window.location.hash = "#/tasks/new";
+    const controlled = client();
+    const snapshot = await controlled.getSnapshot();
+    const created = { ...snapshot.tasks[0]!, id: "task-run", status: "running" as const };
+    const createTask = vi.spyOn(controlled, "createTask").mockImplementation(async () => {
+      vi.spyOn(controlled, "getSnapshot").mockResolvedValue({ ...snapshot, tasks: [...snapshot.tasks, created] });
+      return created;
+    });
+    vi.spyOn(controlled, "getProviderConfig").mockResolvedValue({ directoryId: "directory-1", runtime: { path: "codex", version: "1", source: "path" }, protocolVersion: 1, settings: [], models: [{ id: "gpt-5.3-codex", name: "GPT Codex" }], defaultModel: null });
+    const user = userEvent.setup();
+    render(<App client={controlled} />);
+    await user.type(await screen.findByLabelText("Solicitação"), "Corrija o login");
+    await user.selectOptions(await screen.findByRole("combobox", { name: "Agente que executa" }), "codex");
+    await user.selectOptions(await screen.findByRole("combobox", { name: "Modelo" }), "gpt-5.3-codex");
+    await user.click(screen.getByRole("button", { name: /Criar e executar/ }));
+    await waitFor(() => expect(createTask).toHaveBeenCalledWith(expect.objectContaining({ prompt: "Corrija o login" }), { provider: "codex", model: "gpt-5.3-codex" }));
+    await waitFor(() => expect(window.location.hash).toBe("#/tasks/task-run"));
+    expect(await screen.findByText("Tarefa criada. O agente já começou.")).toBeInTheDocument();
+  });
+
+  it("keeps the task when the agent cannot start and says why", async () => {
+    window.location.hash = "#/tasks/new";
+    const controlled = client();
+    const snapshot = await controlled.getSnapshot();
+    const created = { ...snapshot.tasks[0]!, id: "task-q", status: "queued" as const };
+    vi.spyOn(controlled, "createTask").mockImplementation(async () => {
+      vi.spyOn(controlled, "getSnapshot").mockResolvedValue({ ...snapshot, tasks: [...snapshot.tasks, created] });
+      return { ...created, executionError: "Nenhum provedor ativo." };
+    });
+    const user = userEvent.setup();
+    render(<App client={controlled} />);
+    await user.type(await screen.findByLabelText("Solicitação"), "Corrija o login");
+    await user.click(screen.getByRole("button", { name: /Criar e executar/ }));
+    expect(await screen.findByText(/A tarefa foi criada, mas o agente não começou: Nenhum provedor ativo\./)).toBeInTheDocument();
+    expect(window.location.hash).toBe("#/tasks/task-q");
   });
 });
 
@@ -296,12 +336,12 @@ describe("Skills and agents", () => {
     const user = userEvent.setup();
     render(<App client={controlled} />);
     await user.type(await screen.findByLabelText("Solicitação"), "Revise o módulo");
-    await user.click(await screen.findByText(/Agente e skills/));
-    await user.selectOptions(screen.getByRole("combobox", { name: /^Agente/ }), "a1");
+    await user.click(await screen.findByText(/Perfil e skills/));
+    await user.selectOptions(screen.getByRole("combobox", { name: /^Perfil/ }), "a1");
     expect(screen.getByRole("checkbox", { name: "gerar-prompts" })).toBeChecked();
     await user.click(screen.getByRole("checkbox", { name: "documentacao" }));
-    await user.click(screen.getByRole("button", { name: /Criar tarefa/ }));
-    expect(createTask).toHaveBeenCalledWith(expect.objectContaining({ agentProfileId: "a1", skillIds: ["s2"] }));
+    await user.click(screen.getByRole("button", { name: "Só salvar na fila" }));
+    expect(createTask).toHaveBeenCalledWith(expect.objectContaining({ agentProfileId: "a1", skillIds: ["s2"] }), null);
   });
 });
 
@@ -636,13 +676,13 @@ describe("Task workspace", () => {
     await user.click(screen.getByRole("link", { name: "Nova tarefa" }));
     await user.type(await screen.findByLabelText("Título"), queued.title);
     await user.type(screen.getByLabelText("Solicitação"), queued.prompt);
-    await user.click(screen.getByRole("button", { name: "Criar tarefa" }));
+    await user.click(screen.getByRole("button", { name: "Só salvar na fila" }));
     const status = await screen.findByRole("status", { name: "Status da tarefa" });
     expect(status).toHaveTextContent("Na fila");
     expect(screen.getByText(queued.prompt)).toBeInTheDocument();
     expect(window.location.hash).toBe("#/tasks/task-new");
-    expect(screen.getByText("Tarefa criada.")).toBeInTheDocument();
-    expect(createTask).toHaveBeenCalledWith({ projectId: queued.projectId, targetDirectoryId: queued.targetDirectoryId, directoryIds: queued.directoryIds, title: queued.title, prompt: queued.prompt, priority: "normal" });
+    expect(screen.getByText("Tarefa salva na fila.")).toBeInTheDocument();
+    expect(createTask).toHaveBeenCalledWith({ projectId: queued.projectId, targetDirectoryId: queued.targetDirectoryId, directoryIds: queued.directoryIds, title: queued.title, prompt: queued.prompt, priority: "normal" }, null);
 
     await user.click(screen.getByRole("button", { name: "Executar tarefa" }));
     await user.click(screen.getByRole("button", { name: "Executar agora" }));

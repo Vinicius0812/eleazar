@@ -93,6 +93,10 @@ export interface ComparisonStart { comparisonId: string; tasks: Task[]; errors: 
 /** A request the operator runs often, saved to start new tasks from it. */
 export interface TaskTemplate { id: string; name: string; title: string; prompt: string; kind: string | null; priority: Priority; projectId: string | null; createdAt: string; }
 export interface TaskTemplateInput { name: string; title?: string; prompt: string; kind?: string; priority?: Priority; projectId?: string; }
+/** "Criar e executar": who runs the new task right away (`auto` or a provider id) and how edits are approved. */
+export interface TaskExecuteRequest { provider: ExecutionProvider; model?: string; editPolicy?: EditPolicy; }
+/** A task just created; `executionError` says why it was created but not started. */
+export type CreatedTask = Task & { executionError?: string };
 export interface CreateTaskInput { projectId: string; targetDirectoryId: string; directoryIds: string[]; title: string; prompt: string; priority: Priority; kind?: string; agentProfileId?: string; skillIds?: string[]; }
 /** `auto` or a registered provider id. */
 export type ExecutionProvider = string;
@@ -124,7 +128,8 @@ export interface ControlRoomClient {
   registerProject(input: RegisterProjectInput): Promise<Project>;
   updateProjectIsolation(projectId: string, isolation: ProjectIsolation): Promise<Project>;
   updateProject(projectId: string, input: UpdateProjectInput): Promise<Project>;
-  createTask(input: CreateTaskInput): Promise<Task>;
+  /** With `execute`, the host also starts the task (Criar e executar) and answers once it is claimed. */
+  createTask(input: CreateTaskInput, execute?: TaskExecuteRequest | null): Promise<CreatedTask>;
   getProviderConfig(provider: AcpProvider, directoryId: string): Promise<ProviderConfig>;
   getCodexConfig(directoryId: string): Promise<CodexConfig>;
   executeTask(taskId: string, provider: ExecutionProvider, options?: ExecuteOptions): Promise<Task>;

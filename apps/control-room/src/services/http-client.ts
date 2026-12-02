@@ -119,13 +119,16 @@ export function createHttpControlRoomClient(baseUrl = apiBase): ControlRoomClien
     registerProject(input: RegisterProjectInput) { return request<Project>("/projects", { method: "POST", body: JSON.stringify(input) }); },
     updateProject(projectId, input) { return request<Project>(`/projects/${encodeURIComponent(projectId)}/update`, { method: "POST", body: JSON.stringify(input) }); },
     updateProjectIsolation(projectId, isolation) { return request<Project>(`/projects/${encodeURIComponent(projectId)}/settings`, { method: "POST", body: JSON.stringify({ isolation }) }); },
-    createTask(input: CreateTaskInput) { return request<Task>("/tasks", { method: "POST", body: JSON.stringify(input) }); },
+    createTask(input: CreateTaskInput, execute) {
+      return request<import("./contracts.js").CreatedTask>("/tasks", { method: "POST", body: JSON.stringify(execute ? { ...input, execute } : input) });
+    },
     getProviderConfig(provider: AcpProvider, directoryId: string) { return request<ProviderConfig>(`/providers/${provider}/config?directoryId=${encodeURIComponent(directoryId)}`); },
     getCodexConfig(directoryId: string) { return request<CodexConfig>(`/providers/codex/config?directoryId=${encodeURIComponent(directoryId)}`); },
     executeTask(taskId: string, provider: ExecutionProvider, options?: ExecuteOptions) {
       const body: Record<string, string> = { provider };
       if (options?.model) body.model = options.model;
       if (options?.sessionId) body.sessionId = options.sessionId;
+      if (options?.editPolicy) body.editPolicy = options.editPolicy;
       return request<Task>(`/tasks/${encodeURIComponent(taskId)}/execute`, { method: "POST", body: JSON.stringify(body) });
     },
     async cancelExecution(executionId) { await request<unknown>(`/executions/${encodeURIComponent(executionId)}/cancel`, { method: "POST", body: "{}" }); },

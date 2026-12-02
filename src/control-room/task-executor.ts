@@ -12,6 +12,14 @@ export interface ComparisonStart {
   /** One entry per attempt that could not start; that task stays in the queue. */
   errors: Array<{ taskId: string; provider: ProviderName; error: string }>;
 }
+
+/** Agent, model and edit approval of a task created and started in one step; no provider means Automático. */
+export interface CreateAndStartOptions { provider?: ProviderName; model?: string; editPolicy?: EditPolicy; }
+export interface CreateAndStartResult {
+  task: ControlRoomTask;
+  /** Why the execution did not start; the task was created and stays in the queue. */
+  executionError?: string;
+}
 import { GitChangeCollector } from "./git-change-collector.js";
 import { buildResumeMessage } from "../core/resume-context.js";
 import { SkillCatalog } from "../core/skill-catalog.js";
@@ -86,6 +94,34 @@ export class ControlRoomTaskExecutor {
       catch (error) { errors.push({ taskId: task.id, provider, error: error instanceof Error ? error.message : String(error) }); }
     }
     return { comparisonId: created[0]!.comparisonId!, tasks: created.map((task) => this.service.getTask(task.id) ?? task), errors };
+  }
+
+  /**
+   * Creates a task and starts it in the same request ("Criar e executar"). It answers as soon as
+   * the host has claimed the task, so preparing a worktree never holds the request; a failure
+   * before that point (no provider, signed out) comes back as `executionError` and the task stays
+   * in the queue. A task whose scope still needs approval is created and not started.
+   */
+  async createAndStart(input: NewTask, options: CreateAndStartOptions = {}): Promise<CreateAndStartResult> {
+    const created = this.service.createTask(input);
+    if (created.status !== "queued") return { task: created };
+    const editPolicy = options.editPolicy ?? "scope";
+    let settled = false;
+    const started = this.start(created.id, options.provider, options.model, undefined, undefined, editPolicy)
+      .then((task): CreateAndStartResult => ({ task }), (error: unknown): CreateAndStartResult => ({
+        task: this.service.getTask(created.id) ?? created,
+        executionError: error instanceof Error ? error.message : String(error)
+      }))
+      .finally(() => { settled = true; });
+    const claimed = (async (): Promise<CreateAndStartResult | null> => {
+      while (!settled) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        const task = this.service.getTask(created.id);
+        if (!settled && task && task.status !== "queued") return { task };
+      }
+      return null;
+    })();
+    return (await Promise.race([started, claimed.then((result) => result ?? started)]));
   }
 
   /**

@@ -84,6 +84,7 @@ import type {
   ControlRoomClient,
   ControlRoomSnapshot,
   CreateTaskInput,
+  TaskExecuteRequest,
   ExecutionDetail,
   ProjectIsolation,
   Project,
@@ -551,11 +552,14 @@ export function App({ client }: { client: ControlRoomClient }) {
       "Projeto cadastrado. Ele já está disponível para novas tarefas.",
     );
   }
-  function submitTask(input: CreateTaskInput) {
-    void mutate(() => client.createTask(input), "Tarefa criada.", (task) => {
+  function submitTask(input: CreateTaskInput, execute: TaskExecuteRequest | null) {
+    void mutate(() => client.createTask(input, execute), (task) => !execute ? "Tarefa salva na fila."
+      : task.status === "waiting_approval" ? "Tarefa criada. Ela usa mais de uma pasta: aprove o escopo para o agente começar."
+      : task.executionError ? "Tarefa criada e salva na fila." : "Tarefa criada. O agente já começou.", (task) => {
       setProjectFilter(task.projectId);
       setQuery("");
       openTask(task.id);
+      if (task.executionError) setError(`A tarefa foi criada, mas o agente não começou: ${task.executionError}`);
     });
   }
   function submitComparison(input: CreateTaskInput, rivals: string[]) {
@@ -866,6 +870,7 @@ export function App({ client }: { client: ControlRoomClient }) {
                  !error && <div className="loading-area page"><LoadingOverlay label="Carregando tarefas…" /></div>
                ) : taskRoute === "new" ? (
                  <TaskComposer projects={projects} initialProjectId={projectFilter} busy={busy} error={formError} onSubmit={submitTask} onRegisterProject={() => open({ kind: "project" })}
+                   providers={providers} loadModels={(provider, directoryId) => client.getProviderConfig(provider, directoryId).then((config) => config.models)}
                    agents={providers.filter((provider) => provider.preferences.enabled && provider.available && provider.authenticated !== false && provider.roles.implementer).map((provider) => ({ id: provider.provider, label: provider.label }))}
                    onCompare={submitComparison} templates={templates} agentProfiles={agentProfiles} skills={skills}
                    onSaveTemplate={(input) => void mutate(() => client.createTemplate(input), `Modelo "${input.name}" salvo. Ele aparece em "Começar de um modelo".`, (saved) => setTemplates((current) => [...current, saved].sort((a, b) => a.name.localeCompare(b.name, "pt-BR"))))}

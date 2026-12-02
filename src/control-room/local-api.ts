@@ -3,7 +3,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { ControlRoomService, isTaskPriority } from "../core/control-room-service.js";
 import { outboundActionKinds, taskActions, taskStatuses, type OutboundActionKind, type ProjectIsolation, type ProviderPreferencesPatch, type TaskAction, type TaskPriority, type TaskStatus } from "../core/control-room.js";
 import { isProviderName, taskKinds, type EditPolicy } from "../core/contracts.js";
-import type { ControlRoomTaskExecutor } from "./task-executor.js";
+import type { ControlRoomTaskExecutor, CreateAndStartOptions } from "./task-executor.js";
 import type { ProviderStatusService } from "./provider-status.js";
 import type { OutboundActionService } from "../core/outbound-actions.js";
 import type { PullRequestService } from "../core/pull-requests.js";
@@ -261,7 +261,13 @@ async function route(service: ControlRoomService, executor: ControlRoomTaskExecu
     if (kind && !taskKinds.includes(kind as typeof taskKinds[number])) throw new Error("Tipo de tarefa invalido.");
     const targetDirectoryId = optionalString(body, "targetDirectoryId");
     const directoryIds = optionalArrayOfStrings(body.directoryIds, "directoryIds");
-    return json(response, 201, service.createTask({ projectId: stringField(body, "projectId"), title: stringField(body, "title"), prompt: stringField(body, "prompt"), ...(priority ? { priority: priority as TaskPriority } : {}), ...(kind ? { kind: kind as typeof taskKinds[number] } : {}), ...(targetDirectoryId ? { targetDirectoryId } : {}), ...(directoryIds ? { directoryIds } : {}), ...taskGuidance(body) }));
+    const input = { projectId: stringField(body, "projectId"), title: stringField(body, "title"), prompt: stringField(body, "prompt"), ...(priority ? { priority: priority as TaskPriority } : {}), ...(kind ? { kind: kind as typeof taskKinds[number] } : {}), ...(targetDirectoryId ? { targetDirectoryId } : {}), ...(directoryIds ? { directoryIds } : {}), ...taskGuidance(body) };
+    // "Criar e executar": the same task, started right away with the chosen agent (or Automático).
+    const execute = executeOptions(body.execute);
+    if (!execute) return json(response, 201, service.createTask(input));
+    if (!executor) throw new Error("Executor de provedores nao configurado neste host local.");
+    const result = await executor.createAndStart(input, execute);
+    return json(response, 201, { ...result.task, ...(result.executionError ? { executionError: result.executionError } : {}) });
   }
   const transitionMatch = /^\/api\/control-room\/tasks\/([^/]+)\/transition$/.exec(url.pathname);
   if (method === "POST" && transitionMatch?.[1]) {
@@ -477,6 +483,18 @@ function turnEditPolicy(body: Record<string, unknown>): EditPolicy {
   if (body.editPolicy === undefined) return "scope";
   if (body.editPolicy !== "scope" && body.editPolicy !== "review") throw new Error("Política de edição inválida.");
   return body.editPolicy;
+}
+/** `execute` of POST /tasks: absent or false creates only; true or an object also starts the task. */
+function executeOptions(value: unknown): CreateAndStartOptions | null {
+  if (value === undefined || value === false || value === null) return null;
+  if (value === true) return {};
+  if (typeof value !== "object" || Array.isArray(value)) throw new Error("Campo invalido: execute");
+  const body = value as Record<string, unknown>;
+  const provider = optionalString(body, "provider") ?? "auto";
+  if (provider !== "auto" && !isProviderName(provider)) throw new Error("Provedor invalido.");
+  const model = optionalString(body, "model");
+  const editPolicy = turnEditPolicy(body);
+  return { ...(provider === "auto" ? {} : { provider }), ...(model ? { model } : {}), editPolicy };
 }
 function stringField(body: Record<string, unknown>, name: string): string { const value = optionalString(body, name); if (!value) throw new Error(`Campo obrigatorio: ${name}`); return value; }
 function optionalString(body: Record<string, unknown>, name: string): string | undefined { const value = body[name]; return typeof value === "string" ? value.trim() : undefined; }

@@ -1864,6 +1864,16 @@ kbd {
 .task-next-actions > a {
   margin-right: auto;
 }
+.composer-run {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.composer-run select {
+  width: auto;
+  min-width: 0;
+  max-width: 190px;
+}
 .task-turn + .task-turn {
   margin-top: 14px;
 }
