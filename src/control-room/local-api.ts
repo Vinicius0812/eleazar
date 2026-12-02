@@ -371,7 +371,14 @@ async function route(service: ControlRoomService, executor: ControlRoomTaskExecu
     const directoryId = optionalString(body, "directoryId");
     const expectedBranch = optionalString(body, "expectedBranch");
     const files = body.files === undefined ? undefined : arrayOfStrings(body.files, "files");
-    return json(response, 201, await actions.request(taskActionsMatch[1], { kind: kind as OutboundActionKind, ...(title ? { title } : {}), ...(text ? { body: text } : {}), ...(directoryId ? { directoryId } : {}), ...(files ? { files } : {}), ...(expectedBranch ? { expectedBranch } : {}) }));
+    const input = { kind: kind as OutboundActionKind, ...(title ? { title } : {}), ...(text ? { body: text } : {}), ...(directoryId ? { directoryId } : {}), ...(files ? { files } : {}), ...(expectedBranch ? { expectedBranch } : {}) };
+    // `confirmed`: the operator pressed the button of the review screen; record and run in one step.
+    if (body.confirmed === true) {
+      const done = await actions.requestAndRun(taskActionsMatch[1], input);
+      if (pullRequests && done.status === "completed" && done.kind !== "commit") await pullRequests.refresh(done.taskId).catch(() => undefined);
+      return json(response, 201, done);
+    }
+    return json(response, 201, await actions.request(taskActionsMatch[1], input));
   }
   const decisionMatch = /^\/api\/control-room\/actions\/([^/]+)\/decision$/.exec(url.pathname);
   if (method === "POST" && decisionMatch?.[1]) {

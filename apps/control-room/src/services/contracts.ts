@@ -71,7 +71,8 @@ export interface TaskOutboundAction { id: string; taskId: string; kind: Outbound
 /** Last known pull request of one task directory, as read from GitHub by the local host. */
 export interface TaskPullRequest { taskId: string; directoryId: string; headBranch: string; number: number; url: string; title: string; state: "open" | "closed" | "merged"; isDraft: boolean; reviewDecision: "approved" | "changes_requested" | "review_required" | null; mergeable: "mergeable" | "conflicting" | "unknown"; checks: { total: number; passed: number; failed: number; pending: number; failing: string[] }; fetchedAt: string; }
 export interface PullRequestRefresh { pullRequests: TaskPullRequest[]; warnings: string[]; }
-export interface OutboundActionInput { kind: OutboundActionKind; title?: string; body?: string; directoryId?: string; files?: string[]; expectedBranch?: string; }
+/** `confirmed`: sent from the review screen, so the host records and runs it in one step. */
+export interface OutboundActionInput { kind: OutboundActionKind; title?: string; body?: string; directoryId?: string; files?: string[]; expectedBranch?: string; confirmed?: boolean; }
 export type DirectPublishingDirectory = import("../../../../src/core/control-room.js").DirectPublishingDirectory;
 export interface Approval { id: string; taskId: string; title: string; description: string; action: string; }
 export interface Alert { id: string; level: "warning" | "info" | "error"; title: string; message: string; }

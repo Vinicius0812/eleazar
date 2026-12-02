@@ -63,6 +63,15 @@ export class OutboundActionService {
     return action;
   }
 
+  /**
+   * An action the operator asked for from a review screen that already showed what it does: it is
+   * recorded (same audit trail as a request) and approved in the same step, with no second click.
+   */
+  async requestAndRun(taskId: string, input: OutboundActionInput, requestedBy = "local-operator"): Promise<TaskOutboundAction> {
+    const action = await this.request(taskId, input, requestedBy);
+    return this.decide(action.id, "approve");
+  }
+
   async decide(actionId: string, decision: "approve" | "reject"): Promise<TaskOutboundAction> {
     const action = this.store.getOutboundAction(actionId);
     if (!action) throw Object.assign(new Error("Acao nao encontrada."), { statusCode: 404 });
