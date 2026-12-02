@@ -924,8 +924,6 @@ export function App({ client }: { client: ControlRoomClient }) {
                      onRequest={(input) => void mutate(() => client.requestTaskAction(selectedTask.id, input), "Ação registrada. Revise os arquivos e aprove para executar.")}
                      onDecide={(actionId, decision) => void mutate(() => client.decideTaskAction(actionId, decision), "Decisão registrada; confira o resultado abaixo.")} /> : undefined}
                    actions={<>
-                     <a className="secondary" href={fileExplorerHash(selectedTask.id)}><FolderTree size={16} aria-hidden="true" /> Explorar arquivos</a>
-                     {selectedRun && <button className="secondary" onClick={() => openExecution(selectedRun.id)}>{selectedTask.status === "queued" ? "Ver última tentativa" : "Ver detalhes da execução"}</button>}
                      {selectedTask.status === "queued" && <button className="primary" disabled={busy} onClick={() => open({ kind: "execute", task: selectedTask })}><Play size={16} aria-hidden="true" /> Executar tarefa</button>}
                      {selectedApproval && selectedTask.status === "waiting_approval" && <button className="primary" disabled={busy} onClick={() => open({ kind: "approval", approval: selectedApproval })}><ShieldCheck size={16} aria-hidden="true" /> Revisar aprovação</button>}
                      {selectedTask.status === "failed" && <button className="primary" disabled={busy} onClick={() => tryAgain(selectedTask, selectedRun)}><RefreshCw size={16} aria-hidden="true" /> {busy ? "Aguarde…" : "Tentar de novo"}</button>}

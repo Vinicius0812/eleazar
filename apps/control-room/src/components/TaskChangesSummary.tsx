@@ -48,7 +48,7 @@ export function TaskChangesSummary({ client, task }: { client: ControlRoomClient
       </ul>
       <div className="task-changes-footer">
         {all.length > shown && <small>e mais {all.length - shown}</small>}
-        <a className="secondary" href={fileExplorerHash(task.id)}><FolderTree size={15} aria-hidden="true" /> Revisar no explorador</a>
+        <a className="secondary" href={fileExplorerHash(task.id)}><FolderTree size={15} aria-hidden="true" /> Ver todos em Arquivos</a>
       </div>
     </section>
   );

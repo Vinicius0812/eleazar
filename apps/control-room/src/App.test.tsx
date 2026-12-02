@@ -20,7 +20,11 @@ describe("File explorer", () => {
     window.location.hash = "#/tasks/task-1";
     const user = userEvent.setup();
     render(<App client={client()} />);
-    await user.click(await screen.findByRole("link", { name: "Explorar arquivos" }));
+    expect(await screen.findByRole("heading", { name: "Sua solicitação" })).toBeInTheDocument();
+    // One way in: the Arquivos tab (no separate "Explorar arquivos" or run-details buttons on the task).
+    expect(screen.queryByRole("link", { name: "Explorar arquivos" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Ver detalhes da execução/ })).not.toBeInTheDocument();
+    await user.click(within(screen.getByRole("navigation", { name: "Seções da tarefa" })).getByRole("link", { name: /Arquivos/ }));
     expect(window.location.hash).toBe("#/tasks/task-1/files");
     await user.click(await screen.findByRole("button", { name: /README\.md/ }));
     const diff = await screen.findByRole("region", { name: "Diff do arquivo" });
@@ -743,7 +747,6 @@ describe("Task workspace", () => {
     await user.click(screen.getByRole("button", { name: /Reenfileirar sem executar/ }));
     await waitFor(() => expect(status).toHaveTextContent("Na fila"));
     expect(retryTask).toHaveBeenCalledWith(queued.id);
-    expect(screen.getByRole("button", { name: "Ver última tentativa" })).toBeInTheDocument();
     expect(screen.queryByText("O checkout ficou indisponível.")).not.toBeInTheDocument();
   }, 9_000);
 
@@ -812,7 +815,8 @@ describe("Task workspace", () => {
 
     vi.useRealTimers();
     const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: "Ver detalhes da execução" }));
+    // The run page stays reachable from the history.
+    window.location.hash = `#/executions/${run.id}`;
     const history = await screen.findByRole("complementary", { name: "Histórico da tarefa" });
     await user.click(within(history).getByRole("button", { name: /Falhou/ }));
     await waitFor(() => expect(getExecutionDetail).toHaveBeenCalledWith(previous.id));
