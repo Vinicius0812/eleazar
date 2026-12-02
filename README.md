@@ -68,7 +68,7 @@ No painel, qualquer tipo de tarefa pode selecionar o Claude ao confirmar a execu
 
 ### Provedores e modo Automático
 
-Cada pessoa usa a própria conta, já conectada na CLI de cada provedor. A tela **Provedores** do Control Room mostra versão, executável, login e conexão ACP, e quando falta o login exibe o comando oficial para rodar no seu terminal. O Eleazar nunca faz login nem lê credenciais. **Verificar conexão** abre e fecha uma sessão do agente, sem enviar prompt.
+Cada pessoa usa a própria conta, já conectada na CLI de cada provedor. A tela **Agentes** (em Configurações) mostra o estado de cada um e, quando falta o login, exibe o comando oficial para rodar no seu terminal. O Eleazar nunca faz login nem lê credenciais. **Verificar conexão** abre e fecha uma sessão do agente, sem enviar prompt.
 
 Na mesma tela você ativa ou desativa um provedor, escolhe o modelo padrão, aponta outro executável e decide quem participa do **Automático**. O Automático compara os participantes pela afinidade com o tipo da tarefa e só usa quem tem o login confirmado. Quando você escolhe um provedor, a tarefa nunca é desviada para outro.
 
@@ -127,7 +127,7 @@ Pela API, o novo formato é:
 }
 ```
 
-Ao criar uma tarefa, envie `targetDirectoryId` e `directoryIds`. O alvo principal sempre integra o escopo. Tarefas de um diretório entram na fila; tarefas que selecionam mais de um checkout são persistidas em `waiting_approval` e só voltam a `queued` após a aprovação do operador. Projetos antigos continuam com um escopo de um diretório após a migração.
+Ao criar uma tarefa, envie `targetDirectoryId` e `directoryIds`. O alvo principal sempre integra o escopo. Tarefas de um diretório entram na fila. Com mais de um checkout, as pastas escolhidas por você no formulário ou confirmadas no card do coordenador já contam como aprovação (`scopeConfirmed`); pedidos sem essa confirmação ficam em `waiting_approval` até você aprovar em **Precisa de você**. Projetos antigos continuam com um escopo de um diretório após a migração.
 
 ### Pasta comum ou repositório Git
 
@@ -136,7 +136,7 @@ O Eleazar não exige um repositório. O modo de execução é decidido por taref
 - **Pasta comum** (ou escopo em que algum diretório não é Git): o agente trabalha direto na pasta. A persistência impede dois despachos simultâneos cujos escopos tenham qualquer diretório em comum; escopos disjuntos continuam independentes.
 - **Repositório Git** (todo o escopo): na primeira execução o Eleazar cria a branch `eleazar/<titulo>-<id>` e uma worktree por diretório em `.eleazar/worktrees/<tarefa>/`, fora dos repositórios. O agente trabalha só nessa worktree, o seu checkout não é tocado e várias tarefas rodam em paralelo no mesmo repositório. A worktree parte do último commit: alterações ainda sem commit no seu checkout não entram nela. Um repositório sem nenhum commit precisa de um commit inicial.
 
-Cada projeto Git escolhe, na tela **Projetos**, entre **Worktree por tarefa** e **Direto na pasta**. No modo direto o agente altera os arquivos do seu checkout, sem branch própria: uma tarefa por vez em cada pasta. Depois da execução, a aba **Publicação** usa a pasta principal já cadastrada na tarefa e permite selecionar os arquivos do commit, mostrando a branch atual e o mesmo assistente de mensagem e aprovação. Enquanto a worktree é criada, a execução aparece como **Preparando** e pode ser cancelada; se o Git falhar, o motivo aparece na tela.
+O padrão é automático: projetos Git usam **Cópia separada** (branch e worktree por tarefa) e pastas comuns, **Na própria pasta**. Dá para trocar na página do projeto, o único lugar dessa escolha. Na própria pasta, o agente altera os arquivos do seu checkout, sem branch própria: uma tarefa por vez em cada pasta. Depois da rodada, a aba **Entregar** usa a pasta principal já cadastrada na tarefa e permite selecionar os arquivos do commit, com a branch atual e o mesmo assistente de mensagem. Enquanto a cópia separada é criada, a rodada aparece como **Preparando** e pode ser cancelada; se o Git falhar, o motivo aparece na tela.
 
 Defina `ELEAZAR_CONTROL_ROOM_WORKTREES=off` antes de `npm run control-room` para rodar sempre direto na pasta.
 
@@ -163,7 +163,7 @@ Quando um turno termina (`completed` ou `failed`), a tela da tarefa mostra **Nov
 
 ### Commit, push e pull request com aprovação
 
-Tarefas com branch própria e tarefas Git no modo direto mostram o painel **Publicação**. Cada ação tem duas etapas: você a solicita, o painel registra o que será feito (arquivos, branch, remoto) e nada roda até **Aprovar e executar**. No modo direto nenhum arquivo vem selecionado; o commit preserva o staged dos arquivos não escolhidos e mantém hooks e assinatura do Git. A aprovação revalida pasta, branch, HEAD e arquivos; tarefas e publicações concorrentes na pasta ficam bloqueadas. O push direto é separado e envia somente o commit criado nesta tarefa, se HEAD ainda for esse commit e a branch remota existir exatamente no seu pai; commits anteriores devem ser enviados manualmente. Pull request e **Remover worktree** são exclusivos de tarefas isoladas. Commit e push usam o seu `git`; pull request usa o `gh`. URLs exibidas e persistidas omitem credenciais. O agente continua proibido de fazer push, e merge e deploy não são oferecidos. **Remover worktree** apaga a pasta isolada e mantém a branch; o Git recusa se houver trabalho sem commit.
+Tarefas com branch própria e tarefas Git na própria pasta mostram a aba **Entregar**, com o mesmo layout nos dois modos. A tela de revisão mostra o que será feito (arquivos, mensagem, branch, remoto) e o botão dela é a aprovação: a ação é registrada e executada no mesmo passo. **Commit, enviar e abrir PR** faz as três etapas depois de uma revisão só. O assistente de commit abre direto na mensagem sugerida, editável. No modo direto nenhum arquivo vem selecionado; o commit preserva o staged dos arquivos não escolhidos e mantém hooks e assinatura do Git. A aprovação revalida pasta, branch, HEAD e arquivos; tarefas e publicações concorrentes na pasta ficam bloqueadas. O push direto é separado e envia somente o commit criado nesta tarefa, se HEAD ainda for esse commit e a branch remota existir exatamente no seu pai; commits anteriores devem ser enviados manualmente. Pull request e **Remover cópia separada** são exclusivos de tarefas isoladas. Commit e push usam o seu `git`; pull request usa o `gh`. URLs exibidas e persistidas omitem credenciais. O agente continua proibido de fazer push, e merge e deploy não são oferecidos. **Remover cópia separada** apaga a pasta isolada e mantém a branch; o Git recusa se houver trabalho sem commit.
 
 ### Quadro e pull requests
 
@@ -174,4 +174,5 @@ A fila de tarefas abre como um quadro em que cada tarefa se posiciona sozinha: N
 - O Eleazar nunca tenta extrair credenciais dos provedores.
 - O adaptador Antigravity inicia `agy acp --sandbox` no modo `default` e nunca usa `--dangerously-skip-permissions`. **Limitacao conhecida:** em testes reais com a 1.5.9, o `agy` pediu permissao para editar dentro de `.eleazar` neste repositorio, mas nao pediu em pastas dentro do diretorio temporario do sistema. Nao use o Antigravity em projetos guardados no diretorio temporario.
 - O roteador nao envia uma tarefa a um provedor explicitamente nao autenticado.
-- Commit, push e pull request so rodam depois da aprovacao explicita do operador no painel Publicacao. Merge, deploy e comandos destrutivos nao sao executados pelo Control Room.
+- Commit, push e pull request so rodam quando o operador confirma na tela de revisão da aba Entregar, e cada ação fica registrada. Merge, deploy e comandos destrutivos nao sao executados pelo Control Room.
+- O chat nunca escreve: o modo Conversa só lê arquivos e o coordenador não tem ferramentas; tarefas só começam com Executar no card ou, se você ligar, com Delegar sem perguntar no projeto.
