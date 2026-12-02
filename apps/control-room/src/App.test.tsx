@@ -133,9 +133,44 @@ describe("Resume", () => {
     const resume = vi.spyOn(controlled, "resumeTask").mockResolvedValue(snapshot.tasks[0]!);
     const user = userEvent.setup();
     render(<App client={controlled} />);
-    await user.click(await screen.findByRole("button", { name: /Retomar de onde parou/ }));
+    await user.click(await screen.findByRole("button", { name: "Tentar de novo" }));
     expect(resume).toHaveBeenCalledWith("task-1");
-    expect(await screen.findByText("Execução retomada de onde parou.")).toBeInTheDocument();
+    expect(await screen.findByText("Rodada retomada de onde parou.")).toBeInTheDocument();
+    // Re-queueing is still there, behind "Mais", and sending a message is not the main action.
+    expect(screen.getByRole("button", { name: "Enviar" })).toHaveClass("secondary");
+    await user.click(screen.getByText("Mais"));
+    expect(screen.getByRole("button", { name: /Reenfileirar sem executar/ })).toBeInTheDocument();
+  });
+});
+
+describe("One main action per state", () => {
+  it("runs a failed task again when its last round never reached an agent", async () => {
+    window.location.hash = "#/tasks/task-1";
+    const controlled = client();
+    const snapshot = await controlled.getSnapshot();
+    vi.spyOn(controlled, "getSnapshot").mockResolvedValue({ ...snapshot, tasks: [{ ...snapshot.tasks[0]!, status: "failed" }], runs: [{ ...snapshot.runs[0]!, provider: null, status: "failed", summary: "Nenhum provedor." }] });
+    const retry = vi.spyOn(controlled, "retryTask");
+    const execute = vi.spyOn(controlled, "executeTask");
+    const resume = vi.spyOn(controlled, "resumeTask");
+    const user = userEvent.setup();
+    render(<App client={controlled} />);
+    await user.click(await screen.findByRole("button", { name: "Tentar de novo" }));
+    await waitFor(() => expect(execute).toHaveBeenCalledWith("task-1", "auto"));
+    expect(retry).toHaveBeenCalledWith("task-1");
+    expect(resume).not.toHaveBeenCalled();
+  });
+
+  it("keeps the new message as the main action of a finished task and the related task under Mais", async () => {
+    window.location.hash = "#/tasks/task-1";
+    const user = userEvent.setup();
+    render(<App client={client()} />);
+    await screen.findByLabelText("Nova mensagem para o agente");
+    expect(screen.getByRole("button", { name: "Enviar" })).toHaveClass("primary");
+    const menu = screen.getByRole("button", { name: /Criar tarefa relacionada/ }).closest("details")!;
+    expect(menu).toHaveClass("more-menu");
+    expect(menu).not.toHaveAttribute("open");
+    await user.click(screen.getByText("Mais"));
+    expect(menu).toHaveAttribute("open");
   });
 });
 
@@ -703,7 +738,9 @@ describe("Task workspace", () => {
     };
     await waitFor(() => expect(status).toHaveTextContent("Falhou"), { timeout: 4_000 });
     expect(screen.getByText("O checkout ficou indisponível.")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Reenfileirar tarefa" }));
+    expect(screen.getByRole("button", { name: "Tentar de novo" })).toHaveClass("primary");
+    await user.click(screen.getByText("Mais"));
+    await user.click(screen.getByRole("button", { name: /Reenfileirar sem executar/ }));
     await waitFor(() => expect(status).toHaveTextContent("Na fila"));
     expect(retryTask).toHaveBeenCalledWith(queued.id);
     expect(screen.getByRole("button", { name: "Ver última tentativa" })).toBeInTheDocument();

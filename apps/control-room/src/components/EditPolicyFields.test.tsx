@@ -33,14 +33,13 @@ describe("Edit policy controls", () => {
     act(() => result.current.reset()); expect(result.current.editPolicy).toBe("scope"); expect(result.current.options()).toEqual({});
   });
 
-  it("sends review for follow-up and resume, and a new turn starts at the default", async () => {
-    const onSend = vi.fn(); const onResume = vi.fn(); const user = userEvent.setup();
-    const view = render(<TaskFollowUp key="turn-1" busy={false} resumesSession onSend={onSend} onResume={onResume} supportsScope />);
+  it("sends review for a follow-up, and a new round starts at the default", async () => {
+    const onSend = vi.fn(); const user = userEvent.setup();
+    const view = render(<TaskFollowUp key="turn-1" busy={false} resumesSession onSend={onSend} supportsScope />);
     await user.selectOptions(screen.getByRole("combobox"), "review");
     await user.type(screen.getByLabelText("Nova mensagem para o agente"), "Ajuste"); await user.click(screen.getByRole("button", { name: "Enviar" }));
     expect(onSend).toHaveBeenCalledWith("Ajuste", "review");
-    await user.click(screen.getByRole("button", { name: "Retomar de onde parou" })); expect(onResume).toHaveBeenCalledWith("review");
-    view.rerender(<TaskFollowUp key="turn-2" busy={false} resumesSession onSend={onSend} onResume={onResume} supportsScope />);
+    view.rerender(<TaskFollowUp key="turn-2" busy={false} resumesSession onSend={onSend} supportsScope />);
     expect(screen.getByRole("combobox")).toHaveValue("scope");
   });
 

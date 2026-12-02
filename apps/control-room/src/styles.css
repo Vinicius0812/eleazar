@@ -1864,6 +1864,59 @@ kbd {
 .task-next-actions > a {
   margin-right: auto;
 }
+/* "Mais": the secondary actions of a screen, so each state keeps one main action. */
+.more-menu {
+  position: relative;
+}
+.more-menu > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  list-style: none;
+}
+.more-menu > summary::-webkit-details-marker {
+  display: none;
+}
+.more-menu-items {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  z-index: 20;
+  display: grid;
+  min-width: 220px;
+  padding: 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: 0 12px 30px rgba(15, 23, 42, .16);
+}
+.more-menu-items > button,
+.more-menu-items > a {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font-size: 14px;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+}
+.more-menu-items > button:hover,
+.more-menu-items > a:hover {
+  background: var(--surface-hover);
+}
 .composer-run {
   display: inline-flex;
   flex-wrap: wrap;

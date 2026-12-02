@@ -66,6 +66,7 @@ import { SkillsPage } from "./components/SkillsPage.js";
 import { AgentsPage } from "./components/AgentsPage.js";
 import { CatalogImportDialog } from "./components/CatalogImportDialog.js";
 import { TaskFollowUp } from "./components/TaskFollowUp.js";
+import { MoreMenu } from "./components/MoreMenu.js";
 import { TaskPublishing } from "./components/TaskPublishing.js";
 import { DirectTaskPublishing } from "./components/DirectTaskPublishing.js";
 import { TaskBoard } from "./components/TaskBoard.js";
@@ -489,6 +490,14 @@ export function App({ client }: { client: ControlRoomClient }) {
    * Creating a worktree can take minutes. Once the host has claimed the task, its own screen shows the
    * progress and the Cancel button, so the dialog must not stay in front of it.
    */
+  /**
+   * The one main action of a failed task: continue with the same agent (reloading its conversation
+   * when it can), or, when the last round never reached an agent, run it again with Automático.
+   */
+  function tryAgain(task: Task, run: Run | undefined) {
+    void mutate(() => untilPreparing(task.id, run?.provider ? client.resumeTask(task.id) : client.retryTask(task.id).then(() => client.executeTask(task.id, "auto"))),
+      run?.provider ? "Rodada retomada de onde parou." : "Tarefa executada de novo.");
+  }
   function togglePin(task: Task) {
     void mutate(() => client.pinTask(task.id, !task.pinnedAt), task.pinnedAt ? "Tarefa desafixada." : "Tarefa fixada no topo do projeto.");
   }
@@ -904,7 +913,7 @@ export function App({ client }: { client: ControlRoomClient }) {
                    followUp={selectedTaskFinished && selectedRun ? <TaskFollowUp key={`${selectedTask.id}:${selectedRun.id}`} busy={busy} resumesSession={selectedRun.transport === "acp" && Boolean(selectedRun.sessionId)}
                      supportsScope={Boolean(providers.find((item) => item.provider === selectedRun.provider)?.editPolicies?.includes("scope"))}
                      roots={(data?.projects.find((item) => item.id === selectedTask.projectId)?.directories ?? []).filter((item) => selectedTask.directoryIds.includes(item.id))} worktree={selectedTask.usesWorktree}
-                     {...(selectedTask.status === "failed" && selectedRun.provider ? { onResume: (editPolicy: import("./services/contracts.js").EditPolicy) => void mutate(() => untilPreparing(selectedTask.id, editPolicy === "review" ? client.resumeTask(selectedTask.id, editPolicy) : client.resumeTask(selectedTask.id)), "Execução retomada de onde parou.") } : {})}
+                     primary={selectedTask.status !== "failed"}
                      onSend={(prompt, editPolicy) => void mutate(() => editPolicy ? client.sendTaskMessage(selectedTask.id, prompt, editPolicy) : client.sendTaskMessage(selectedTask.id, prompt), "Mensagem enviada ao agente.")} /> : undefined}
                    publishing={selectedTask.branch ? <TaskPublishing task={selectedTask} actions={selectedActions} busy={busy} pullRequests={(data?.pullRequests ?? []).filter((item) => item.taskId === selectedTask.id)}
                      onSuggest={() => client.suggestCommit(selectedTask.id)}
@@ -916,12 +925,15 @@ export function App({ client }: { client: ControlRoomClient }) {
                      onDecide={(actionId, decision) => void mutate(() => client.decideTaskAction(actionId, decision), "Decisão registrada; confira o resultado abaixo.")} /> : undefined}
                    actions={<>
                      <a className="secondary" href={fileExplorerHash(selectedTask.id)}><FolderTree size={16} aria-hidden="true" /> Explorar arquivos</a>
-                     {selectedTask.comparisonId && <a className="secondary" href={`#/comparisons/${encodeURIComponent(selectedTask.comparisonId)}`}><GitCompare size={16} aria-hidden="true" /> Comparar agentes</a>}
                      {selectedRun && <button className="secondary" onClick={() => openExecution(selectedRun.id)}>{selectedTask.status === "queued" ? "Ver última tentativa" : "Ver detalhes da execução"}</button>}
                      {selectedTask.status === "queued" && <button className="primary" disabled={busy} onClick={() => open({ kind: "execute", task: selectedTask })}><Play size={16} aria-hidden="true" /> Executar tarefa</button>}
                      {selectedApproval && selectedTask.status === "waiting_approval" && <button className="primary" disabled={busy} onClick={() => open({ kind: "approval", approval: selectedApproval })}><ShieldCheck size={16} aria-hidden="true" /> Revisar aprovação</button>}
-                     {selectedTask.status === "failed" && <button className={selectedRun?.provider ? "secondary" : "primary"} disabled={busy} onClick={() => void mutate(() => client.retryTask(selectedTask.id), "Tarefa reenfileirada.")}><RefreshCw size={16} aria-hidden="true" /> {busy ? "Reenfileirando…" : "Reenfileirar tarefa"}</button>}
-                     {selectedTask.status === "completed" && <button className="primary" disabled={busy} onClick={() => open({ kind: "related", task: selectedTask })}><Plus size={16} aria-hidden="true" /> Criar tarefa relacionada</button>}
+                     {selectedTask.status === "failed" && <button className="primary" disabled={busy} onClick={() => tryAgain(selectedTask, selectedRun)}><RefreshCw size={16} aria-hidden="true" /> {busy ? "Aguarde…" : "Tentar de novo"}</button>}
+                     {(selectedTask.status === "failed" || selectedTask.status === "completed" || selectedTask.comparisonId) && <MoreMenu>
+                       {selectedTask.comparisonId && <a href={`#/comparisons/${encodeURIComponent(selectedTask.comparisonId)}`}><GitCompare size={15} aria-hidden="true" /> Comparar agentes</a>}
+                       {selectedTask.status === "failed" && <button type="button" disabled={busy} onClick={() => void mutate(() => client.retryTask(selectedTask.id), "Tarefa de volta na fila.")}><ListTodo size={15} aria-hidden="true" /> Reenfileirar sem executar</button>}
+                       {selectedTask.status === "completed" && <button type="button" disabled={busy} onClick={() => open({ kind: "related", task: selectedTask })}><Plus size={15} aria-hidden="true" /> Criar tarefa relacionada</button>}
+                     </MoreMenu>}
                    </>}
                  />
                ) : (

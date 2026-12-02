@@ -6,12 +6,13 @@ import { EditPolicyFields } from "./EditPolicyFields.js";
 import type { EditPolicy } from "../services/contracts.js";
 
 /** Sends another message to a task whose last turn finished, keeping its folder or worktree. */
-export function TaskFollowUp({ busy, resumesSession, onSend, onResume, supportsScope = "auto", roots = [], worktree = false }: {
+export function TaskFollowUp({ busy, resumesSession, onSend, primary = true, supportsScope = "auto", roots = [], worktree = false }: {
   busy: boolean;
   /** True when the previous turn left an ACP session the agent may resume. */
   resumesSession: boolean;
   onSend(prompt: string, editPolicy?: EditPolicy): void;
-  onResume?(editPolicy: EditPolicy): void;
+  /** False when another action is the main one of the screen (a failed task: "Tentar de novo"). */
+  primary?: boolean;
   supportsScope?: boolean | "auto";
   roots?: Array<{ name: string; path: string }>;
   worktree?: boolean;
@@ -39,8 +40,7 @@ export function TaskFollowUp({ busy, resumesSession, onSend, onResume, supportsS
         <small>{resumesSession
           ? "Continua nas mesmas pastas e na mesma conversa com o agente."
           : "Continua nas mesmas pastas; o agente recebe o pedido original junto com esta mensagem."}</small>
-        <button className="primary" disabled={busy || !prompt.trim()}><ArrowUp size={16} aria-hidden="true" /> {busy ? "Enviando…" : "Enviar"}</button>
-        {onResume && <button type="button" className="secondary" disabled={busy} onClick={() => onResume(editPolicy)}>Retomar de onde parou</button>}
+        <button className={primary ? "primary" : "secondary"} disabled={busy || !prompt.trim()}><ArrowUp size={16} aria-hidden="true" /> {busy ? "Enviando…" : "Enviar"}</button>
       </div>
     </form>
   );
