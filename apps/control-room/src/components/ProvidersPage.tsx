@@ -68,7 +68,7 @@ function ProviderCard({ status, busy, verifying, onVerify, onChange }: { status:
 
       {(verification && !verification.connected || !status.available) && <p className="provider-problem">{verification && !verification.connected ? verification.detail : status.detail}</p>}
 
-      {needsLogin && <LoginHelp status={status} />}
+      <ProviderSetupActions status={status} needsLogin={needsLogin} />
 
       <div className="provider-options">
         <label className="scope-option">
@@ -144,23 +144,46 @@ function QuotaPanel({ status, busy, onChange }: { status: ProviderStatus; busy: 
   );
 }
 
-function LoginHelp({ status }: { status: ProviderStatus }) {
+type SetupStep = "install" | "update" | "login";
+const officialGuides: Record<string, { install: string; update: string; auth: string; installCommand: string; loginCommand: string }> = {
+  codex: { install: "https://learn.chatgpt.com/docs/codex/cli", update: "https://learn.chatgpt.com/docs/codex/cli", auth: "https://learn.chatgpt.com/docs/auth", installCommand: "npm install -g @openai/codex", loginCommand: "codex login" },
+  claude: { install: "https://code.claude.com/docs/en/setup", update: "https://code.claude.com/docs/en/setup", auth: "https://code.claude.com/docs/en/cli-reference", installCommand: "winget install Anthropic.ClaudeCode", loginCommand: "claude auth login" },
+  antigravity: { install: "https://antigravity.google/docs/cli/install/", update: "https://antigravity.google/docs/cli/reference?app=antigravity", auth: "https://antigravity.google/docs/getting-started", installCommand: "irm https://antigravity.google/cli/install.ps1 | iex", loginCommand: "agy" },
+};
+
+function ProviderSetupActions({ status, needsLogin }: { status: ProviderStatus; needsLogin: boolean }) {
+  const [step, setStep] = useState<SetupStep | null>(null);
   const [copied, setCopied] = useState(false);
-  async function copy() {
-    try { await navigator.clipboard.writeText(status.login.command); setCopied(true); } catch { setCopied(false); }
+  const guide = officialGuides[status.provider];
+  const action = !status.available ? "install" : step;
+  const command = action === "install" ? guide?.installCommand : action === "login" ? guide?.loginCommand : null;
+  const link = action === "install" ? guide?.install : action === "login" ? guide?.auth : action === "update" ? guide?.update : null;
+  function choose(next: SetupStep) { setStep(step === next ? null : next); setCopied(false); }
+  async function copy(value: string) {
+    try { await navigator.clipboard.writeText(value); setCopied(true); } catch { setCopied(false); }
   }
   return (
-    <div className="provider-login">
-      <strong>{status.authenticated === false ? "Conecte a sua conta" : "Se ainda não entrou na conta"}</strong>
-      <p>{status.login.hint} Rode no seu terminal e depois use Verificar conexão:</p>
-      <div className="provider-command">
-        <code>{status.login.command}</code>
-        <button className="text-button" type="button" onClick={() => void copy()}><Copy size={14} aria-hidden="true" /> {copied ? "Copiado" : "Copiar"}</button>
+    <div className="provider-setup">
+      <div className="provider-setup-actions">
+        {!status.available && <button className="secondary" type="button" aria-expanded={action === "install"} onClick={() => choose("install")}>Instalar / Baixar</button>}
+        {status.available && <button className="secondary" type="button" aria-expanded={step === "update"} onClick={() => choose("update")}>Atualizar CLI</button>}
+        {needsLogin && <button className="secondary" type="button" aria-expanded={step === "login"} onClick={() => choose("login")}>Entrar na conta</button>}
       </div>
+      {action && <div className="provider-login" role="region" aria-label={`${action === "install" ? "Instalação" : action === "update" ? "Atualização" : "Login"} do ${status.label}`}>
+        <strong>{action === "install" ? "Instale o CLI no seu computador" : action === "update" ? "Atualize pelo método de instalação" : "Entre pelo próprio CLI"}</strong>
+        {!guide ? <p>Este provedor é personalizado. Consulte a documentação de quem forneceu o executável; o Eleazar não conhece um comando oficial para instalá-lo, atualizá-lo ou entrar na conta.</p>
+          : <>
+            {action === "install" && <p>{status.provider === "codex" ? "No terminal com Node.js e npm instalados:" : status.provider === "claude" ? "No Windows, com WinGet instalado:" : "No PowerShell do Windows:"} Para outros métodos ou sistemas, consulte a documentação oficial.</p>}
+            {action === "update" && <p>O método de instalação deste executável não está confirmado. Use a documentação oficial e atualize pelo mesmo método; um comando genérico pode atualizar outra cópia.</p>}
+            {action === "login" && <p>{status.provider === "antigravity" ? "Execute no terminal e escolha a opção de login. O fluxo oficial abrirá no navegador." : "Execute no terminal. O CLI abrirá o fluxo oficial de autenticação no navegador."} Abrir a documentação, por si só, não conecta o CLI.</p>}
+            {command && <div className="provider-command"><code>{command}</code><button className="text-button" type="button" onClick={() => void copy(command)}><Copy size={14} aria-hidden="true" /> {copied ? "Copiado" : "Copiar comando"}</button></div>}
+            {link && <a href={link} target="_blank" rel="noopener noreferrer">Abrir documentação oficial ↗</a>}
+          </>}
+        <p>Depois de concluir no terminal, volte aqui e use Atualizar status e Verificar conexão.</p>
+      </div>}
     </div>
   );
 }
-
 function ExecutableForm({ status, busy, onChange }: { status: ProviderStatus; busy: boolean } & Pick<Props, "onChange">) {
   const saved = status.preferences.executablePath;
   const [path, setPath] = useState(saved ?? "");

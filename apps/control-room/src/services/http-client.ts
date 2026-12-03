@@ -23,7 +23,16 @@ export function createHttpControlRoomClient(baseUrl = apiBase): ControlRoomClien
     listConversations() { return request<import("./contracts.js").Conversation[]>("/conversations"); },
     createConversation(input = {}) { return request<import("./contracts.js").Conversation>("/conversations", { method: "POST", body: JSON.stringify(input) }); },
     getConversation(id) { return request<import("./contracts.js").ConversationDetail>(conversation(id)); },
-    sendConversationMessage(id, text, mode) { return request(`${conversation(id)}/messages`, { method: "POST", body: JSON.stringify({ text, mode }) }); },
+    sendConversationMessage(id, text, mode, context) {
+      const pending = request<Awaited<ReturnType<ControlRoomClient["sendConversationMessage"]>>>(`${conversation(id)}/messages${context ? "/context" : ""}`, { method: "POST", body: JSON.stringify({ text, mode, ...context }) });
+      return context ? pending.catch((error: unknown) => {
+        if (error instanceof Error && "status" in error && error.status === 404 && /Rota nao encontrada/u.test(error.message)) {
+          throw new Error("O servidor local ainda está na versão anterior. Reinicie o Control Room quando não houver tarefas em andamento e tente novamente.");
+        }
+        throw error;
+      }) : pending;
+    },
+    conversationImageUrl(id, imageId) { return `${baseUrl}${conversation(id)}/images/${encodeURIComponent(imageId)}`; },
     async cancelConversation(id) { await request<unknown>(`${conversation(id)}/cancel`, { method: "POST", body: "{}" }); },
     async deleteConversation(id) { await request<unknown>(`${conversation(id)}/delete`, { method: "POST", body: "{}" }); },
     redirectConversation(id, messageId) { return request(`${conversation(id)}/messages/${encodeURIComponent(messageId)}/redirect`, { method: "POST", body: "{}" }); },
@@ -149,6 +158,8 @@ export function createHttpControlRoomClient(baseUrl = apiBase): ControlRoomClien
     registerProject(input: RegisterProjectInput) { return request<Project>("/projects", { method: "POST", body: JSON.stringify(input) }); },
     updateProject(projectId, input) { return request<Project>(`/projects/${encodeURIComponent(projectId)}/update`, { method: "POST", body: JSON.stringify(input) }); },
     updateProjectIsolation(projectId, isolation) { return request<Project>(`/projects/${encodeURIComponent(projectId)}/settings`, { method: "POST", body: JSON.stringify({ isolation }) }); },
+    getProjectBrief(projectId) { return request(`/projects/${encodeURIComponent(projectId)}/brief`); },
+    saveProjectBrief(projectId, input) { return request(`/projects/${encodeURIComponent(projectId)}/brief`, { method: "POST", body: JSON.stringify(input) }); },
     updateProjectAutoDelegate(projectId, autoDelegate) { return request<Project>(`/projects/${encodeURIComponent(projectId)}/settings`, { method: "POST", body: JSON.stringify({ autoDelegate }) }); },
     createTask(input: CreateTaskInput, execute) {
       return request<import("./contracts.js").CreatedTask>("/tasks", { method: "POST", body: JSON.stringify(execute ? { ...input, execute } : input) });

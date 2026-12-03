@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync, realpathSync } from "node:fs";
-import { dirname, resolve, sep } from "node:path";
+import { basename, dirname, resolve, sep } from "node:path";
 
 import Database from "better-sqlite3";
 
@@ -24,7 +24,10 @@ import type {
   TaskTransition
 } from "../core/control-room.js";
 import type { ProviderPreferences } from "../core/contracts.js";
+import type { ProjectBrief } from "../core/project-brief.js";
 import type { Conversation, ConversationEvent, ConversationEventKind, ConversationMessage, ConversationStore, TaskProposal } from "../core/conversations.js";
+import type { ConversationImage, ImageMime } from "../core/conversation-attachments.js";
+import { prunePrivateImages, readPrivateImage, removePrivateImage, writePrivateImage } from "./private-image-files.js";
 
 /** Operator choices of an existing database, read without migrating or writing to it. */
 export function readProviderPreferences(databasePath: string): Map<string, ProviderPreferences> {
@@ -47,6 +50,12 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
     this.#db.pragma("journal_mode = WAL");
     this.#db.pragma("foreign_keys = ON");
     this.#migrate();
+    this.#db.transaction(() => {
+      const exists = this.#db.prepare("SELECT 1 FROM conversation_images WHERE id = ?");
+      prunePrivateImages(this.#conversationImageDirectory(), (id) => Boolean(exists.get(id)));
+      const taskImageExists = this.#db.prepare("SELECT 1 FROM task_input_images WHERE image_id = ?");
+      prunePrivateImages(this.#taskImageDirectory(), (id) => Boolean(taskImageExists.get(id)));
+    }).immediate();
   }
 
   close(): void {
@@ -67,6 +76,29 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
   getProject(id: string): LocalProject | null {
     const row = this.#db.prepare("SELECT * FROM projects WHERE id = ?").get(id);
     return mapProject(row, row ? this.#directoriesFor(id) : []);
+  }
+  getProjectBrief(projectId: string): ProjectBrief | null {
+    const row = this.#db.prepare(`SELECT project_id, objective, decisions, next_steps, source_task_ids_json, revision, updated_at
+      FROM project_briefs WHERE project_id = ?`).get(projectId) as Row | undefined;
+    if (!row) return null;
+    // A deleted task ceases to be a source. Retain the manually confirmed project notes.
+    const sources = JSON.parse(stringValue(row, "source_task_ids_json")) as string[];
+    const exists = this.#db.prepare("SELECT 1 FROM tasks WHERE id = ? AND project_id = ?");
+    return { projectId, objective: stringValue(row, "objective"), decisions: stringValue(row, "decisions"),
+      nextSteps: stringValue(row, "next_steps"), sourceTaskIds: sources.filter((id) => exists.get(id, projectId)),
+      revision: stringValue(row, "revision"), updatedAt: stringValue(row, "updated_at") };
+  }
+  saveProjectBrief(brief: ProjectBrief, expectedRevision: string | null): boolean {
+    const { sourceTaskIds, ...values } = brief;
+    const params = { ...values, sources: JSON.stringify(sourceTaskIds), oldRevision: expectedRevision };
+    if (expectedRevision === null) {
+      return this.#db.prepare(`INSERT INTO project_briefs (project_id, objective, decisions, next_steps, source_task_ids_json, revision, updated_at)
+        VALUES (@projectId, @objective, @decisions, @nextSteps, @sources, @revision, @updatedAt)
+        ON CONFLICT(project_id) DO NOTHING`).run(params).changes === 1;
+    }
+    return this.#db.prepare(`UPDATE project_briefs SET objective = @objective, decisions = @decisions, next_steps = @nextSteps,
+      source_task_ids_json = @sources, revision = @revision, updated_at = @updatedAt
+      WHERE project_id = @projectId AND revision = @oldRevision`).run(params).changes === 1;
   }
   listProjects(): LocalProject[] {
     return this.#db.prepare("SELECT * FROM projects ORDER BY created_at DESC").all().map((row) => {
@@ -127,13 +159,39 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
     const paths = new Set(directories.filter((directory) => ids.includes(directory.id)).map((directory) => canonical(directory.path)));
     return directories.filter((directory) => { const path = canonical(directory.path); return [...paths].some((other) => path === other || path.startsWith(other + sep) || other.startsWith(path + sep)); }).map((directory) => directory.id);
   }
-  createTask(task: ControlRoomTask): void {
-    this.#db.transaction(() => {
-      this.#db.prepare(`INSERT INTO tasks (id, project_id, target_directory_id, uses_worktree, title, prompt, priority, status, kind, worktree_path, dispatch_lease, comparison_id, agent_profile_id, skill_ids_json, created_at, updated_at)
-        VALUES (@id, @projectId, @targetDirectoryId, @usesWorktree, @title, @prompt, @priority, @status, @kind, @worktreePath, @dispatchLease, @comparisonId, @agentProfileId, @skillIdsJson, @createdAt, @updatedAt)`).run({ ...task, comparisonId: task.comparisonId ?? null,
-        agentProfileId: task.agentProfileId ?? null, skillIdsJson: task.skillIds?.length ? JSON.stringify(task.skillIds) : null, usesWorktree: task.usesWorktree ? 1 : 0 });
+  createTask(task: ControlRoomTask, imageInput?: import("../core/control-room.js").TaskImageInput): void {
+    const createdImages: string[] = [];
+    const directory = this.#taskImageDirectory();
+    const create = this.#db.transaction(() => {
+      this.#db.prepare(`INSERT INTO tasks (id, project_id, target_directory_id, uses_worktree, title, prompt, priority, status, kind, worktree_path, dispatch_lease, comparison_id, agent_profile_id, profile_guidance_only, skill_ids_json, created_at, updated_at)
+        VALUES (@id, @projectId, @targetDirectoryId, @usesWorktree, @title, @prompt, @priority, @status, @kind, @worktreePath, @dispatchLease, @comparisonId, @agentProfileId, @profileGuidanceOnly, @skillIdsJson, @createdAt, @updatedAt)`).run({ ...task, comparisonId: task.comparisonId ?? null,
+        agentProfileId: task.agentProfileId ?? null, profileGuidanceOnly: task.profileGuidanceOnly ? 1 : 0, skillIdsJson: task.skillIds?.length ? JSON.stringify(task.skillIds) : null, usesWorktree: task.usesWorktree ? 1 : 0 });
       this.#replaceTaskDirectoryScope(task.id, task.directoryIds);
-    })();
+      if (imageInput?.images.length) {
+        const insert = this.#db.prepare("INSERT INTO task_input_images (task_id, position, provider, mime_type, image_id, size_bytes, sha256) VALUES (?, ?, ?, ?, ?, ?, ?)");
+        imageInput.images.forEach((image, index) => {
+          const file = writePrivateImage(directory, Buffer.from(image.data, "base64"));
+          createdImages.push(file.id);
+          insert.run(task.id, index, imageInput.provider, image.mimeType, file.id, file.size, file.sha256);
+        });
+      }
+    });
+    try { create(); }
+    catch (error) {
+      for (const id of createdImages) { try { removePrivateImage(directory, id); } catch { /* Preserve the transaction error; startup can prune. */ } }
+      throw error;
+    }
+  }
+  #taskImageDirectory(): string { return resolve(this.#db.name + ".task-images"); }
+  getTaskImageInput(taskId: string): import("../core/control-room.js").TaskImageInput | null {
+    type ImageInput = import("../core/control-room.js").TaskImageInput;
+    const rows = this.#db.prepare("SELECT provider, mime_type, image_id, size_bytes, sha256 FROM task_input_images WHERE task_id = ? ORDER BY position").all(taskId) as
+      Array<{ provider: ImageInput["provider"]; mime_type: ImageInput["images"][number]["mimeType"]; image_id: string; size_bytes: number; sha256: string }>;
+    if (!rows.length) return null;
+    return { provider: rows[0]!.provider, images: rows.map((row) => ({
+      mimeType: row.mime_type,
+      data: readPrivateImage(this.#taskImageDirectory(), { id: row.image_id, size: row.size_bytes, sha256: row.sha256 }).toString("base64")
+    })) };
   }
   getTask(id: string): ControlRoomTask | null {
     const row = this.#db.prepare("SELECT * FROM tasks WHERE id = ?").get(id);
@@ -468,7 +526,8 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
     return this.getTask(taskId);
   }
   deleteTask(taskId: string): boolean {
-    return this.#db.transaction(() => {
+    const removed = this.#db.transaction(() => {
+      const images = this.#db.prepare("SELECT image_id FROM task_input_images WHERE task_id = ?").all(taskId) as Array<{ image_id: string }>;
       const executions = "SELECT id FROM executions WHERE task_id = @taskId";
       for (const table of ["execution_events", "execution_logs", "execution_permissions", "execution_file_changes"]) {
         this.#db.prepare(`DELETE FROM ${table} WHERE execution_id IN (${executions})`).run({ taskId });
@@ -476,8 +535,12 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
       for (const table of ["executions", "delegation_decisions", "task_transitions", "task_worktrees", "task_pull_requests", "task_outbound_actions", "task_directory_scopes"]) {
         this.#db.prepare(`DELETE FROM ${table} WHERE task_id = @taskId`).run({ taskId });
       }
-      return this.#db.prepare("DELETE FROM tasks WHERE id = @taskId").run({ taskId }).changes === 1;
-    })();
+      return this.#db.prepare("DELETE FROM tasks WHERE id = @taskId").run({ taskId }).changes === 1 ? images : null;
+    }).immediate();
+    for (const { image_id } of removed ?? []) {
+      try { removePrivateImage(this.#taskImageDirectory(), image_id); } catch { /* Retry orphan cleanup on startup. */ }
+    }
+    return removed !== null;
   }
   createTaskTemplate(template: TaskTemplate): void {
     this.#db.prepare(`INSERT INTO task_templates (id, name, title, prompt, kind, priority, project_id, created_at)
@@ -510,6 +573,9 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
   #migrate(): void {
     this.#db.exec(`
       CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, path TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS project_briefs (project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+        objective TEXT NOT NULL, decisions TEXT NOT NULL, next_steps TEXT NOT NULL, source_task_ids_json TEXT NOT NULL,
+        revision TEXT NOT NULL, updated_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS project_directories (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), name TEXT NOT NULL,
         path TEXT NOT NULL, position INTEGER NOT NULL, is_git_repository INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL,
         UNIQUE(project_id, path), UNIQUE(project_id, position));
@@ -518,6 +584,9 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
       CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), title TEXT NOT NULL,
         prompt TEXT NOT NULL, priority TEXT NOT NULL, status TEXT NOT NULL, kind TEXT NOT NULL, worktree_path TEXT, dispatch_lease TEXT,
         created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS task_input_images (task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        position INTEGER NOT NULL, provider TEXT NOT NULL, mime_type TEXT NOT NULL, image_id TEXT NOT NULL UNIQUE, size_bytes INTEGER NOT NULL, sha256 TEXT NOT NULL,
+        PRIMARY KEY (task_id, position));
       CREATE TABLE IF NOT EXISTS executions (id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id), lease_id TEXT, provider TEXT,
         status TEXT NOT NULL, started_at TEXT, finished_at TEXT, summary TEXT, output TEXT, usage_json TEXT);
       CREATE TABLE IF NOT EXISTS execution_logs (id TEXT PRIMARY KEY, execution_id TEXT NOT NULL REFERENCES executions(id),
@@ -559,10 +628,14 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
         role TEXT NOT NULL, mode TEXT NOT NULL, kind TEXT NOT NULL, content TEXT NOT NULL, proposals_json TEXT NOT NULL DEFAULT '[]',
         status TEXT NOT NULL, error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS conversation_messages_by_conversation ON conversation_messages(conversation_id, created_at);
+      CREATE TABLE IF NOT EXISTS conversation_images (id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        name TEXT NOT NULL, mime_type TEXT NOT NULL, size_bytes INTEGER NOT NULL, sha256 TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS conversation_images_by_conversation ON conversation_images(conversation_id);
       CREATE TABLE IF NOT EXISTS conversation_events (conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, sequence INTEGER NOT NULL,
         kind TEXT NOT NULL, payload_json TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY(conversation_id, sequence));
     `);
     this.#addColumnIfMissing("projects", "isolation", "TEXT NOT NULL DEFAULT 'worktree'");
+    this.#addColumnIfMissing("conversation_messages", "context_json", "TEXT NOT NULL DEFAULT '{}'");
     this.#addColumnIfMissing("projects", "auto_delegate", "INTEGER NOT NULL DEFAULT 0");
     this.#addColumnIfMissing("provider_settings", "daily_token_budget", "INTEGER");
     this.#addColumnIfMissing("executions", "prompt", "TEXT");
@@ -572,6 +645,7 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
     this.#addColumnIfMissing("tasks", "comparison_id", "TEXT");
     this.#addColumnIfMissing("tasks", "pinned_at", "TEXT");
     this.#addColumnIfMissing("tasks", "agent_profile_id", "TEXT");
+    this.#addColumnIfMissing("tasks", "profile_guidance_only", "INTEGER NOT NULL DEFAULT 0");
     this.#addColumnIfMissing("tasks", "skill_ids_json", "TEXT");
     this.#addColumnIfMissing("executions", "lease_id", "TEXT");
     this.#addColumnIfMissing("executions", "output", "TEXT");
@@ -661,20 +735,55 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
     this.#db.prepare("UPDATE conversations SET title = @title, project_id = @projectId, updated_at = @updatedAt WHERE id = @id").run(conversation);
   }
   deleteConversation(id: string): void {
-    this.#db.transaction(() => {
+    const imageIds = this.#db.transaction(() => {
+      const images = this.#db.prepare("SELECT id FROM conversation_images WHERE conversation_id = ?").all(id) as { id: string }[];
       this.#db.prepare("DELETE FROM conversation_events WHERE conversation_id = ?").run(id);
+      this.#db.prepare("DELETE FROM conversation_images WHERE conversation_id = ?").run(id);
       this.#db.prepare("DELETE FROM conversation_messages WHERE conversation_id = ?").run(id);
       this.#db.prepare("DELETE FROM conversations WHERE id = ?").run(id);
-    })();
+      return images;
+    }).immediate();
+    for (const image of imageIds) {
+      try { removePrivateImage(this.#conversationImageDirectory(), image.id); } catch { /* orphan cleanup on startup retries */ }
+    }
   }
   saveConversationMessage(message: ConversationMessage): void {
-    this.#db.prepare(`INSERT INTO conversation_messages (id, conversation_id, role, mode, kind, content, proposals_json, status, error, created_at, updated_at)
-      VALUES (@id, @conversationId, @role, @mode, @kind, @content, @proposalsJson, @status, @error, @createdAt, @updatedAt)
+    this.#db.prepare(`INSERT INTO conversation_messages (id, conversation_id, role, mode, kind, content, proposals_json, status, error, created_at, updated_at, context_json)
+      VALUES (@id, @conversationId, @role, @mode, @kind, @content, @proposalsJson, @status, @error, @createdAt, @updatedAt, @contextJson)
       ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, content = excluded.content, proposals_json = excluded.proposals_json,
-        status = excluded.status, error = excluded.error, updated_at = excluded.updated_at`)
+        status = excluded.status, error = excluded.error, updated_at = excluded.updated_at, context_json = excluded.context_json`)
       .run({ id: message.id, conversationId: message.conversationId, role: message.role, mode: message.mode, kind: message.kind, content: message.content,
-        proposalsJson: JSON.stringify(message.proposals), status: message.status, error: message.error, createdAt: message.createdAt, updatedAt: message.updatedAt });
+        proposalsJson: JSON.stringify(message.proposals), contextJson: JSON.stringify({ attachments: message.attachments, references: message.references, contextRequiresReview: message.contextRequiresReview, briefSourceTaskIds: message.briefSourceTaskIds }), status: message.status, error: message.error, createdAt: message.createdAt, updatedAt: message.updatedAt });
   }
+  saveConversationMessageWithImages(message: ConversationMessage, images: ConversationImage[]): void {
+    const insert = this.#db.prepare("INSERT INTO conversation_images (id, conversation_id, name, mime_type, size_bytes, sha256) VALUES (?, ?, ?, ?, ?, ?)");
+    const dir = this.#conversationImageDirectory();
+    const created: string[] = [];
+    try {
+      this.#db.transaction(() => {
+        for (const image of images) {
+          const stored = writePrivateImage(dir, image.bytes, image.id);
+          created.push(stored.id);
+          insert.run(stored.id, message.conversationId, image.name, image.mimeType, stored.size, stored.sha256);
+        }
+        this.saveConversationMessage(message);
+      }).immediate();
+    } catch (error) {
+      for (const id of created) {
+        try { removePrivateImage(dir, id); } catch { /* orphan cleanup on startup retries */ }
+      }
+      throw error;
+    }
+  }
+  getConversationImage(conversationId: string, attachmentId: string): ConversationImage | null {
+    const row = this.#db.prepare("SELECT id, name, mime_type, size_bytes AS size, sha256 FROM conversation_images WHERE conversation_id = ? AND id = ?").get(conversationId, attachmentId) as { id: string; name: string; mime_type: ImageMime; size: number; sha256: string } | undefined;
+    if (!row) return null;
+    try {
+      const bytes = readPrivateImage(this.#conversationImageDirectory(), row);
+      return { id: row.id, name: row.name, mimeType: row.mime_type, size: row.size, bytes };
+    } catch { return null; }
+  }
+  #conversationImageDirectory(): string { return resolve(dirname(this.#db.name), `${basename(this.#db.name)}.chat-images`); }
   getConversationMessage(id: string): ConversationMessage | null {
     return mapConversationMessage(this.#db.prepare("SELECT * FROM conversation_messages WHERE id = ?").get(id));
   }
@@ -705,7 +814,7 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
     return this.#db.prepare("UPDATE conversation_messages SET status = 'failed', error = ?, updated_at = ? WHERE status = 'streaming'").run(reason, at).changes;
   }
 
-  #addColumnIfMissing(table: "projects" | "tasks" | "executions" | "task_transitions" | "provider_settings", column: string, definition: string): void {
+  #addColumnIfMissing(table: "projects" | "tasks" | "executions" | "task_transitions" | "provider_settings" | "conversation_messages", column: string, definition: string): void {
     const columns = this.#db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
     if (!columns.some((item) => item.name === column)) this.#db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
   }
@@ -726,11 +835,19 @@ function mapConversationMessage(row: unknown): ConversationMessage | null {
   if (!row) return null;
   const item = row as Row;
   let proposals: TaskProposal[] = [];
+  let context: Pick<ConversationMessage, "attachments" | "references" | "contextRequiresReview" | "briefSourceTaskIds"> = {};
+  try {
+    const parsed = JSON.parse(stringValue(item, "context_json")) as typeof context;
+    if (Array.isArray(parsed?.attachments) && parsed.attachments.length) context = { attachments: parsed.attachments };
+    if (Array.isArray(parsed?.references) && parsed.references.length) context.references = parsed.references;
+    if (parsed?.contextRequiresReview === true) context.contextRequiresReview = true;
+    if (Array.isArray(parsed?.briefSourceTaskIds) && parsed.briefSourceTaskIds.length) context.briefSourceTaskIds = parsed.briefSourceTaskIds;
+  } catch { /* older messages have no context */ }
   try { const parsed: unknown = JSON.parse(stringValue(item, "proposals_json")); if (Array.isArray(parsed)) proposals = parsed as TaskProposal[]; } catch { proposals = []; }
   return { id: stringValue(item, "id"), conversationId: stringValue(item, "conversation_id"), role: stringValue(item, "role") as ConversationMessage["role"],
     mode: stringValue(item, "mode") as ConversationMessage["mode"], kind: stringValue(item, "kind") as ConversationMessage["kind"], content: stringValue(item, "content"),
     proposals, status: stringValue(item, "status") as ConversationMessage["status"], error: nullableString(item, "error"),
-    createdAt: stringValue(item, "created_at"), updatedAt: stringValue(item, "updated_at") };
+    createdAt: stringValue(item, "created_at"), updatedAt: stringValue(item, "updated_at"), ...context };
 }
 function mapProject(row: unknown, directories: LocalProjectDirectory[]): LocalProject | null {
   if (!row) return null; const item = row as Row;
@@ -748,6 +865,7 @@ function mapTask(row: unknown, directoryIds: string[], branch: string | null): C
     ...(item.comparison_id ? { comparisonId: stringValue(item, "comparison_id") } : {}),
     ...(item.pinned_at ? { pinnedAt: stringValue(item, "pinned_at") } : {}),
     ...(item.agent_profile_id ? { agentProfileId: stringValue(item, "agent_profile_id") } : {}),
+    ...(item.profile_guidance_only === 1 ? { profileGuidanceOnly: true as const } : {}),
     ...(item.skill_ids_json ? { skillIds: JSON.parse(stringValue(item, "skill_ids_json")) as string[] } : {}), createdAt: stringValue(item, "created_at"), updatedAt: stringValue(item, "updated_at") };
 }
 function mapExecution(row: unknown): TaskExecution | null {

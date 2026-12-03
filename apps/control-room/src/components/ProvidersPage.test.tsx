@@ -22,6 +22,25 @@ function show(providers: ProviderStatus[], pending: string | null = null) {
 }
 
 describe("ProvidersPage", () => {
+  it("guides installation, updates and unknown login without running commands", async () => {
+    const { card } = show([
+      status("codex", { available: false, authenticated: null, executable: null }),
+      status("claude", { authenticated: null }),
+      status("quarto", { authenticated: false, executable: { path: "C:\\custom\\quarto.exe", source: "descriptor" } }),
+    ]);
+    const user = userEvent.setup();
+    expect(card("CODEX").getByRole("button", { name: "Instalar / Baixar" })).toBeInTheDocument();
+    expect(card("CODEX").getByText("npm install -g @openai/codex")).toBeInTheDocument();
+    expect(card("CODEX").getByRole("link", { name: /documentação oficial/ })).toHaveAttribute("href", "https://learn.chatgpt.com/docs/codex/cli");
+    await user.click(card("CLAUDE").getByRole("button", { name: "Entrar na conta" }));
+    expect(card("CLAUDE").getByText("claude auth login")).toBeInTheDocument();
+    await user.click(card("CLAUDE").getByRole("button", { name: "Atualizar CLI" }));
+    expect(card("CLAUDE").getByText(/mesmo método/)).toBeInTheDocument();
+    expect(card("CLAUDE").queryByRole("button", { name: "Copiar comando" })).not.toBeInTheDocument();
+    await user.click(card("QUARTO").getByRole("button", { name: "Entrar na conta" }));
+    expect(card("QUARTO").getByText(/provedor é personalizado/)).toBeInTheDocument();
+    expect(card("QUARTO").queryByRole("button", { name: "Copiar comando" })).not.toBeInTheDocument();
+  });
   it("shows the quota the Automatico reads and saves the daily budget", async () => {
     const quota = { usedPercent: 100, source: "budget" as const, dailyTokenBudget: 1_000, todayTokens: 1_000, state: "exhausted" as const };
     const { card, onChange } = show([status("codex", { usage: { ...status("codex").usage, todayTokens: 1_000, quota }, preferences: { enabled: true, automatic: true, executablePath: null, defaultModel: null, dailyTokenBudget: 1_000 } })]);
@@ -43,7 +62,7 @@ describe("ProvidersPage", () => {
     const { card } = show([status("codex", { authenticated: false })]);
     const view = card("CODEX");
     expect(view.getByText("Falta entrar na conta")).toBeInTheDocument();
-    expect(view.getByText("codex login")).toBeInTheDocument();
+    expect(view.getByRole("button", { name: "Entrar na conta" })).toBeInTheDocument();
     const settings = view.getByText(/^Ajustes/).closest("details")!;
     expect(settings).not.toHaveAttribute("open");
     for (const name of ["Participa do Automático", "Modelo padrão", "Caminho do executável", "Orçamento diário do Automático (tokens)"]) {
@@ -63,6 +82,7 @@ describe("ProvidersPage", () => {
 
   it("shows the official login command only while the login is not confirmed, without any credential field", async () => {
     const { card, onVerify } = show([status("codex", { authenticated: false }), status("claude")]);
+    await userEvent.setup().click(card("CODEX").getByRole("button", { name: "Entrar na conta" }));
     expect(card("CODEX").getByText("codex login")).toBeInTheDocument();
     expect(card("CLAUDE").queryByText("claude login")).not.toBeInTheDocument();
     expect(document.querySelector("input[type=password]")).toBeNull();

@@ -89,6 +89,8 @@ export interface AgentVerification {
 }
 
 export interface AgentRunRequest {
+  /** Binary context explicitly supplied for this run, never inferred from local paths. */
+  images?: readonly import("./conversation-attachments.js").AgentImage[];
   editPolicy?: EditPolicy;
   /** Provisioned by the host store, never accepted from a client execution payload. */
   managedWorktreeRoots?: readonly string[];
@@ -160,7 +162,7 @@ export interface ProviderCatalog {
     currentValue: string | boolean; options: Array<{ id: string; name: string }> }>;
   models: Array<{ id: string; name: string }>;
   defaultModel: string | null;
-  capabilities?: { loadSession?: boolean };
+  capabilities?: { loadSession?: boolean; promptImage?: boolean };
 }
 
 /** Stable provider-neutral catalog returned by the local Control Room API. */

@@ -12,6 +12,9 @@ export interface ProjectDirectory { id: string; name: string; path: string; crea
 /** Where agents work: an isolated worktree per task, or the project's own folders. */
 export type ProjectIsolation = "worktree" | "direct";
 export interface Project { id: string; name: string; path: string; directories: ProjectDirectory[]; isolation: ProjectIsolation; autoDelegate?: boolean; createdAt: string; }
+export interface ProjectBriefContent { objective: string; decisions: string; nextSteps: string; sourceTaskIds: string[]; }
+export interface ProjectBrief extends ProjectBriefContent { projectId: string; revision: string; updatedAt: string; }
+export interface ProjectBriefInput extends ProjectBriefContent { expectedRevision: string | null; }
 export interface Task { id: string; projectId: string; targetDirectoryId: string | null; directoryIds: string[]; usesWorktree: boolean; title: string; prompt: string; priority: Priority; status: TaskStatus; kind: string; worktreePath: string | null; branch?: string | null; dispatchLease?: string | null; comparisonId?: string | null; pinnedAt?: string | null; agentProfileId?: string | null; skillIds?: string[]; createdAt: string; updatedAt: string; }
 export type SkillSource = "eleazar" | "claude" | "codex";
 /** Instructions in the SKILL.md format; they travel in the prompt, so any provider can follow them. */
@@ -123,8 +126,15 @@ export type { CommitSuggestion } from "../../../../src/core/commit-message.js";
 /** Main chat (mirror of src/core/conversations.ts). "chat" only reads files; "coordinator" proposes tasks. */
 export type ConversationMode = "chat" | "coordinator";
 export interface Conversation { id: string; title: string; projectId: string | null; createdAt: string; updatedAt: string; }
-export interface TaskProposal { id: string; projectId: string; targetDirectoryId: string; directoryIds: string[]; title: string; prompt: string; agent: string; status: "proposed" | "executed" | "dismissed"; taskId: string | null; }
-export interface ConversationMessage { id: string; conversationId: string; role: "user" | "assistant"; mode: ConversationMode; kind: "text" | "proposals" | "redirect"; content: string; proposals: TaskProposal[]; status: "streaming" | "done" | "failed" | "cancelled"; error: string | null; createdAt: string; updatedAt: string; }
+export type ConversationImageType = "image/png" | "image/jpeg" | "image/webp";
+export interface ConversationAttachment { id: string; name: string; mimeType: ConversationImageType; size: number }
+export interface ConversationSendContext {
+  images?: { name: string; mimeType: ConversationImageType; data: string }[];
+  references?: import("./chat-reference-types.js").ChatReference[];
+  projectBriefRevision?: string;
+}
+export interface TaskProposal { id: string; projectId: string; targetDirectoryId: string; directoryIds: string[]; title: string; prompt: string; agent: string; status: "proposed" | "executed" | "dismissed"; taskId: string | null; attachments?: ConversationAttachment[]; references?: import("./chat-reference-types.js").ChatReference[]; }
+export interface ConversationMessage { id: string; conversationId: string; role: "user" | "assistant"; mode: ConversationMode; kind: "text" | "proposals" | "redirect"; content: string; proposals: TaskProposal[]; status: "streaming" | "done" | "failed" | "cancelled"; error: string | null; createdAt: string; updatedAt: string; attachments?: ConversationAttachment[]; references?: import("./chat-reference-types.js").ChatReference[]; briefSourceTaskIds?: string[]; }
 export interface ConversationDetail { conversation: Conversation; messages: ConversationMessage[]; active: boolean; lastEventId: string | null; }
 export interface ConversationEvent { conversationId: string; sequence: number; id: string; kind: "message" | "chunk" | "updated"; payload: { message?: ConversationMessage; messageId?: string; text?: string }; createdAt: string; }
 export interface ConversationStreamOptions { afterId?: string | undefined; signal: AbortSignal; onEvent(event: ConversationEvent): void; }
@@ -133,7 +143,8 @@ export interface ControlRoomClient {
   listConversations(): Promise<Conversation[]>;
   createConversation(input?: { title?: string; projectId?: string }): Promise<Conversation>;
   getConversation(conversationId: string): Promise<ConversationDetail>;
-  sendConversationMessage(conversationId: string, text: string, mode: ConversationMode): Promise<{ user: ConversationMessage; assistant: ConversationMessage }>;
+  sendConversationMessage(conversationId: string, text: string, mode: ConversationMode, context?: ConversationSendContext): Promise<{ user: ConversationMessage; assistant: ConversationMessage }>;
+  conversationImageUrl?(conversationId: string, imageId: string): string;
   /** Resolves when the stream ends; rejects on network/HTTP failure or abort. */
   streamConversationEvents(conversationId: string, options: ConversationStreamOptions): Promise<void>;
   cancelConversation(conversationId: string): Promise<void>;
@@ -141,7 +152,7 @@ export interface ControlRoomClient {
   /** Sends the request behind a redirect card to the coordinator, with the conversation as context. */
   redirectConversation(conversationId: string, messageId: string): Promise<{ user: ConversationMessage; assistant: ConversationMessage }>;
   /** Executar on a proposal card: creates and starts the task (the same action as Criar e executar). */
-  executeProposal(conversationId: string, proposalId: string, options?: { provider?: string }): Promise<ProposalExecution>;
+  executeProposal(conversationId: string, proposalId: string, options?: { provider?: string; imageIds?: string[] }): Promise<ProposalExecution>;
   dismissProposal(conversationId: string, proposalId: string): Promise<ConversationMessage>;
   /** Ajustar: ties the card to the task the operator created from the detailed form. */
   linkProposal(conversationId: string, proposalId: string, taskId: string): Promise<ConversationMessage>;
@@ -154,6 +165,9 @@ export interface ControlRoomClient {
   updateProvider(provider: string, patch: ProviderPreferencesPatch): Promise<ProviderStatus[]>;
   registerProject(input: RegisterProjectInput): Promise<Project>;
   updateProjectIsolation(projectId: string, isolation: ProjectIsolation): Promise<Project>;
+  /** Optional for clients connected to older local hosts or offline fixtures. */
+  getProjectBrief?(projectId: string): Promise<ProjectBrief | null>;
+  saveProjectBrief?(projectId: string, input: ProjectBriefInput): Promise<ProjectBrief>;
   /** "Delegar sem perguntar" for the coordinator's proposals in this project. */
   updateProjectAutoDelegate(projectId: string, autoDelegate: boolean): Promise<Project>;
   updateProject(projectId: string, input: UpdateProjectInput): Promise<Project>;

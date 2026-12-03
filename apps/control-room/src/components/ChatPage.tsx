@@ -1,14 +1,18 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
-import { ArrowRight, ArrowUp, Bot, ClipboardList, FolderGit2, MessageCircle, Plus, Square, Trash2, User, X } from "lucide-react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { ArrowRight, ArrowUp, Bot, ChevronDown, ClipboardList, FolderGit2, MessageCircle, Plus, Square, Trash2, User, X } from "lucide-react";
 
 import { AgentMarkdown } from "./AgentMarkdown.js";
+import { acceptedImages, ChatImagePreview, readChatImage, SentChatImages, validateChatImages } from "./ChatImages.js";
+import { ChatReferences, chatMention, chatReferenceLabel } from "./ChatReferences.js";
+import { ProjectBriefPicker, type ProjectBriefSelection } from "./ProjectBrief.js";
+import type { ChatReference } from "../services/chat-reference-types.js";
 import { PermissionCard } from "./ExecutionSession.js";
 import { usePendingPermissions } from "./PendingPermissions.js";
 import { useConversation } from "./useConversation.js";
 import { submitOnShortcut } from "./TaskComposer.js";
 import { placeTask } from "../services/board.js";
 import { taskStatusLabel } from "../services/labels.js";
-import type { ControlRoomClient, Conversation, ConversationMessage, ConversationMode, Project, ProviderStatus, Run, Task, TaskOutboundAction, TaskProposal, TaskPullRequest } from "../services/contracts.js";
+import type { ControlRoomClient, Conversation, ConversationMessage, ConversationMode, ConversationSendContext, Project, ProviderStatus, Run, Task, TaskOutboundAction, TaskProposal, TaskPullRequest } from "../services/contracts.js";
 
 /** `#/chat` (new conversation) or `#/chat/:id`; the start page `#/` is the chat too. */
 export function chatRoute(hash: string): { conversationId: string | null } | null {
@@ -19,6 +23,15 @@ export function chatRoute(hash: string): { conversationId: string | null } | nul
   try { return { conversationId: decodeURIComponent(id) }; } catch { return null; }
 }
 export const chatHash = (conversationId: string) => `#/chat/${encodeURIComponent(conversationId)}`;
+type ImageDelivery = { imageIds: string[]; provider: string };
+type DraftContext = { key: string; files: File[]; references: ChatReference[]; projectId: string | null };
+const draftKey = (conversationId: string | null, projectId: string | null) => `eleazar.chatDraft:${JSON.stringify([projectId, conversationId])}`;
+function readDraft(key: string): string {
+  try { return window.sessionStorage.getItem(key) ?? ""; } catch { return ""; }
+}
+function saveDraft(key: string, text: string) {
+  try { if (text) window.sessionStorage.setItem(key, text); else window.sessionStorage.removeItem(key); } catch { /* storage may be disabled */ }
+}
 
 export interface ChatFacts {
   projects: Project[];
@@ -40,16 +53,31 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
   busy: boolean;
   /** A chat opened from a project page keeps that project in its context. */
   projectId?: string | null;
-  onExecute(conversationId: string, proposal: TaskProposal): void;
+  onExecute(conversationId: string, proposal: TaskProposal, options?: ImageDelivery): void;
   onAdjust(conversationId: string, proposal: TaskProposal): void;
   onError(message: string): void;
 }) {
   const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [listOpen, setListOpen] = useState(false);
+  const listId = useId();
+  const listToggle = useRef<HTMLButtonElement>(null);
   const [listVersion, setListVersion] = useState(0);
   const chat = useConversation(client, conversationId);
-  const [text, setText] = useState("");
+  const key = draftKey(conversationId, projectId);
+  const [draft, setDraft] = useState(() => ({ key, text: readDraft(key) }));
+  const text = draft.key === key ? draft.text : readDraft(key);
+  const [draftContexts, setDraftContexts] = useState<DraftContext[]>([]);
+  const context = draftContexts.find((item) => item.key === key) ?? { key, files: [], references: [], projectId: null };
+  const files = context.files;
+  const [attachmentError, setAttachmentError] = useState("");
+  const [brief, setBrief] = useState<ProjectBriefSelection | null>(null);
+  const [mention, setMention] = useState<ReturnType<typeof chatMention>>(null);
+  const textarea = useRef<HTMLTextAreaElement>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const pendingConversation = useRef<{ key: string; projectId: string | null; id: string } | null>(null);
   const [mode, setMode] = useState<ConversationMode>("coordinator");
   const [sending, setSending] = useState(false);
+  const [recovering, setRecovering] = useState(false);
   const [keptChatting, setKeptChatting] = useState<string[]>([]);
   const end = useRef<HTMLDivElement>(null);
 
@@ -59,26 +87,81 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
     return () => { alive = false; };
   }, [client, listVersion, conversationId, chat.active]);
   useEffect(() => { end.current?.scrollIntoView?.({ block: "end" }); }, [chat.messages.length, chat.active]);
+  useEffect(() => { setMention(null); setBrief(null); setAttachmentError(""); }, [key]);
+  useEffect(() => {
+    if (!listOpen) return;
+    function onEscape(event: KeyboardEvent) {
+      if (event.key === "Escape") { setListOpen(false); listToggle.current?.focus(); }
+    }
+    window.addEventListener("keydown", onEscape);
+    return () => window.removeEventListener("keydown", onEscape);
+  }, [listOpen]);
 
   const current = conversations.find((item) => item.id === conversationId);
-  const pinned = facts.projects.find((project) => project.id === (current?.projectId ?? projectId));
+  const selectedProjectId = projectId ?? (conversationId ? current?.projectId ?? null : context.projectId);
+  const pinned = facts.projects.find((project) => project.id === selectedProjectId);
   const visible = conversations.filter((item) => !projectId || item.projectId === projectId);
+  const lastAnswer = chat.messages.at(-1);
+  const previousMessage = chat.messages.at(-2);
+  const recoverable = lastAnswer?.role === "assistant" && lastAnswer.status === "failed" &&
+    previousMessage?.role === "user" && previousMessage.attachments?.length && client.conversationImageUrl
+    ? previousMessage : null;
   // Cards follow their tasks; permissions of those tasks can be answered right on the card.
   const taskIds = new Set(chat.messages.flatMap((message) => message.proposals.map((proposal) => proposal.taskId)).filter((id): id is string => Boolean(id)));
   const [permissionVersion, setPermissionVersion] = useState(0);
   const permissions = usePendingPermissions(client, facts.runs.filter((run) => taskIds.has(run.taskId)), facts.tasks, 3_000, permissionVersion);
 
+  function updateText(value: string) {
+    setDraft({ key, text: value });
+    saveDraft(key, value);
+  }
+
+  function setDraftContext(next: DraftContext) {
+    // Attachments don't go to disk until send. Bound retained unsent drafts in the browser.
+    setDraftContexts((items) => {
+      const rest = items.filter((item) => item.key !== next.key);
+      return next.files.length || next.references.length || next.projectId ? [next, ...rest].slice(0, 6) : rest;
+    });
+  }
+
+  function addFiles(added: File[]) {
+    if (!added.length || sending || chat.active) return;
+    const error = validateChatImages(files, added);
+    setAttachmentError(error ?? "");
+    if (!error) setDraftContext({ ...context, files: [...files, ...added] });
+  }
+
   async function send(event?: FormEvent) {
     event?.preventDefault();
     const message = text.trim();
-    if (!message || sending || chat.active) return;
+    if ((!message && !files.length) || sending || chat.active) return;
+    const startHash = window.location.hash;
     setSending(true);
     try {
       let id = conversationId;
-      if (!id) id = (await client.createConversation(projectId ? { projectId } : {})).id;
-      await client.sendConversationMessage(id, message, mode);
-      setText("");
-      if (id !== conversationId) window.location.hash = (projectId ? `#/projects/${encodeURIComponent(projectId)}/chat/${encodeURIComponent(id)}` : chatHash(id)).slice(1);
+      if (!id) {
+        const pending = pendingConversation.current;
+        if (pending?.key === key && pending.projectId === selectedProjectId) id = pending.id;
+        else {
+          id = (await client.createConversation(selectedProjectId ? { projectId: selectedProjectId } : {})).id;
+          pendingConversation.current = { key, projectId: selectedProjectId, id };
+        }
+      }
+      const extra: ConversationSendContext = {};
+      if (files.length) extra.images = await Promise.all(files.map(readChatImage));
+      if (context.references.length) extra.references = context.references;
+      if (brief && brief.projectId === selectedProjectId) extra.projectBriefRevision = brief.revision;
+      if (Object.keys(extra).length) await client.sendConversationMessage(id, message, mode, extra);
+      else await client.sendConversationMessage(id, message, mode);
+      updateText("");
+      setDraftContext({ key, files: [], references: [], projectId: context.projectId });
+      setAttachmentError("");
+      setBrief(null);
+      setMention(null);
+      pendingConversation.current = null;
+      if (id !== conversationId && window.location.hash === startHash) {
+        window.location.hash = (projectId ? `#/projects/${encodeURIComponent(projectId)}/chat/${encodeURIComponent(id)}` : chatHash(id)).slice(1);
+      }
       setListVersion((value) => value + 1);
     } catch (reason) { onError(reason instanceof Error ? reason.message : "Não foi possível enviar a mensagem."); }
     finally { setSending(false); }
@@ -95,14 +178,45 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
     });
   }
 
+  async function recoverDraft(message: ConversationMessage) {
+    if (!client.conversationImageUrl || text || files.length || context.references.length || recovering || sending) return;
+    const hash = window.location.hash;
+    setRecovering(true);
+    try {
+      const restored = await Promise.all((message.attachments ?? []).map(async (item) => {
+        const remote = await fetch(client.conversationImageUrl!(message.conversationId, item.id), { credentials: "omit" });
+        if (!remote.ok) throw new Error("Uma imagem não está mais disponível. Anexe o arquivo novamente.");
+        const bytes = await remote.blob();
+        if (bytes.size !== item.size || bytes.type !== item.mimeType) throw new Error("Uma imagem não pôde ser recuperada. Anexe o arquivo novamente.");
+        return new File([bytes], item.name, { type: item.mimeType });
+      }));
+      if (window.location.hash !== hash) return;
+      updateText(message.content);
+      setDraftContext({ ...context, files: restored, references: message.references ?? [] });
+      setMode(message.mode);
+      textarea.current?.focus();
+    } catch (error) {
+      if (window.location.hash === hash) setAttachmentError(error instanceof Error ? error.message : "Não foi possível recuperar o rascunho.");
+    } finally { setRecovering(false); }
+  }
+
+  function closeCompactList() {
+    if (!listOpen) return;
+    setListOpen(false);
+    listToggle.current?.focus();
+  }
+
   return (
     <section className="chat-page" aria-label="Chat">
-      <aside className="chat-list" aria-label="Conversas">
-        <a className="secondary chat-new" href={projectId ? `#/projects/${encodeURIComponent(projectId)}/chat` : "#/chat"}><Plus size={15} aria-hidden="true" /> Nova conversa</a>
+      <button type="button" className="secondary chat-list-toggle" ref={listToggle} aria-expanded={listOpen} aria-controls={listId} onClick={() => setListOpen((open) => !open)}>
+        <MessageCircle size={15} aria-hidden="true" /> Conversas <ChevronDown size={14} aria-hidden="true" />
+      </button>
+      <aside id={listId} className={`chat-list${listOpen ? " is-open" : ""}`} aria-label="Conversas" hidden={!listOpen}>
+        <a className="secondary chat-new" href={projectId ? `#/projects/${encodeURIComponent(projectId)}/chat` : "#/chat"} onClick={closeCompactList}><Plus size={15} aria-hidden="true" /> Nova conversa</a>
         <ul>
           {visible.map((item) => (
             <li key={item.id} className={item.id === conversationId ? "active" : ""}>
-              <a href={projectId ? `#/projects/${encodeURIComponent(projectId)}/chat/${encodeURIComponent(item.id)}` : chatHash(item.id)} aria-current={item.id === conversationId ? "page" : undefined}>{item.title}</a>
+              <a href={projectId ? `#/projects/${encodeURIComponent(projectId)}/chat/${encodeURIComponent(item.id)}` : chatHash(item.id)} aria-current={item.id === conversationId ? "page" : undefined} onClick={closeCompactList}>{item.title}</a>
               <button type="button" className="icon-button" aria-label={`Excluir conversa ${item.title}`} title="Excluir conversa" onClick={() => void remove(item)}><Trash2 size={13} aria-hidden="true" /></button>
             </li>
           ))}
@@ -110,15 +224,18 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
         </ul>
       </aside>
       <div className="chat-main">
-        <header className="chat-heading">
-          <h1 id="chat-title" tabIndex={-1}>{current?.title ?? "Nova conversa"}</h1>
+        {conversationId && <header className="chat-heading">
+          <h1 id="chat-title" tabIndex={-1}>{current?.title ?? "Conversa"}</h1>
           {pinned && <span className="chat-project"><FolderGit2 size={14} aria-hidden="true" /> {pinned.name}</span>}
-        </header>
+        </header>}
         <div className="chat-messages" aria-live="polite">
           {!conversationId && !chat.messages.length && (
             <div className="chat-empty">
-              <strong>O que você quer fazer?</strong>
-              <p>Descreva o pedido: o coordenador propõe as tarefas, em um ou mais projetos, e você confirma cada uma antes de qualquer agente começar. Com <b>Conversa</b> ligado, o agente só lê os arquivos e responde, sem criar nada.</p>
+              <span className="chat-empty-mark" aria-hidden="true"><Bot size={28} /></span>
+              <strong>Eleazar</strong>
+              <h1 id="chat-title" tabIndex={-1}>O que vamos construir?</h1>
+              {pinned && <span className="chat-project"><FolderGit2 size={14} aria-hidden="true" /> {pinned.name}</span>}
+              <p>Descreva uma mudança ou pergunte sobre seu projeto. Escolha o modo antes de enviar.</p>
               <a className="text-button" href="#/tasks/new"><ClipboardList size={14} aria-hidden="true" /> Preferir o formulário: Tarefa detalhada</a>
             </div>
           )}
@@ -126,10 +243,11 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
           {chat.error && <div className="error" role="alert">{chat.error}</div>}
           {chat.messages.map((message) => (
             <ChatMessage key={message.id} message={message} facts={facts} busy={busy} permissions={permissions.waiting}
+              imageUrl={client.conversationImageUrl ? (id) => client.conversationImageUrl!(message.conversationId, id) : undefined}
               keptChatting={keptChatting.includes(message.id)}
               onKeepChatting={() => setKeptChatting((items) => [...items, message.id])}
               onRedirect={() => conversationId && void act(() => client.redirectConversation(conversationId, message.id))}
-              onExecute={(proposal) => conversationId && onExecute(conversationId, proposal)}
+              onExecute={(proposal, options) => conversationId && (options ? onExecute(conversationId, proposal, options) : onExecute(conversationId, proposal))}
               onAdjust={(proposal) => conversationId && onAdjust(conversationId, proposal)}
               onDismiss={(proposal) => conversationId && void act(() => client.dismissProposal(conversationId, proposal.id))}
               onPermission={(executionId, permissionId, optionId) => void act(async () => { await client.respondPermission(executionId, permissionId, optionId); setPermissionVersion((value) => value + 1); })} />
@@ -137,17 +255,67 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
           <div ref={end} />
         </div>
         <form className="chat-composer" onSubmit={(event) => void send(event)}>
-          <textarea aria-label="Mensagem" value={text} rows={3} maxLength={20000} onKeyDown={submitOnShortcut} onChange={(event) => setText(event.target.value)}
-            placeholder={mode === "chat" ? "Pergunte sobre o código. O agente só lê os arquivos (Ctrl+Enter envia)" : "Peça uma mudança. O coordenador propõe as tarefas para você confirmar (Ctrl+Enter envia)"} />
+          {recoverable && !text && !files.length && !context.references.length && <button type="button" className="text-button chat-recover"
+            disabled={recovering || sending} onClick={() => void recoverDraft(recoverable)}>{recovering ? "Recuperando…" : "Recuperar última mensagem no rascunho"}</button>}
+          <div className="chat-composer-meta">
+            {!conversationId && !projectId && facts.projects.length > 0
+              ? <label>Projeto <select value={context.projectId ?? ""} disabled={sending} onChange={(event) => {
+                setBrief(null);
+                setDraftContext({ ...context, projectId: event.target.value || null, references: context.references.filter((item) => !("projectId" in item)) });
+              }}><option value="">Nenhum projeto fixado</option>{facts.projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</select></label>
+              : <span>{pinned ? `Projeto: ${pinned.name}` : "Nenhum projeto fixado"}</span>}
+            <span>{mode === "chat" ? "Só leitura: nenhuma tarefa será criada."
+              : files.length || context.references.length || brief ? "Propostas com anexos ou contexto extra pedem confirmação."
+              : pinned?.autoDelegate ? "Delegação automática ativa neste projeto."
+              : !pinned && facts.projects.some((project) => project.autoDelegate) ? "Alguns projetos podem delegar automaticamente."
+              : "As tarefas passam pela sua confirmação."}</span>
+            {mode === "chat" && !pinned && facts.projects.length > 0 && <span>Sem projeto fixado, a leitura pode abranger as pastas cadastradas.</span>}
+            {files.length > 0 && <span>As imagens desta mensagem serão enviadas ao Claude.</span>}
+          </div>
+          <textarea ref={textarea} aria-label="Mensagem" value={text} rows={3} maxLength={20000} disabled={sending || recovering}
+            onKeyDown={(event) => {
+              if (event.key === "Escape" && mention) { event.preventDefault(); setMention(null); return; }
+              if (event.key === "ArrowDown" && mention) {
+                const result = event.currentTarget.form?.querySelector<HTMLButtonElement>("[data-chat-reference-result]:not(:disabled)");
+                if (result) { event.preventDefault(); result.focus(); return; }
+              }
+              submitOnShortcut(event);
+            }}
+            onChange={(event) => { updateText(event.target.value); setMention(chatMention(event.target.value, event.target.selectionStart)); }}
+            onClick={(event) => setMention(chatMention(event.currentTarget.value, event.currentTarget.selectionStart))}
+            onPaste={(event) => {
+              const pasted = Array.from(event.clipboardData.files ?? []).filter((file) => file.type.startsWith("image/"));
+              if (!pasted.length) pasted.push(...Array.from(event.clipboardData.items ?? []).filter((item) => item.kind === "file" && item.type.startsWith("image/")).flatMap((item) => item.getAsFile() ?? []));
+              if (pasted.length) { event.preventDefault(); addFiles(pasted); }
+            }}
+            placeholder={mode === "chat" ? "O que você quer entender sobre o projeto?" : "O que você quer mudar? Você também pode colar uma imagem."} />
+          {files.length > 0 && <ul className="chat-image-list" aria-label="Imagens para enviar">{files.map((file, index) =>
+            <ChatImagePreview key={`${index}-${file.name}-${file.lastModified}`} file={file} disabled={sending} onRemove={() => {
+              setDraftContext({ ...context, files: files.filter((_, i) => i !== index) });
+              setAttachmentError("");
+            }} />)}</ul>}
+          {attachmentError && <p className="chat-attachment-feedback" role="alert">{attachmentError}</p>}
+          <input ref={fileInput} type="file" accept={acceptedImages} multiple hidden aria-label="Selecionar imagens"
+            onChange={(event) => { addFiles(Array.from(event.target.files ?? [])); event.target.value = ""; }} />
+          {pinned && <ProjectBriefPicker key={pinned.id} client={client} projectId={pinned.id} selection={brief} onSelectionChange={setBrief} />}
           <div className="chat-composer-footer">
-            <button type="button" className={`chat-mode ${mode === "chat" ? "on" : ""}`} aria-pressed={mode === "chat"} onClick={() => setMode((value) => value === "chat" ? "coordinator" : "chat")}
-              title="Conversa: o agente só lê os arquivos e responde, sem criar tarefas">
-              <MessageCircle size={15} aria-hidden="true" /> Conversa
-            </button>
-            <small>{mode === "chat" ? "Só leitura: nenhuma tarefa é criada." : "Coordenador: propõe tarefas; nada roda sem você confirmar."}</small>
+            <ChatReferences key={key} client={client} project={pinned ?? null} value={context.references} onChange={(references) => setDraftContext({ ...context, references })} query={mention?.query ?? null}
+              onMentionDismiss={(selected) => {
+                if (mention && selected) {
+                  updateText(text.slice(0, mention.start) + text.slice(mention.end));
+                  textarea.current?.focus();
+                  requestAnimationFrame(() => textarea.current?.setSelectionRange(mention.start, mention.start));
+                }
+                setMention(null);
+              }} onAttachImage={() => fileInput.current?.click()} />
+            <div className="chat-mode-group" role="group" aria-label="Modo da mensagem">
+              <button type="button" className={`chat-mode ${mode === "coordinator" ? "on" : ""}`} aria-pressed={mode === "coordinator"} onClick={() => setMode("coordinator")}>Propor tarefas</button>
+              <button type="button" className={`chat-mode ${mode === "chat" ? "on" : ""}`} aria-pressed={mode === "chat"} onClick={() => setMode("chat")}>Perguntar sobre o projeto</button>
+            </div>
+            <span className="chat-shortcut" aria-hidden="true">Ctrl+Enter</span>
             {chat.active && conversationId
               ? <button type="button" className="secondary" onClick={() => void act(() => client.cancelConversation(conversationId))}><Square size={14} aria-hidden="true" /> Parar</button>
-              : <button className="primary" disabled={sending || !text.trim()}><ArrowUp size={16} aria-hidden="true" /> {sending ? "Enviando…" : "Enviar"}</button>}
+              : <button className="primary" disabled={sending || (!text.trim() && !files.length)}><ArrowUp size={16} aria-hidden="true" /> {sending ? "Enviando…" : "Enviar"}</button>}
           </div>
         </form>
       </div>
@@ -155,7 +323,7 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
   );
 }
 
-function ChatMessage({ message, facts, busy, permissions, keptChatting, onKeepChatting, onRedirect, onExecute, onAdjust, onDismiss, onPermission }: {
+function ChatMessage({ message, facts, busy, permissions, keptChatting, imageUrl, onKeepChatting, onRedirect, onExecute, onAdjust, onDismiss, onPermission }: {
   message: ConversationMessage;
   facts: ChatFacts;
   busy: boolean;
@@ -163,7 +331,8 @@ function ChatMessage({ message, facts, busy, permissions, keptChatting, onKeepCh
   keptChatting: boolean;
   onKeepChatting(): void;
   onRedirect(): void;
-  onExecute(proposal: TaskProposal): void;
+  imageUrl?: ((id: string) => string) | undefined;
+  onExecute(proposal: TaskProposal, options?: ImageDelivery): void;
   onAdjust(proposal: TaskProposal): void;
   onDismiss(proposal: TaskProposal): void;
   onPermission(executionId: string, permissionId: string, optionId: string): void;
@@ -172,15 +341,22 @@ function ChatMessage({ message, facts, busy, permissions, keptChatting, onKeepCh
     return (
       <article className="chat-message from-user" aria-label="Sua mensagem">
         <span className="chat-author"><User size={14} aria-hidden="true" /> Você{message.mode === "chat" && <span className="chat-tag">Conversa</span>}</span>
-        <p className="task-request-text">{message.content}</p>
+        {message.content && <p className="task-request-text">{message.content}</p>}
+        {message.attachments?.length ? <SentChatImages images={message.attachments} {...(imageUrl ? { url: imageUrl } : {})} /> : null}
+        {message.references?.length ? <ul className="chat-sent-references" aria-label="Referências enviadas">{message.references.map((item, index) => <li className="chat-tag" key={index}>{chatReferenceLabel(item)}</li>)}</ul> : null}
       </article>
     );
   }
   const who = message.mode === "chat" ? "Assistente" : "Coordenador";
+  const sources = facts.tasks.filter((task) => message.briefSourceTaskIds?.includes(task.id));
   return (
     <article className={`chat-message from-agent mode-${message.mode}`} aria-label={`Resposta do ${who.toLocaleLowerCase()}`}>
       <span className="chat-author"><Bot size={14} aria-hidden="true" /> {who}</span>
       {message.content && <AgentMarkdown>{message.content}</AgentMarkdown>}
+      {sources.length > 0 && message.status === "done" && <details>
+        <summary>Tarefas ligadas à memória usada</summary>
+        <ul>{sources.map((task) => <li key={task.id}><a href={`#/tasks/${encodeURIComponent(task.id)}`}>{task.title}</a></li>)}</ul>
+      </details>}
       {message.status === "streaming" && <p className="chat-note" role="status">{message.mode === "chat" ? (message.content ? "Escrevendo…" : "Lendo e pensando…") : "Montando as propostas…"}</p>}
       {message.status === "failed" && <div className="task-failure" role="alert"><strong>A resposta não terminou</strong><p>{message.error ?? "O agente não respondeu."}</p></div>}
       {message.status === "cancelled" && <p className="chat-note">Resposta interrompida.</p>}
@@ -197,7 +373,7 @@ function ChatMessage({ message, facts, busy, permissions, keptChatting, onKeepCh
       {message.proposals.map((proposal) => (
         <ProposalCard key={proposal.id} proposal={proposal} facts={facts} busy={busy}
           permissions={permissions.find((entry) => entry.task.id === proposal.taskId)}
-          onExecute={() => onExecute(proposal)} onAdjust={() => onAdjust(proposal)} onDismiss={() => onDismiss(proposal)} onPermission={onPermission} />
+          onExecute={(options) => onExecute(proposal, options)} onAdjust={() => onAdjust(proposal)} onDismiss={() => onDismiss(proposal)} onPermission={onPermission} />
       ))}
     </article>
   );
@@ -209,11 +385,14 @@ export function ProposalCard({ proposal, facts, busy, permissions, onExecute, on
   facts: ChatFacts;
   busy: boolean;
   permissions?: ReturnType<typeof usePendingPermissions>["waiting"][number] | undefined;
-  onExecute(): void;
+  onExecute(options?: ImageDelivery): void;
   onAdjust(): void;
   onDismiss(): void;
   onPermission(executionId: string, permissionId: string, optionId: string): void;
 }) {
+  const [imageIds, setImageIds] = useState<string[]>([]);
+  const [recipient, setRecipient] = useState("");
+  const recipients = facts.providers.filter((provider) => provider.transport === "acp" && provider.roles.implementer && provider.preferences.enabled && provider.available);
   const project = facts.projects.find((item) => item.id === proposal.projectId);
   const folders = proposal.directoryIds.map((id) => project?.directories.find((directory) => directory.id === id)?.name ?? "pasta removida");
   const agent = proposal.agent === "auto" ? "Automático" : facts.providers.find((item) => item.provider === proposal.agent)?.label ?? proposal.agent;
@@ -229,15 +408,31 @@ export function ProposalCard({ proposal, facts, busy, permissions, onExecute, on
       <dl className="proposal-facts">
         <div><dt>Projeto</dt><dd>{project?.name ?? "Projeto removido"}</dd></div>
         <div><dt>{folders.length > 1 ? "Pastas" : "Pasta"}</dt><dd>{folders.join(", ")}</dd></div>
-        <div><dt>Agente</dt><dd>{agent}</dd></div>
+        <div><dt>Provedor</dt><dd>{facts.providers.find((entry) => entry.provider === recipient && imageIds.length)?.label ?? agent}</dd></div>
+        {proposal.references?.filter((item) => item.kind === "profile").map((item, index) => <div key={index}><dt>Perfil</dt><dd>{chatReferenceLabel(item)}</dd></div>)}
       </dl>
+      {proposal.references?.length ? <ul className="chat-sent-references" aria-label="Referências que serão aplicadas na tarefa">
+        {proposal.references.map((item, index) => <li className="chat-tag" key={index}>{chatReferenceLabel(item)}</li>)}
+      </ul> : null}
       <details className="proposal-prompt"><summary>Instruções para o agente</summary><p className="task-request-text">{proposal.prompt}</p></details>
+      {proposal.status === "proposed" && Boolean(proposal.attachments?.length) && <fieldset className="chat-proposal-images" disabled={busy}>
+        <legend>Enviar imagens à tarefa (opcional)</legend>
+        <p>Por padrão, o agente recebe só as instruções. Marque as imagens que você quer enviar, inclusive se a tarefa for retomada depois.</p>
+        {proposal.attachments?.map((item) => <label key={item.id}><input type="checkbox" checked={imageIds.includes(item.id)}
+          onChange={(event) => setImageIds(event.target.checked ? [...imageIds, item.id] : imageIds.filter((id) => id !== item.id))} /> {item.name}</label>)}
+        {imageIds.length > 0 && <label>Agente que receberá as imagens <select value={recipient} onChange={(event) => setRecipient(event.target.value)}>
+          <option value="">Escolha um agente</option>{recipients.map((item) => <option key={item.provider} value={item.provider}>{item.label}</option>)}
+        </select></label>}
+        {imageIds.length > 0 && !recipients.length && <p>Nenhum agente disponível para verificar. Abra Configurações → Agentes ou desmarque as imagens.</p>}
+      </fieldset>}
       {proposal.status === "proposed" && (
         <div className="chat-card-actions">
           {folders.length > 1 && <small>Executar confirma as {folders.length} pastas: o agente pode alterar todas.</small>}
           <button type="button" className="text-button" disabled={busy} onClick={onDismiss}><X size={14} aria-hidden="true" /> Descartar</button>
-          <button type="button" className="secondary" disabled={busy} onClick={onAdjust}>Ajustar</button>
-          <button type="button" className="primary" disabled={busy || !project} onClick={onExecute}>Executar</button>
+          <button type="button" className="secondary" disabled={busy || imageIds.length > 0 || Boolean(proposal.references?.length)}
+            title={proposal.references?.length ? "Para preservar o contexto, peça os ajustes no chat e revise a nova proposta." : undefined} onClick={onAdjust}>Ajustar</button>
+          <button type="button" className="primary" disabled={busy || !project || (imageIds.length > 0 && !recipients.some((item) => item.provider === recipient))}
+            onClick={() => imageIds.length ? onExecute({ imageIds, provider: recipient }) : onExecute()}>Executar</button>
         </div>
       )}
       {proposal.status === "executed" && (

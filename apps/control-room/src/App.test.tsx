@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -10,6 +10,7 @@ afterEach(() => {
   vi.useRealTimers();
   window.location.hash = "";
   window.localStorage.clear();
+  window.sessionStorage.clear();
   delete document.documentElement.dataset.theme;
   document.documentElement.style.colorScheme = "";
   vi.unstubAllGlobals();
@@ -17,7 +18,7 @@ afterEach(() => {
 
 describe("File explorer", () => {
   it("opens from the task and shows the diff of a changed file", async () => {
-    window.location.hash = "#/tasks/task-1";
+    window.location.hash = "#/tasks/task-1/conversation";
     const user = userEvent.setup();
     render(<App client={client()} />);
     expect(await screen.findByRole("heading", { name: "Sua solicitação" })).toBeInTheDocument();
@@ -39,12 +40,12 @@ describe("File explorer", () => {
 });
 
 describe("Task tabs", () => {
-  it("moves between conversation, files and publication of the same task", async () => {
+  it("opens a completed task in Resultado and moves between its tabs", async () => {
     window.location.hash = "#/tasks/task-1";
     const user = userEvent.setup();
     render(<App client={client()} />);
     const tabs = within(await screen.findByRole("navigation", { name: "Seções da tarefa" }));
-    expect(tabs.getByRole("link", { name: /Conversa/ })).toHaveAttribute("aria-current", "page");
+    expect(tabs.getByRole("link", { name: "Resultado" })).toHaveAttribute("aria-current", "page");
     await user.click(tabs.getByRole("link", { name: /Entregar/ }));
     expect(window.location.hash).toBe("#/tasks/task-1/publish");
     expect(await screen.findByText("Nada para entregar por aqui")).toBeInTheDocument();
@@ -53,8 +54,62 @@ describe("Task tabs", () => {
     expect(window.location.hash).toBe("#/tasks/task-1/files");
     expect(await screen.findByRole("button", { name: /README\.md/ })).toBeInTheDocument();
     await user.click(within(screen.getByRole("navigation", { name: "Seções da tarefa" })).getByRole("link", { name: /Conversa/ }));
-    expect(window.location.hash).toBe("#/tasks/task-1");
+    expect(window.location.hash).toBe("#/tasks/task-1/conversation");
     expect(await screen.findByRole("heading", { name: "Sua solicitação" })).toBeInTheDocument();
+  });
+});
+
+describe("Task result", () => {
+  it("reports verifiable delivery and opens the first diff in one click", async () => {
+    window.location.hash = "#/tasks/task-1";
+    const user = userEvent.setup();
+    const controlled = client();
+    const send = vi.spyOn(controlled, "requestTaskAction");
+    render(<App client={controlled} />);
+    expect(await screen.findByRole("heading", { name: "Resultado da tarefa" })).toBeInTheDocument();
+    expect(screen.getByText(/Nenhum envio registrado/)).toHaveTextContent("não confirma se algo já foi publicado");
+    expect(screen.getByText(/não tem resultado de testes confirmado/)).toBeInTheDocument();
+    await user.click(await screen.findByRole("link", { name: "Revisar alterações" }));
+    expect(await screen.findByRole("region", { name: "Diff do arquivo" })).toHaveTextContent("novo");
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["empty", "Nenhuma alteração detectada nos arquivos do escopo."],
+    ["error", "Não foi possível conferir todas as alterações."],
+    ["no-git", "Não há comparação automática nas pastas sem Git."],
+  ] as const)("distinguishes diff state %s", async (mode, expected) => {
+    window.location.hash = "#/tasks/task-1";
+    const controlled = client();
+    if (mode === "empty") vi.spyOn(controlled, "getTaskChanges").mockResolvedValue({ root: explorerRoot, changes: [], warnings: [] });
+    if (mode === "error") vi.spyOn(controlled, "getTaskChanges").mockRejectedValue(new Error("Falha de leitura"));
+    if (mode === "no-git") vi.spyOn(controlled, "getTaskFileRoots").mockResolvedValue([{ ...explorerRoot, isGitRepository: false }]);
+    render(<App client={controlled} />);
+    expect(await screen.findByText(expected)).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Revisar alterações" })).not.toBeInTheDocument();
+  });
+
+  it("keeps an active task in its conversation", async () => {
+    window.location.hash = "#/tasks/task-1";
+    const controlled = client();
+    const snapshot = await controlled.getSnapshot();
+    vi.spyOn(controlled, "getSnapshot").mockResolvedValue({ ...snapshot, tasks: [{ ...snapshot.tasks[0]!, status: "running" }] });
+    render(<App client={controlled} />);
+    expect(await screen.findByRole("heading", { name: "Sua solicitação" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Resultado da tarefa" })).not.toBeInTheDocument();
+  });
+
+  it("opens the existing delivery review without sending anything", async () => {
+    window.location.hash = "#/tasks/task-1";
+    const user = userEvent.setup();
+    const controlled = client();
+    const getSnapshot = await controlled.getSnapshot();
+    vi.spyOn(controlled, "getSnapshot").mockResolvedValue({ ...getSnapshot, tasks: [{ ...getSnapshot.tasks[0]!, branch: "eleazar/review" }] });
+    const send = vi.spyOn(controlled, "requestTaskAction");
+    render(<App client={controlled} />);
+    await user.click(await screen.findByRole("link", { name: "Preparar entrega" }));
+    expect(await screen.findByRole("heading", { name: "Entregar" })).toBeInTheDocument();
+    expect(send).not.toHaveBeenCalled();
   });
 });
 
@@ -87,6 +142,8 @@ describe("Keyboard shortcuts", () => {
     expect(dialog.getByText("Ir para Precisa de você")).toBeInTheDocument();
     await user.click(dialog.getByRole("button", { name: "Entendi" }));
     window.location.hash = "#/tasks/task-1";
+    await screen.findByRole("heading", { name: "Resultado da tarefa" });
+    await user.keyboard("1");
     await screen.findByRole("heading", { name: "Sua solicitação" });
     await user.keyboard("3");
     await waitFor(() => expect(window.location.hash).toBe("#/tasks/task-1/publish"));
@@ -154,7 +211,7 @@ describe("Chat", () => {
   const answer = (over: Partial<ConversationMessage>): ConversationMessage => ({ id: "a1", conversationId: "c1", role: "assistant", mode: "coordinator", kind: "text", content: "", proposals: [], status: "done", error: null, createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z", ...over });
   const detail = (messages: ConversationMessage[]) => ({ conversation: { id: "c1", title: "Login", projectId: null, createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" }, messages, active: false, lastEventId: "c1:4" });
 
-  it("sends to the coordinator by default and to the read-only chat with Conversa on", async () => {
+  it("sends to the coordinator by default and offers an explicit read-only mode", async () => {
     const controlled = client();
     const send = vi.spyOn(controlled, "sendConversationMessage");
     const user = userEvent.setup();
@@ -164,13 +221,61 @@ describe("Chat", () => {
     await waitFor(() => expect(send).toHaveBeenCalledWith("c1", "Corrija o login", "coordinator"));
     await waitFor(() => expect(window.location.hash).toBe("#/chat/c1"));
     expect(await screen.findByText("Sem propostas.")).toBeInTheDocument();
-    const toggle = screen.getByRole("button", { name: /Conversa/ });
+    const toggle = screen.getByRole("button", { name: "Perguntar sobre o projeto" });
     expect(toggle).toHaveAttribute("aria-pressed", "false");
     await user.click(toggle);
     expect(toggle).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByText("Só leitura: nenhuma tarefa é criada.")).toBeInTheDocument();
+    expect(screen.getByText("Só leitura: nenhuma tarefa será criada.")).toBeInTheDocument();
     await user.type(screen.getByRole("textbox", { name: "Mensagem" }), "Onde fica o login?{Control>}{Enter}{/Control}");
     await waitFor(() => expect(send).toHaveBeenLastCalledWith("c1", "Onde fica o login?", "chat"));
+  });
+
+  it("pastes images locally, keeps the draft after an upload error, and retries without creating a second chat", async () => {
+    const controlled = client();
+    const create = vi.spyOn(controlled, "createConversation");
+    const send = vi.spyOn(controlled, "sendConversationMessage").mockRejectedValueOnce(new Error("Image upload failed."));
+    const user = userEvent.setup();
+    render(<App client={controlled} />);
+    const textbox = await screen.findByRole("textbox", { name: "Mensagem" });
+    const file = new File([new Uint8Array([137, 80, 78, 71])], "print.png", { type: "image/png" });
+    await user.type(textbox, "Veja a tela");
+    (textbox as HTMLTextAreaElement).setSelectionRange(4, 4);
+    fireEvent.paste(textbox, { clipboardData: { files: [file] } });
+    expect((textbox as HTMLTextAreaElement).selectionStart).toBe(4);
+    const preview = screen.getByRole("list", { name: "Imagens para enviar" });
+    expect(within(preview).getByRole("button", { name: "Remover print.png" })).toBeInTheDocument();
+    expect(send).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Enviar" }));
+    expect(await screen.findByText("Image upload failed.")).toBeInTheDocument();
+    expect(textbox).toHaveValue("Veja a tela");
+    expect(preview).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Enviar" }));
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenLastCalledWith("c1", "Veja a tela", "coordinator", { images: [{ name: "print.png", mimeType: "image/png", data: "iVBORw==" }] });
+    await waitFor(() => expect(window.location.hash).toBe("#/chat/c1"));
+  });
+
+  it("keeps proposal images unchecked and requires an explicit recipient before forwarding", async () => {
+    window.location.hash = "#/chat/c1";
+    const controlled = client();
+    const snapshot = await controlled.getSnapshot();
+    const p = proposal({ attachments: [{ id: "print-1", name: "print.png", mimeType: "image/png", size: 42 }] });
+    vi.spyOn(controlled, "getConversation").mockResolvedValue(detail([answer({ kind: "proposals", proposals: [p] })]));
+    vi.spyOn(controlled, "getProviderStatuses").mockResolvedValue([providerStatus("claude", { available: true })]);
+    const execute = vi.spyOn(controlled, "executeProposal").mockResolvedValue({ message: answer({}), task: snapshot.tasks[0]! });
+    const user = userEvent.setup();
+    render(<App client={controlled} />);
+    const card = await screen.findByRole("group", { name: "Proposta: Corrigir login" });
+    const check = within(card).getByRole("checkbox", { name: "print.png" });
+    const run = within(card).getByRole("button", { name: "Executar" });
+    expect(check).not.toBeChecked();
+    expect(run).toBeEnabled();
+    await user.click(check);
+    expect(run).toBeDisabled();
+    await user.selectOptions(within(card).getByLabelText("Agente que receberá as imagens"), "claude");
+    await user.click(run);
+    expect(execute).toHaveBeenCalledWith("c1", p.id, { imageIds: ["print-1"], provider: "claude" });
   });
 
   it("runs a proposal with Executar and streams the card into the task it became", async () => {
@@ -250,8 +355,8 @@ describe("One main action per state", () => {
     expect(resume).not.toHaveBeenCalled();
   });
 
-  it("keeps the new message as the main action of a finished task and the related task under Mais", async () => {
-    window.location.hash = "#/tasks/task-1";
+  it("keeps the new message in the conversation of a finished task and the related task under Mais", async () => {
+    window.location.hash = "#/tasks/task-1/conversation";
     const user = userEvent.setup();
     render(<App client={client()} />);
     await screen.findByLabelText("Nova mensagem para o agente");
@@ -864,7 +969,7 @@ describe("Task workspace", () => {
   });
 
   it("stops polling at completion, keeps previous executions accessible and renders agent content safely", async () => {
-    window.location.hash = "#/tasks/task-1";
+    window.location.hash = "#/tasks/task-1/conversation";
     vi.useFakeTimers();
     const controlled = client();
     const initial = await controlled.getSnapshot();
@@ -931,7 +1036,7 @@ describe("Control Room routes", () => {
   it("restores a collapsed sidebar preference", async () => {
     window.localStorage.setItem("eleazar.sidebarCollapsed", "true");
     render(<App client={client()} />);
-    expect(await screen.findByRole("heading", { name: "Nova conversa" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "O que vamos construir?" })).toBeInTheDocument();
     expect(document.querySelector(".shell")).toHaveClass("sidebar-collapsed");
   });
 
@@ -950,7 +1055,7 @@ describe("Control Room routes", () => {
   it("opens on the chat, with five menu items and the overview gone", async () => {
     render(<App client={client()} />);
     expect(await screen.findByText("Modo local · API loopback")).toBeInTheDocument();
-    expect(await screen.findByRole("heading", { name: "Nova conversa" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "O que vamos construir?" })).toBeInTheDocument();
     const menu = within(screen.getByRole("navigation", { name: "Navegação principal" }));
     expect(menu.getAllByRole("link").map((link) => link.textContent)).toEqual(["Chat", "Tarefas", "Projetos", "Histórico", "Configurações"]);
     expect(menu.getByRole("link", { name: "Chat" })).toHaveAttribute("aria-current", "location");
@@ -958,6 +1063,33 @@ describe("Control Room routes", () => {
     expect(screen.queryByRole("heading", { name: "Próximas tarefas" })).not.toBeInTheDocument();
     window.location.hash = "#/overview";
     await waitFor(() => expect(window.location.hash).toBe("#/chat"));
+  });
+
+  it("opens the compact conversation list and closes it after selecting a conversation", async () => {
+    const controlled = client();
+    const conversation = await controlled.createConversation();
+    const title = "Histórico de um projeto";
+    vi.spyOn(controlled, "listConversations").mockResolvedValue([{ ...conversation, title }]);
+    const user = userEvent.setup();
+    render(<App client={controlled} />);
+    const toggle = screen.getByRole("button", { name: "Conversas", hidden: true });
+    const list = document.getElementById(toggle.getAttribute("aria-controls")!)!;
+    expect(toggle).toHaveAttribute("aria-controls", list.id);
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(list).not.toBeVisible();
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(list).toHaveClass("is-open");
+    expect(list).toBeVisible();
+    await user.keyboard("{Escape}");
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(toggle).toHaveFocus();
+    await user.click(toggle);
+    const link = await within(list).findByRole("link", { name: title });
+    await user.click(link);
+    await waitFor(() => expect(window.location.hash).toBe(`#/chat/${conversation.id}`));
+    expect(link).toHaveAttribute("aria-current", "page");
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
   });
 
   it("joins runs and records under Histórico and the setup screens under Configurações", async () => {
@@ -995,14 +1127,14 @@ describe("Control Room routes", () => {
     window.localStorage.setItem("eleazar.theme", "light");
     vi.stubGlobal("matchMedia", vi.fn().mockReturnValue({ matches: true }));
     render(<App client={client()} />);
-    await screen.findByRole("heading", { name: "Nova conversa" });
+    await screen.findByRole("heading", { name: "O que vamos construir?" });
     expect(document.documentElement.dataset.theme).toBe("light");
   });
 
   it("uses the system preference on a first visit", async () => {
     vi.stubGlobal("matchMedia", vi.fn().mockReturnValue({ matches: true }));
     render(<App client={client()} />);
-    await screen.findByRole("heading", { name: "Nova conversa" });
+    await screen.findByRole("heading", { name: "O que vamos construir?" });
     expect(document.documentElement.dataset.theme).toBe("dark");
   });
 

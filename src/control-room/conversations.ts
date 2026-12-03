@@ -3,6 +3,10 @@ import { ConversationService, type ConversationServiceDeps } from "../core/conve
 import type { ConversationAgent, ConversationStore, CoordinatorCatalog, ConversationWorkspace } from "../core/conversations.js";
 import type { ProviderRegistry } from "../core/provider-registry.js";
 import type { ControlRoomTaskExecutor } from "./task-executor.js";
+import { projectBriefContext, readProjectBriefSelection } from "../core/project-brief.js";
+import { SkillCatalog } from "../core/skill-catalog.js";
+import { TaskFileExplorer } from "./file-explorer.js";
+import { resolveChatReferences } from "./chat-references.js";
 
 /**
  * Host wiring of the main chat: the catalog the coordinator may choose from (registered projects and
@@ -12,6 +16,11 @@ export function createConversationService(store: ConversationStore, service: Con
   return new ConversationService(store, agent, {
     catalog: () => conversationCatalog(service, registry),
     workspace: (projectId) => conversationWorkspace(service, projectId),
+    briefContext: (projectId, revision) => {
+      const brief = readProjectBriefSelection(service.store, projectId, revision);
+      return { context: projectBriefContext(brief), sourceTaskIds: brief.sourceTaskIds };
+    },
+    resolveReferences: (input, projectId) => resolveChatReferences(input, projectId, { explorer: new TaskFileExplorer(service), catalog: new SkillCatalog(service.store) }),
     // Only projects the operator set to "Delegar sem perguntar"; the rest stay as cards.
     ...(executor ? { autoDelegate: async (_conversation, proposals) => {
       const started: Array<{ proposalId: string; taskId: string }> = [];

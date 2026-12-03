@@ -18,6 +18,7 @@ export class AcpConversationAgent implements ConversationAgent {
     const model = this.model?.() ?? undefined;
     const run = (cwd: string, additionalDirectories: string[], tools: "read" | "deny") => adapter.run({
       cwd, additionalDirectories, prompt: turn.prompt, tools, taskKind: "planning", signal: turn.signal, timeoutMs: turnTimeoutMs,
+      ...(turn.images?.length ? { images: turn.images } : {}),
       ...(model ? { model } : {}),
       onUpdate: (update) => {
         if (update.kind !== "agent_message_chunk") return;

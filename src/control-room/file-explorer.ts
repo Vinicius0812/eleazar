@@ -184,6 +184,29 @@ export class TaskFileExplorer {
     return { root, query, paths: matches.slice(0, maxSearchResults), truncated: matches.length > maxSearchResults };
   }
 
+  /** Validates an explicit project chat reference without opening any file or listing folder contents. */
+  async chatReference(projectId: string, directoryId: string, path: string, kind: "file" | "folder"): Promise<{ root: ExplorerRoot; path: string; revision?: string }> {
+    const root = this.root({ projectId }, directoryId);
+    const segments = safeSegments(path);
+    if (kind === "file" && !segments.length) throw notFound("Arquivo não encontrado.");
+    const realRoot = await realpath(root.path);
+    let current = realRoot;
+    for (const [index, segment] of segments.entries()) {
+      current = join(current, segment);
+      const info = await lstat(current);
+      if (info.isSymbolicLink()) throw new Error("Links simbólicos e junctions não podem ser referenciados.");
+      if (index < segments.length - 1 && !info.isDirectory()) throw notFound("Caminho não encontrado.");
+    }
+    const resolved = await realpath(current);
+    if (!within(realRoot, resolved)) throw new Error("Caminho fora da pasta cadastrada.");
+    // On Windows an 8.3 alias can name the same file; check the canonical relative path too.
+    const normalized = safeSegments(relative(realRoot, resolved)).join("/");
+    const info = await lstat(current);
+    if (kind === "file" ? !info.isFile() : !info.isDirectory()) throw notFound("A referência não tem o tipo selecionado.");
+    const revision = kind === "file" ? JSON.stringify([info.dev, info.ino, info.size, info.mtimeMs]) : JSON.stringify([info.dev, info.ino, info.birthtimeMs]);
+    return { root, path: normalized, revision };
+  }
+
   async file(taskId: ExplorerScope, directoryId: string, path: string): Promise<ExplorerFile> {
     const root = this.root(taskId, directoryId);
     const segments = safeSegments(path);

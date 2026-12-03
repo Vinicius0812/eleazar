@@ -1,0 +1,38 @@
+.chat-composer-footer:has(.chat-references) { position: relative; }
+.chat-references { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.chat-reference-add { flex: none; }
+.chat-reference-chips, .chat-reference-results { margin: 0; padding: 0; list-style: none; }
+.chat-reference-chips { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.chat-reference-chips li { display: flex; align-items: center; gap: 5px; max-width: 100%; padding: 3px 5px 3px 8px; border: 1px solid var(--border-strong); border-radius: 999px; font-size: var(--type-meta); }
+.chat-reference-chips li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-reference-chips button { display: grid; place-items: center; padding: 4px; border-radius: 50%; color: var(--text-muted); background: transparent; }
+.chat-reference-picker { position: absolute; z-index: 4; inset: auto auto calc(100% + 5px) 0; width: min(440px, 100%); min-width: 0; max-height: 54vh; overflow-y: auto; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 10px; border: 1px solid var(--border-strong); border-radius: 12px; background: var(--surface); box-shadow: 0 10px 28px #0003; }
+.chat-reference-picker input { width: 100%; min-width: 0; }
+.chat-reference-picker strong { display: inline-flex; gap: 6px; align-items: center; }
+.chat-reference-picker p { margin: 0; color: var(--text-muted); font-size: var(--type-meta); }
+.chat-reference-kinds { display: flex; flex-wrap: wrap; gap: 2px 8px; }
+.chat-reference-kinds [aria-pressed="true"] { background: var(--accent-soft); border-radius: 6px; }
+.chat-reference-results { max-height: min(32vh, 260px); overflow-y: auto; }
+.chat-reference-results li { display: flex; gap: 8px; align-items: center; }
+.chat-reference-choice { flex: 1; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; padding: 6px; border-radius: 6px; color: var(--text); background: transparent; text-align: left; overflow-wrap: anywhere; }
+.chat-reference-choice:hover:not(:disabled), .chat-reference-chips button:hover { background: var(--surface-hover); }
+.chat-reference-choice small { color: var(--text-muted); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+
+/* The picker contains decisions and descriptions, not compact metadata. */
+.chat-reference-picker { width: min(480px, 100%); max-height: min(60dvh, 480px); gap: 10px; padding: 14px; overscroll-behavior: contain; font-size: var(--type-control); line-height: 1.45; }
+.chat-reference-picker input { min-height: 44px; font-size: var(--type-body); }
+.chat-reference-picker input::placeholder { color: var(--text-muted); opacity: 1; }
+.chat-reference-picker strong { color: var(--text-strong); font-size: var(--type-body); }
+.chat-reference-picker p { font-size: var(--type-support); line-height: 1.5; }
+.chat-reference-kinds { gap: 6px; }
+.chat-reference-kinds button { min-height: 40px; font-size: var(--type-control); }
+.chat-reference-results { max-height: none; overflow: visible; display: grid; gap: 4px; }
+.chat-reference-results li { min-width: 0; border-radius: 9px; }
+.chat-reference-choice { gap: 4px; min-height: 48px; padding: 9px 10px; }
+.chat-reference-choice span { color: var(--text-strong); font-size: var(--type-body); font-weight: 700; line-height: 1.35; }
+.chat-reference-choice small { font-size: var(--type-support); line-height: 1.45; -webkit-line-clamp: 3; }
+.chat-reference-picker :is(button, input):focus-visible { outline: 3px solid var(--focus); outline-offset: -2px; }
+@media (max-width: 420px) {
+  .chat-reference-picker { padding: 10px; max-height: min(62dvh, 450px); }
+  .chat-reference-kinds button { flex: 1 1 110px; justify-content: center; }
+}

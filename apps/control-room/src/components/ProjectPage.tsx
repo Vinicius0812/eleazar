@@ -1,23 +1,24 @@
 import { useMemo, type ReactNode } from "react";
-import { FolderTree, ListTodo, MessageSquare, Pin, Plus, TerminalSquare } from "lucide-react";
+import { BookOpen, FolderTree, ListTodo, MessageSquare, Pin, Plus, TerminalSquare } from "lucide-react";
 
 import { AgentGlyph } from "./AgentGlyph.js";
 import { ProjectIcon } from "./ProjectIcon.js";
+import { ProjectBriefEditor } from "./ProjectBrief.js";
 import { FileExplorerPage, projectExplorerSource, type FileExplorerLocation } from "./FileExplorerPage.js";
 import { pinnedFirst, relativeTime, type BoardCard } from "../services/board.js";
 import type { ControlRoomClient, Project } from "../services/contracts.js";
 
-export type ProjectSection = "tasks" | "chat" | "files" | "terminal";
+export type ProjectSection = "tasks" | "chat" | "brief" | "files" | "terminal";
 
 /**
  * `#/projects/:id`, `#/projects/:id/chat[/:conversationId]`, `#/projects/:id/files?directory=…&path=…`
- * or `#/projects/:id/terminal`.
+ * `#/projects/:id/brief` or `#/projects/:id/terminal`.
  */
 export function projectRoute(hash: string): ({ projectId: string; section: ProjectSection; conversationId?: string } & FileExplorerLocation) | null {
   const [route, query = ""] = hash.replace(/^#\/?/, "").split("?");
   const [page, id, section, ...rest] = (route ?? "").split("/");
   if (page !== "projects" || !id) return null;
-  if (section !== undefined && section !== "files" && section !== "terminal" && section !== "chat") return null;
+  if (section !== undefined && section !== "files" && section !== "terminal" && section !== "chat" && section !== "brief") return null;
   if (rest.length > (section === "chat" ? 1 : 0)) return null;
   try {
     const params = new URLSearchParams(query);
@@ -39,6 +40,7 @@ export function projectHash(projectId: string, section: ProjectSection = "tasks"
 const sections: ReadonlyArray<{ id: ProjectSection; label: string; icon: typeof ListTodo }> = [
   { id: "tasks", label: "Tarefas", icon: ListTodo },
   { id: "chat", label: "Chat", icon: MessageSquare },
+  { id: "brief", label: "Memória", icon: BookOpen },
   { id: "files", label: "Arquivos", icon: FolderTree },
   { id: "terminal", label: "Terminal", icon: TerminalSquare },
 ];
@@ -118,6 +120,7 @@ export function ProjectPage({ client, project, cards, section, location, statusL
       )}
       {section === "terminal" && terminal}
       {section === "chat" && chat}
+      {section === "brief" && <ProjectBriefEditor key={project.id} client={client} projectId={project.id} tasks={cards.map(({ task }) => task)} />}
     </section>
   );
 }

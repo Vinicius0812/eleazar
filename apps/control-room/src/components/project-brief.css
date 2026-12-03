@@ -1,0 +1,22 @@
+.project-brief-editor { display: grid; gap: 12px; max-width: 760px; min-width: 0; padding: 12px 0; overflow-wrap: anywhere; }
+.project-brief-editor h2, .project-brief-editor h3, .project-brief-editor p, .project-brief-preview p { margin: 0; }
+.project-brief-editor h2 { display: flex; gap: 9px; align-items: center; }
+.project-brief-editor > p, .project-brief-sources p, .project-brief-preview p { color: var(--text-muted); }
+.project-brief-editor form, .project-brief-editor fieldset, .project-brief-editor label, .project-brief-sources { display: grid; gap: 10px; min-width: 0; }
+.project-brief-editor fieldset { border: 0; margin: 0; padding: 0; }
+.project-brief-editor textarea { width: 100%; min-width: 0; resize: vertical; }
+.project-brief-sources { margin: 4px 0; border: 1px solid var(--border); padding: 12px; border-radius: 10px; }
+.project-brief-sources ul { display: grid; gap: 4px; list-style: none; padding: 0; margin: 0; }
+.project-brief-sources li, .project-brief-add, .project-brief-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; }
+.project-brief-sources a { display: inline-flex; align-items: center; gap: 6px; }
+.project-brief-sources a svg { flex: none; }
+.project-brief-add label { flex: 1 1 200px; }
+.project-brief-add select { max-width: 100%; min-width: 0; }
+.project-brief-error { border-inline-start: 3px solid var(--danger); padding-inline-start: 8px; }
+.project-brief-picker { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.project-brief-preview { flex: 1 0 100%; min-width: 0; padding: 10px; border: 1px solid var(--border); border-radius: 8px; font-size: var(--type-support); overflow-wrap: anywhere; }
+.project-brief-preview dl { display: grid; gap: 7px; max-height: 180px; overflow: auto; margin: 8px 0; }
+.project-brief-preview dt { font-weight: 700; }
+.project-brief-preview dd { margin-inline-start: 0; white-space: pre-wrap; }
+.project-brief-preview a { text-decoration: underline; }
+.project-brief-opt-in { display: flex; gap: 7px; align-items: center; }

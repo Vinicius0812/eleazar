@@ -59,7 +59,7 @@ function handle(message) {
   if (id === 900 && !method) { prePermission = message.result?.outcome?.outcome; return; }
   if (id === 901 && !method) { writeReport("late-report.json", message.result?.outcome?.outcome); return; }
   if (method === "initialize") return send({ id, result: { protocolVersion: params.protocolVersion, agentInfo: { name: "fake-claude" },
-    agentCapabilities: { loadSession: true, sessionCapabilities: { close: {}, additionalDirectories: {} } } } });
+    agentCapabilities: { loadSession: true, sessionCapabilities: { close: {}, additionalDirectories: {} }, ...(process.env.FAKE_CLAUDE_IMAGES === "1" ? { promptCapabilities: { image: true } } : {}) } } });
   if (method === "session/new" || method === "session/load") {
     if (params.sessionId === "simulate-startup-error") return send({ id, error: { code: -32603,
       message: "Claude Code nao conseguiu iniciar.", data: { startupFailureReason: "sandbox_required_unavailable" } } });
@@ -86,6 +86,14 @@ function handle(message) {
   if (method === "session/set_config_option") { models.currentValue = params.value; return send({ id, result: { configOptions: [models, modeOption()] } }); }
   if (method === "session/close") return send({ id, result: {} });
   if (method === "session/prompt") {
+    if (params.prompt[0].text === "IMAGE_FIXTURE") {
+      const image = params.prompt[1];
+      if (params.prompt.length !== 2 || image?.type !== "image" || image.mimeType !== "image/png" || !image.data.startsWith("iVBORw0KGgo")) {
+        return send({ id, error: { code: -32602, message: "Image block missing or invalid" } });
+      }
+      send({ method: "session/update", params: { sessionId: params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Imagem recebida" } } } });
+      return send({ id, result: { stopReason: "end_turn" } });
+    }
     const marker = params.prompt[0].text.indexOf("POLICY_REQUESTS\n");
     if (marker >= 0) {
       const config = JSON.parse(params.prompt[0].text.slice(marker + "POLICY_REQUESTS\n".length).split("\n")[0]);

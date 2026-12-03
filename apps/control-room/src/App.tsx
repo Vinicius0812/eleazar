@@ -57,7 +57,8 @@ import { useExecutionLaunch } from "./components/useExecutionLaunch.js";
 import { usePendingPermissions } from "./components/PendingPermissions.js";
 import { TaskComposer } from "./components/TaskComposer.js";
 import { TaskWorkspace } from "./components/TaskWorkspace.js";
-import { TaskTabs, taskPublishRoute } from "./components/TaskTabs.js";
+import { TaskTabs, taskTabHash, taskTabRoute } from "./components/TaskTabs.js";
+import { TaskResult } from "./components/TaskResult.js";
 import { ComparisonPage, comparisonRoute } from "./components/ComparisonPage.js";
 import { ProjectPage, projectHash, projectRoute } from "./components/ProjectPage.js";
 import { ProjectTerminal } from "./components/ProjectTerminal.js";
@@ -65,6 +66,7 @@ import { ProjectList } from "./components/ProjectList.js";
 import { TaskSidePanel } from "./components/TaskSidePanel.js";
 import { SkillsPage } from "./components/SkillsPage.js";
 import { SettingsPage } from "./components/SettingsPage.js";
+import { InterfaceWelcome, WorkspaceGuide, useInterfacePreference, type InterfacePreference } from "./components/InterfaceProfile.js";
 import { ChatPage, chatHash, chatRoute } from "./components/ChatPage.js";
 import { AgentsPage } from "./components/AgentsPage.js";
 import { CatalogImportDialog } from "./components/CatalogImportDialog.js";
@@ -231,8 +233,9 @@ export function App({ client }: { client: ControlRoomClient }) {
   useEffect(() => { setNoticeState((current) => current.hash === hash ? current : { text: "", hash: "" }); }, [hash]);
   const active = pageFromHash(hash);
   const executionRoute = routeId(hash, "executions");
-  const publishRoute = taskPublishRoute(hash);
-  const taskRoute = routeId(hash, "tasks") ?? publishRoute;
+  const publishRoute = taskTabRoute(hash, "publish");
+  const conversationRoute = taskTabRoute(hash, "conversation");
+  const taskRoute = routeId(hash, "tasks") ?? publishRoute ?? conversationRoute;
   const filesRoute = fileExplorerRoute(hash);
   const comparisonId = comparisonRoute(hash);
   const chatView = chatRoute(hash);
@@ -250,6 +253,7 @@ export function App({ client }: { client: ControlRoomClient }) {
   const [desktopCollapsed, setDesktopCollapsed] = useState(() => window.localStorage.getItem("eleazar.sidebarCollapsed") === "true");
   const collapsed = narrow ? narrowCollapsed : desktopCollapsed;
   const [theme, setTheme] = useState<Theme>(preferredTheme);
+  const [interfacePreference, setInterfacePreference] = useInterfacePreference();
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [collapsedProjects, setCollapsedProjects] = useState<string[]>(readCollapsedProjects);
   useEffect(() => { window.localStorage.setItem("eleazar.collapsedProjects", JSON.stringify(collapsedProjects)); }, [collapsedProjects]);
@@ -346,12 +350,12 @@ export function App({ client }: { client: ControlRoomClient }) {
     window.localStorage.setItem("eleazar.theme", theme);
   }, [theme]);
   useEffect(() => {
-    if (active !== "chat" && active !== "settings" && active !== "providers" && active !== "agents" && dialog?.kind !== "execute" && !taskRoute) return;
+    if (active !== "chat" && projectView?.section !== "chat" && active !== "settings" && active !== "providers" && active !== "agents" && dialog?.kind !== "execute" && !taskRoute) return;
     let alive = true;
     setProvidersLoading(true); setProvidersError("");
     client.getProviderStatuses().then((items) => { if (alive) setProviders(items); }).catch((reason) => { if (alive) setProvidersError(message(reason)); }).finally(() => { if (alive) setProvidersLoading(false); });
     return () => { alive = false; };
-  }, [active, client, dialog?.kind, Boolean(taskRoute)]);
+  }, [active, client, dialog?.kind, Boolean(taskRoute), projectView?.section === "chat"]);
   const [templates, setTemplates] = useState<TaskTemplate[]>([]);
   const [skills, setSkills] = useState<Skill[]>([]);
   const [agentProfiles, setAgentProfiles] = useState<AgentProfile[]>([]);
@@ -575,8 +579,8 @@ export function App({ client }: { client: ControlRoomClient }) {
     setProjectFilter(proposal.projectId);
     window.location.hash = "/tasks/new";
   }
-  function executeProposal(conversationId: string, proposal: TaskProposal) {
-    void mutate(() => client.executeProposal(conversationId, proposal.id), (result) => result.executionError ? "Tarefa criada e salva na fila." : `"${proposal.title}": o agente já começou.`,
+  function executeProposal(conversationId: string, proposal: TaskProposal, options?: { imageIds: string[]; provider: string }) {
+    void mutate(() => options ? client.executeProposal(conversationId, proposal.id, options) : client.executeProposal(conversationId, proposal.id), (result) => result.executionError ? "Tarefa criada e salva na fila." : `"${proposal.title}": o agente já começou.`,
       (result) => { if (result.executionError) setError(`A tarefa foi criada, mas o agente não começou: ${result.executionError}`); });
   }
   function submitTask(input: CreateTaskInput, execute: TaskExecuteRequest | null) {
@@ -617,12 +621,13 @@ export function App({ client }: { client: ControlRoomClient }) {
   const tasks = data?.tasks ?? [];
   const approvals = data?.approvals ?? [];
   const selectedTask = tasks.find((task) => task.id === taskRoute);
+  const showTaskResult = selectedTask?.status === "completed" && !publishRoute && !conversationRoute;
   const selectedApproval = approvals.find((approval) => approval.taskId === selectedTask?.id);
   const taskViewHeading = useRef<HTMLHeadingElement>(null);
   const taskViewReady = taskRoute !== null && data !== null;
   useEffect(() => {
     if (taskViewReady) taskViewHeading.current?.focus();
-  }, [taskRoute, taskViewReady, selectedTask?.id]);
+  }, [taskRoute, taskViewReady, selectedTask?.id, hash]);
   useEffect(() => { setFormError(""); }, [taskRoute]);
   const filteredTasks = tasks
     .filter(
@@ -662,7 +667,15 @@ export function App({ client }: { client: ControlRoomClient }) {
   }
   const pendingPublications = (taskId: string) => (data?.actions ?? []).filter((action) => action.taskId === taskId && action.status === "pending").length;
   const selectedActions = selectedTask ? (data?.actions ?? []).filter((action) => action.taskId === selectedTask.id) : [];
+  const selectedPullRequests = selectedTask ? (data?.pullRequests ?? []).filter((request) => request.taskId === selectedTask.id) : [];
+  const selectedTargetIsGit = projects.find((project) => project.id === selectedTask?.projectId)?.directories
+    .some((directory) => directory.id === selectedTask?.targetDirectoryId && directory.isGitRepository) ?? false;
   const selectedTaskFinished = selectedTask?.status === "completed" || selectedTask?.status === "failed";
+  const taskSidePanel = selectedTask && data ? <TaskSidePanel task={selectedTask} project={projects.find((project) => project.id === selectedTask.projectId)}
+    runs={data.runs.filter((run) => run.taskId === selectedTask.id)} providers={providers}
+    siblings={selectedTask.comparisonId ? tasks.filter((task) => task.comparisonId === selectedTask.comparisonId && task.id !== selectedTask.id).map((task) => ({ task, runs: data.runs.filter((run) => run.taskId === task.id) })) : []}
+    actions={selectedActions} pullRequests={selectedPullRequests}
+    profile={agentProfiles.find((agent) => agent.id === selectedTask.agentProfileId)} skills={skills} /> : null;
   const pageTitle: Record<Exclude<PageRoute, "not-found">, [string, string]> = {
     chat: ["Chat", ""], settings: ["Configurações", "Agentes, perfis, skills e a própria interface."], overview: ["Chat", ""], inbox: ["Precisa de você", "Tudo o que espera uma decisão sua, em todos os projetos: permissões, pastas, entregas e erros."], skills: ["Skills", "Instruções reutilizáveis que qualquer agente pode seguir."], agents: ["Perfis", "Função, instruções e skills que acompanham o pedido, qualquer que seja o agente."], projects: ["Projetos", "Cadastre e acompanhe as pastas do workspace."], tasks: ["Fila de tarefas", "Priorize, execute e acompanhe o próximo trabalho."], executions: ["Histórico", "Cada rodada de um agente numa tarefa, com o resultado."], approvals: ["Precisa de você", ""], providers: ["Agentes", "Conecte a sua conta em cada agente e escolha quem participa do Automático."], logs: ["Histórico", "Registros recentes do núcleo local."]
   };
@@ -690,10 +703,11 @@ export function App({ client }: { client: ControlRoomClient }) {
   const filesTask = filesRoute ? tasks.find((task) => task.id === filesRoute.taskId) : undefined;
   const viewedProject = projectView ? projects.find((project) => project.id === projectView.projectId) : undefined;
   const crumbs: Crumb[] = projectView ? [{ label: "Projetos", href: "#/projects" }, viewedProject ? { label: viewedProject.name, href: projectHash(viewedProject.id) } : { label: "Projeto" },
-      ...(projectView.section === "files" ? [{ label: "Arquivos" }] : projectView.section === "terminal" ? [{ label: "Terminal" }] : projectView.section === "chat" ? [{ label: "Chat" }] : [])]
+      ...(projectView.section === "files" ? [{ label: "Arquivos" }] : projectView.section === "terminal" ? [{ label: "Terminal" }] : projectView.section === "chat" ? [{ label: "Chat" }] : projectView.section === "brief" ? [{ label: "Memória" }] : [])]
     : comparisonId ? [tasksCrumb, { label: "Comparação de agentes" }]
     : filesRoute ? [...taskCrumbs(filesTask, undefined, false), { label: "Arquivos" }]
     : publishRoute ? [...taskCrumbs(selectedTask, undefined, false), { label: "Entregar" }]
+    : conversationRoute && selectedTask?.status === "completed" ? [...taskCrumbs(selectedTask, undefined, false), { label: "Conversa" }]
     : executionRoute ? [...(executionDetail ? taskCrumbs(tasks.find((task) => task.id === executionDetail.task.id) ?? executionDetail.task, undefined, false) : [{ label: "Rodadas", href: "#/executions" }]), { label: "Rodada" }]
     : taskRoute === "new" ? [tasksCrumb, { label: "Tarefa detalhada" }]
     : taskRoute ? taskCrumbs(selectedTask, undefined, true)
@@ -716,7 +730,7 @@ export function App({ client }: { client: ControlRoomClient }) {
       case "go-executions": navigate("executions"); break;
       case "go-projects": navigate("projects"); break;
       case "go-providers": navigate("providers"); break;
-      case "tab-conversation": if (taskId) openTask(taskId); break;
+      case "tab-conversation": if (taskId) window.location.hash = taskTabHash(taskId, "conversation"); break;
       case "tab-files": if (taskId) window.location.hash = fileExplorerHash(taskId).slice(1); break;
       case "tab-publish": if (taskId) window.location.hash = `/tasks/${encodeURIComponent(taskId)}/publish`; break;
     }
@@ -732,8 +746,12 @@ export function App({ client }: { client: ControlRoomClient }) {
   // The level right above the current screen; the chat is the top and has none.
   const backCrumb: Crumb | undefined = active === "chat" && !taskRoute && !executionRoute && !filesRoute ? undefined
     : [...crumbs].reverse().slice(1).find((crumb) => crumb.href) ?? { label: "Chat", href: "#/chat" };
+  function finishWelcome(value: InterfacePreference) {
+    setInterfacePreference(value);
+    document.getElementById("chat-title")?.focus();
+  }
   return (
-    <div className={`shell ${collapsed ? "sidebar-collapsed" : ""}`}>
+    <div className={`shell ${collapsed ? "sidebar-collapsed" : ""}`} data-interface={interfacePreference?.mode ?? "technical"}>
       <a className="skip-link" href="#main" onClick={(event) => { event.preventDefault(); document.getElementById("main")?.focus(); }}>
         Ir para o conteúdo
       </a>
@@ -840,7 +858,7 @@ export function App({ client }: { client: ControlRoomClient }) {
         {filesRoute ? <FileExplorerPage key={filesRoute.taskId} client={client} initial={filesRoute}
           task={tasks.find((task) => task.id === filesRoute.taskId)}
           project={projects.find((project) => project.id === tasks.find((task) => task.id === filesRoute.taskId)?.projectId)}
-          tabs={<TaskTabs taskId={filesRoute.taskId} active="files" pendingPublications={pendingPublications(filesRoute.taskId)} />}
+          tabs={<TaskTabs taskId={filesRoute.taskId} active="files" hasResult={filesTask?.status === "completed"} pendingPublications={pendingPublications(filesRoute.taskId)} />}
           onBack={() => openTask(filesRoute.taskId)} /> : executionRoute ? <ExecutionResultPage client={client} onSessionChanged={refreshSession} detail={executionDetail} loading={executionLoading} error={executionError} onBack={() => executionDetail ? openTask(executionDetail.task.id) : backToDashboard()} onSelect={openExecution} onCreateRelated={(task) => open({ kind: "related", task })} /> : <main id="main" className="loading-host" tabIndex={-1}>
            {busy && !dialog && data && <LoadingOverlay label="Aguarde…" />}
            {chatView ? (
@@ -848,6 +866,9 @@ export function App({ client }: { client: ControlRoomClient }) {
                <div className="feedback" role="status">{notice}</div>
                {error && <div className="error" role="alert">{error}</div>}
                {formError && !dialog && <div className="error" role="alert">{formError}</div>}
+               {data && !chatView.conversationId && !interfacePreference && !projects.length && <InterfaceWelcome onSave={finishWelcome} onSkip={finishWelcome} />}
+               {data && !chatView.conversationId && interfacePreference?.mode === "guided" && <WorkspaceGuide projects={projects} providers={providers}
+                 providersLoading={providersLoading} providersError={providersError} onAddProject={() => open({ kind: "project" })} />}
                <ChatPage client={client} conversationId={chatView.conversationId} busy={busy}
                  facts={{ projects, tasks, runs: data?.runs ?? [], actions: data?.actions ?? [], pullRequests: data?.pullRequests ?? [], providers }}
                  onExecute={executeProposal} onAdjust={adjustProposal} onError={setError} />
@@ -874,8 +895,8 @@ export function App({ client }: { client: ControlRoomClient }) {
                            <option value="worktree">{isolationLabels.worktree} (padrão)</option>
                            <option value="direct">{isolationLabels.direct}</option>
                          </select>
-                         <small>{viewedProject.isolation === "worktree" ? "Cada tarefa trabalha numa cópia separada, com branch própria; seus arquivos ficam intactos até você entregar." : "Os agentes alteram a pasta do projeto, uma tarefa por vez."}</small>
-                       </label> : <p className="project-isolation-note">Pastas sem Git: os agentes trabalham na própria pasta.</p>}
+                         <small>{viewedProject.isolation === "worktree" ? (interfacePreference?.mode === "guided" ? "Cada tarefa edita uma cópia separada. Você pode revisar as mudanças antes de aplicá-las à pasta original." : "Cada tarefa trabalha numa cópia separada, com branch própria; seus arquivos ficam intactos até você entregar.") : "Os agentes alteram a pasta original, uma tarefa por vez. Faça uma cópia antes se precisar voltar atrás."}</small>
+                       </label> : <p className="project-isolation-note">Há pasta sem Git: o agente edita os arquivos originais. O Eleazar não pode desfazer automaticamente; faça uma cópia antes.</p>}
                        <label className="project-auto-delegate scope-option">
                          <input type="checkbox" checked={Boolean(viewedProject.autoDelegate)} disabled={busy}
                            onChange={(event) => { const on = event.target.checked; void mutate(() => client.updateProjectAutoDelegate(viewedProject.id, on), on ? `${viewedProject.name}: as propostas do coordenador começam sem perguntar.` : `${viewedProject.name}: as propostas voltam a esperar o seu Executar.`); }} />
@@ -903,14 +924,14 @@ export function App({ client }: { client: ControlRoomClient }) {
                      onChoose={(taskId) => void mutate(() => client.chooseComparisonAttempt(comparisonId, taskId), "Versão escolhida. As outras foram deixadas de lado, com as branches preservadas.", () => openTask(taskId))} />}
              </section>
            ) : taskRoute ? (
-             <section className={`task-workspace${selectedTask ? " with-side" : ""}`} aria-labelledby="task-workspace-title">
+             <section className={`task-workspace${selectedTask && !showTaskResult ? " with-side" : ""}`} aria-labelledby="task-workspace-title">
                <header className="task-workspace-heading">
                  <span className="eyebrow">{selectedTask ? projectName(selectedTask.projectId) : "Tarefas"}</span>
                  <h1 id="task-workspace-title" ref={taskViewHeading} tabIndex={-1}>{taskRoute === "new" ? "O que você quer fazer?" : selectedTask?.title ?? "Tarefa"}</h1>
                  {selectedTask && <div className="task-heading-actions">{manageTask(selectedTask)}</div>}
                </header>
                <div className="task-layout"><div className="task-main">
-               {selectedTask && <TaskTabs taskId={selectedTask.id} active={publishRoute ? "publish" : "conversation"} pendingPublications={pendingPublications(selectedTask.id)} />}
+                {selectedTask && <TaskTabs taskId={selectedTask.id} active={publishRoute ? "publish" : showTaskResult ? "result" : "conversation"} hasResult={selectedTask.status === "completed"} pendingPublications={pendingPublications(selectedTask.id)} />}
                <div className="feedback" role="status">{notice}</div>
                {error && <div className="error" role="alert">{error} <button className="text-button" disabled={busy} onClick={() => void refresh()}>Atualizar</button></div>}
                {!data ? (
@@ -922,7 +943,11 @@ export function App({ client }: { client: ControlRoomClient }) {
                    onCompare={submitComparison} templates={templates} agentProfiles={agentProfiles} skills={skills}
                    onSaveTemplate={(input) => void mutate(() => client.createTemplate(input), `Modelo "${input.name}" salvo. Ele aparece em "Começar de um modelo".`, (saved) => setTemplates((current) => [...current, saved].sort((a, b) => a.name.localeCompare(b.name, "pt-BR"))))}
                    onDeleteTemplate={(template) => { if (window.confirm(`Excluir o modelo "${template.name}"? As tarefas já criadas com ele não mudam.`)) void mutate(() => client.deleteTemplate(template.id), "Modelo excluído.", setTemplates); }} />
-               ) : selectedTask ? (
+                ) : selectedTask && showTaskResult ? (
+                  <TaskResult client={client} task={selectedTask} run={selectedRun} actions={selectedActions} pullRequests={selectedPullRequests}
+                    canPrepareDelivery={Boolean(selectedTask.branch || (!selectedTask.usesWorktree && client.getDirectPublishing && selectedTargetIsGit))}
+                    technicalDetails={taskSidePanel} />
+                ) : selectedTask ? (
                  <TaskWorkspace
                    view={publishRoute ? "publish" : "conversation"}
                    back={{ href: projectHash(selectedTask.projectId), label: `Voltar a ${projectName(selectedTask.projectId)}` }}
@@ -942,7 +967,7 @@ export function App({ client }: { client: ControlRoomClient }) {
                      roots={(data?.projects.find((item) => item.id === selectedTask.projectId)?.directories ?? []).filter((item) => selectedTask.directoryIds.includes(item.id))} worktree={selectedTask.usesWorktree}
                      primary={selectedTask.status !== "failed"}
                      onSend={(prompt, editPolicy) => void mutate(() => editPolicy ? client.sendTaskMessage(selectedTask.id, prompt, editPolicy) : client.sendTaskMessage(selectedTask.id, prompt), "Mensagem enviada ao agente.")} /> : undefined}
-                   publishing={selectedTask.branch ? <TaskPublishing task={selectedTask} actions={selectedActions} busy={busy} pullRequests={(data?.pullRequests ?? []).filter((item) => item.taskId === selectedTask.id)}
+                    publishing={selectedTask.branch ? <TaskPublishing task={selectedTask} actions={selectedActions} busy={busy} pullRequests={selectedPullRequests}
                      onSuggest={() => client.suggestCommit(selectedTask.id)}
                      onRefreshPullRequests={() => void mutate(async () => { const result = await client.refreshPullRequests(selectedTask.id); if (result.warnings[0]) throw new Error(result.warnings[0]); return result; }, "Pull request atualizado.")} locked={!selectedTaskFinished}
                      onRequest={(input) => void mutate(() => client.requestTaskAction(selectedTask.id, { ...input, confirmed: true }), (done) => deliveryNotice(done))}
@@ -968,11 +993,7 @@ export function App({ client }: { client: ControlRoomClient }) {
                )}
                {formError && !dialog && taskRoute !== "new" && <div className="error" role="alert">{formError}</div>}
                </div>
-               {selectedTask && data && <TaskSidePanel task={selectedTask} project={projects.find((project) => project.id === selectedTask.projectId)}
-                 runs={data.runs.filter((run) => run.taskId === selectedTask.id)} providers={providers}
-                 siblings={selectedTask.comparisonId ? tasks.filter((task) => task.comparisonId === selectedTask.comparisonId && task.id !== selectedTask.id).map((task) => ({ task, runs: data.runs.filter((run) => run.taskId === task.id) })) : []}
-                 actions={selectedActions} pullRequests={(data.pullRequests ?? []).filter((item) => item.taskId === selectedTask.id)}
-                 profile={agentProfiles.find((agent) => agent.id === selectedTask.agentProfileId)} skills={skills} />}
+               {!showTaskResult && taskSidePanel}
                </div>
              </section>
            ) : active === "not-found" ? <section className="route-not-found"><img className="maestro-mark" src={maestroUrl} alt="" width={72} height={72} /><div className="eyebrow">ROTA LOCAL</div><h1>Página não encontrada</h1><p>Essa rota não faz parte da Control Room.</p><button className="primary" onClick={() => navigate("chat")}>Voltar ao chat</button></section> : <>
@@ -1011,6 +1032,7 @@ export function App({ client }: { client: ControlRoomClient }) {
           ) : (
             <>
               {active === "settings" ? <SettingsPage notificationsOn={notificationsOn} theme={theme} onToggleNotifications={() => void toggleNotifications()} onShortcuts={() => setShortcutsOpen(true)}
+                interfacePreference={interfacePreference} onInterfacePreference={setInterfacePreference}
                 onToggleTheme={() => setTheme((value) => value === "dark" ? "light" : "dark")}
                 providersSummary={providers.length ? `${providers.filter((item) => item.available && item.authenticated !== false).length} de ${providers.length} prontos.` : ""} />
               : active === "skills" ? <SkillsPage skills={skills} busy={busy} catalogActions={catalogActions}
@@ -1152,8 +1174,8 @@ export function App({ client }: { client: ControlRoomClient }) {
                                    <button className="text-button danger" aria-label={`Ver erro de ${task.title}`} onClick={() => openTask(task.id)}>
                                     Ver erro
                                   </button>
-                                ) : task.status === "completed" && latestRunForTask(task.id) ? (
-                                  <button className="text-button" aria-label={`Ver resultado de ${task.title}`} onClick={() => openExecution(latestRunForTask(task.id)!.id)}>
+                                ) : task.status === "completed" ? (
+                                  <button className="text-button" aria-label={`Ver resultado de ${task.title}`} onClick={() => openTask(task.id)}>
                                     Ver resultado
                                   </button>
                                 ) : (
@@ -1335,10 +1357,13 @@ export function App({ client }: { client: ControlRoomClient }) {
           {(dialog.kind === "project" || dialog.kind === "edit-project") && (
             <form onSubmit={submitProject}>
               <p className="form-intro">
-                {dialog.kind === "edit-project"
-                  ? "Renomeie o projeto e os diretórios, mude a ordem, adicione pastas ou remova as que nenhuma tarefa usa. O caminho de um diretório já cadastrado não muda."
-                  : "Informe um ou mais diretórios do projeto. O núcleo local valida e persiste o cadastro antes de a interface ser atualizada."}
+                {interfacePreference?.mode === "guided"
+                  ? (dialog.kind === "edit-project" ? "Você pode mudar o nome e as pastas do projeto. Para trocar o caminho de uma pasta cadastrada, adicione a nova pasta." : "Dê um nome ao projeto e informe o caminho completo da pasta no seu computador. Cadastrar não publica nada no GitHub.")
+                  : (dialog.kind === "edit-project"
+                    ? "Renomeie o projeto e os diretórios, mude a ordem, adicione pastas ou remova as que nenhuma tarefa usa. O caminho de um diretório já cadastrado não muda."
+                    : "Informe um ou mais diretórios do projeto. O núcleo local valida e persiste o cadastro antes de a interface ser atualizada.")}
               </p>
+              <p className="form-intro">Se a pasta não usa Git, as tarefas editam os arquivos originais. Faça uma cópia antes se precisar voltar atrás.</p>
               <label>
                 Nome do projeto
                 <input
@@ -1350,11 +1375,11 @@ export function App({ client }: { client: ControlRoomClient }) {
                 />
               </label>
               <fieldset className="directory-fields">
-                <legend>Diretórios locais</legend>
+                <legend>{interfacePreference?.mode === "guided" ? "Pastas no computador" : "Diretórios locais"}</legend>
                 {projectDirectories.map((directory, index) => (
                   <div className="directory-field" key={index}>
                     <label>
-                      Rótulo do diretório
+                      {interfacePreference?.mode === "guided" ? "Nome curto da pasta" : "Rótulo do diretório"}
                       <input
                         value={directory.name}
                         maxLength={100}
@@ -1363,7 +1388,7 @@ export function App({ client }: { client: ControlRoomClient }) {
                       />
                     </label>
                     <label>
-                      Caminho local absoluto
+                      {interfacePreference?.mode === "guided" ? "Caminho completo da pasta" : "Caminho local absoluto"}
                       <input
                         required
                         value={directory.path}

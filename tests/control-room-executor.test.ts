@@ -1,10 +1,11 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { AgentRunRequest, ProviderName, RouteDecision } from "../src/core/contracts.js";
+import type { AgentImage } from "../src/core/conversation-attachments.js";
 import type { OrchestratorRun } from "../src/core/orchestrator.js";
 import { GitChangeCollector } from "../src/control-room/git-change-collector.js";
 import { createControlRoomServer } from "../src/control-room/local-api.js";
@@ -17,6 +18,74 @@ const temporaryDirectories: string[] = [];
 afterEach(async () => { await Promise.all(temporaryDirectories.splice(0).map((path) => rm(path, { recursive: true, force: true }))); });
 
 describe("Control Room task executor", () => {
+  const screenshot: AgentImage = {
+    mimeType: "image/png",
+    data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg=="
+  };
+
+  it("forwards explicitly chosen images only to the approved ACP provider, including a new session", async () => {
+    const { service, store, directory } = await fixture();
+    try {
+      const project = service.registerProject({ name: "Interface", path: directory });
+      const runner = fakeRunner({ provider: "claude", status: "success", response: "OK", durationMs: 1 });
+      const baseRun = runner.run;
+      const run = vi.spyOn(runner, "run").mockImplementationOnce((request, provider) => {
+        request.onUpdate?.({ kind: "session_ready", sessionId: "image-session", payload: {} });
+        return baseRun(request, provider);
+      });
+      const executor = new ControlRoomTaskExecutor(service, runner, acpRegistry({ claude: { inspect: async () => ({
+        runtime: { path: "claude", version: "fake", source: "test" }, protocolVersion: 1, agentName: "fake",
+        capabilities: { promptCapabilities: { image: true } }, sessionId: "catalog", modes: null, configOptions: [], meta: null
+      }) } }));
+      const input = { projectId: project.id, title: "Ajustar interface", prompt: "Use a imagem para entender a interface." };
+      await expect(executor.createAndStart(input, { images: [screenshot] })).rejects.toThrow("escolha explicitamente");
+      expect(store.listTasks()).toEqual([]);
+      const { task, executionError } = await executor.createAndStart(input, { provider: "claude", images: [screenshot] });
+      expect(executionError).toBeUndefined();
+      await settle(store, task.id);
+      expect(run).toHaveBeenCalledWith(expect.objectContaining({ images: [screenshot] }), "claude");
+      expect(store.getTaskImageInput(task.id)).toEqual({ provider: "claude", images: [screenshot] });
+      const imageDirectory = join(directory, ".eleazar", "control-room.sqlite.task-images");
+      const [file] = await readdir(imageDirectory);
+      expect(file).toMatch(/^[a-f0-9-]{36}$/);
+      expect(await readFile(join(imageDirectory, file!))).toEqual(Buffer.from(screenshot.data, "base64"));
+      expect(task).not.toHaveProperty("images");
+      await expect(executor.continueTask(task.id, "Ajuste a margem", "codex")).rejects.toThrow("provedor original");
+      const unrelated = service.createTask({ ...input, title: "Tarefa sem imagens" });
+      await expect(executor.start(unrelated.id, "claude", undefined, "image-session")).rejects.toThrow("nao pertence");
+      expect(run).toHaveBeenCalledTimes(1);
+      await executor.continueTask(task.id, "Ajuste a margem");
+      await settle(store, task.id);
+      expect(run).toHaveBeenCalledTimes(2);
+      expect(run).toHaveBeenLastCalledWith(expect.objectContaining({ images: [screenshot] }), "claude");
+      const tampered = Buffer.from(screenshot.data, "base64");
+      tampered[tampered.length - 1] = tampered.at(-1)! ^ 1;
+      await writeFile(join(imageDirectory, file!), tampered);
+      await expect(executor.continueTask(task.id, "Não envie o arquivo modificado")).rejects.toThrow("foi alterada");
+      expect(run).toHaveBeenCalledTimes(2);
+      expect(store.deleteTask(task.id)).toBe(true);
+      expect(store.getTaskImageInput(task.id)).toBeNull();
+      expect(await readdir(imageDirectory)).toEqual([]);
+    } finally { store.close(); }
+  });
+
+  it("leaves the proposal unstarted and never dispatches a text-only run for an unsupported provider", async () => {
+    const { service, store, directory } = await fixture();
+    try {
+      const project = service.registerProject({ name: "Interface", path: directory });
+      const runner = fakeRunner({ provider: "claude", status: "success", response: "OK", durationMs: 1 });
+      const run = vi.spyOn(runner, "run");
+      const executor = new ControlRoomTaskExecutor(service, runner, acpRegistry({ claude: { inspect: async () => ({
+        runtime: { path: "claude", version: "fake", source: "test" }, protocolVersion: 1, agentName: "fake",
+        capabilities: {}, sessionId: "catalog", modes: null, configOptions: [], meta: null
+      }) } }));
+      await expect(executor.createAndStart({
+        projectId: project.id, title: "Ajustar interface", prompt: "Use a imagem para entender a interface."
+      }, { provider: "claude", images: [screenshot] })).rejects.toThrow("não anunciou suporte");
+      expect(store.listTasks()).toEqual([]);
+      expect(run).not.toHaveBeenCalled();
+    } finally { store.close(); }
+  });
   it("inicia somente uma tarefa na fila e persiste o resultado do provedor", async () => {
     const { service, store } = await fixture();
     const project = service.registerProject({ name: "Core", path: process.cwd() });
@@ -199,7 +268,7 @@ async function fixture() {
   const directory = await mkdtemp(join(tmpdir(), "eleazar-control-room-executor-"));
   temporaryDirectories.push(directory);
   const store = new SqliteControlRoomStore(join(directory, ".eleazar", "control-room.sqlite"));
-  return { store, service: createLocalControlRoomService(store) };
+  return { directory, store, service: createLocalControlRoomService(store) };
 }
 
 function fakeRunner(result: OrchestratorRun["result"]): ControlRoomTaskRunner {

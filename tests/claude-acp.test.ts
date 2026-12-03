@@ -38,11 +38,17 @@ async function withTempCwd<T>(report: string, body: (cwd: string, reportPath: st
 const readReport = (path: string) => JSON.parse(readFileSync(path, "utf8")) as { outcome: string };
 
 const entryPath =fileURLToPath(new URL("./fixtures/fake-claude-acp-agent.mjs", import.meta.url));
-function client() {
-  return new ClaudeAcpClient({ entryPath, resolveRuntime: async () => ({ path: process.execPath, version: "2.1.322", source: "user" }) });
+function client(entry = entryPath) {
+  return new ClaudeAcpClient({ entryPath: entry, resolveRuntime: async () => ({ path: process.execPath, version: "2.1.322", source: "user" }) });
 }
 
 describe("Claude ACP stdio", () => {
+  it("transmits a synthetic PNG only when the runtime advertises vision, never falling back to text", async () => {
+    const images = [{ mimeType: "image/png" as const, data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jZWQAAAAASUVORK5CYII=" }];
+    const run = (entry?: string) => client(entry).run({ cwd: process.cwd(), prompt: "IMAGE_FIXTURE", tools: "deny", images });
+    expect(await run()).toMatchObject({ status: "error", response: "", error: expect.stringContaining("não recebe imagens") });
+    expect(await run(fileURLToPath(new URL("./fixtures/fake-claude-vision-acp-agent.mjs", import.meta.url)))).toMatchObject({ status: "success", response: "Imagem recebida" });
+  });
   it("opens a tool-free session and denies any unexpected permission request", async () => {
     const permission = vi.fn(() => "allow");
     const result = await client().run({ cwd: process.cwd(), prompt: "TEXT_ONLY", tools: "deny", onPermission: permission });

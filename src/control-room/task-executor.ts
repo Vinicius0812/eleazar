@@ -5,6 +5,7 @@ import type { Orchestrator, OrchestratorRun } from "../core/orchestrator.js";
 import type { ProviderRegistry } from "../core/provider-registry.js";
 import { ControlRoomService } from "../core/control-room-service.js";
 import type { ControlRoomTask, DelegationCandidate, LocalProjectDirectory, NewTask } from "../core/control-room.js";
+import type { AgentImage } from "../core/conversation-attachments.js";
 
 export interface ComparisonStart {
   comparisonId: string;
@@ -14,7 +15,13 @@ export interface ComparisonStart {
 }
 
 /** Agent, model and edit approval of a task created and started in one step; no provider means Automático. */
-export interface CreateAndStartOptions { provider?: ProviderName; model?: string; editPolicy?: EditPolicy; }
+export interface CreateAndStartOptions {
+  provider?: ProviderName;
+  model?: string;
+  editPolicy?: EditPolicy;
+  /** Only server-resolved images explicitly approved for this proposal and provider. */
+  images?: readonly AgentImage[];
+}
 export interface CreateAndStartResult {
   task: ControlRoomTask;
   /** Why the execution did not start; the task was created and stays in the queue. */
@@ -104,7 +111,18 @@ export class ControlRoomTaskExecutor {
    * in the queue. A task whose scope still needs approval is created and not started.
    */
   async createAndStart(input: NewTask, options: CreateAndStartOptions = {}): Promise<CreateAndStartResult> {
-    const created = this.service.createTask(input);
+    let imageInput: import("../core/control-room.js").TaskImageInput | undefined;
+    if (options.images?.length) {
+      if (!options.provider || !this.usesAcp(options.provider)) {
+        throw conflict("Para enviar imagens à tarefa, escolha explicitamente um provedor ACP com suporte a imagens.");
+      }
+      const project = this.service.getProject(input.projectId);
+      const directory = input.targetDirectoryId ? project?.directories.find((item) => item.id === input.targetDirectoryId) : project?.directories[0];
+      if (!directory) throw conflict("Selecione uma pasta válida antes de enviar imagens à tarefa.");
+      await this.requireImageSupport(options.provider, directory.id);
+      imageInput = { provider: options.provider, images: options.images };
+    }
+    const created = this.service.createTask(input, imageInput);
     if (created.status !== "queued") return { task: created };
     const editPolicy = options.editPolicy ?? "scope";
     let settled = false;
@@ -169,9 +187,17 @@ export class ControlRoomTaskExecutor {
     if (editPolicy !== "scope" && editPolicy !== "review") throw new Error("Política de edição inválida.");
     const task = this.requireStartableTask(taskId, followUp !== undefined);
     const directory = this.requireTargetDirectory(task);
-    // The task's agent profile picks the provider and model only when the operator did not.
+    const imageInput = this.service.store.getTaskImageInput(task.id);
+    if (imageInput) {
+      if (preferredProvider && preferredProvider !== imageInput.provider) {
+        throw conflict("As imagens desta tarefa foram aprovadas apenas para o provedor original.");
+      }
+      if (!this.usesAcp(imageInput.provider)) throw conflict("O provedor autorizado para as imagens não está disponível via ACP.");
+      preferredProvider = imageInput.provider;
+    }
+    // A normal task's profile supplies defaults; a chat mention controls guidance only, never routing.
     const profile = this.catalog.agentFor(task);
-    if (!preferredProvider && profile?.provider && this.registry.get(profile.provider)) {
+    if (!preferredProvider && !task.profileGuidanceOnly && profile?.provider && this.registry.get(profile.provider)) {
       preferredProvider = profile.provider;
       if (!model && !sessionId && profile.model) model = profile.model;
     }
@@ -183,9 +209,11 @@ export class ControlRoomTaskExecutor {
       ...(preferredProvider ? { preferredProvider } : {})
     });
     if (!route.selected) throw new Error(this.unavailableReason(route, preferredProvider));
+    if (imageInput && route.selected !== imageInput.provider) throw conflict("O roteador não selecionou o provedor autorizado para as imagens.");
     const isAcp = this.usesAcp(route.selected);
     if ((model || sessionId) && !isAcp) throw new Error("Modelo e sessao requerem um provedor ACP.");
     if (sessionId && !this.authorizedSession(task, route.selected, sessionId)) throw new Error("Sessao ACP nao pertence ao provedor e escopo desta tarefa, ou nao possui registro das raizes atuais. Inicie uma sessao nova.");
+    if (imageInput) await this.requireImageSupport(route.selected, directory.id);
     if (model) {
       const config = await this.providerConfig(route.selected, directory.id);
       if (!config.models.some((item) => item.id === model)) throw new Error(`Modelo ${route.selected} nao anunciado: ${model}`);
@@ -226,6 +254,7 @@ export class ControlRoomTaskExecutor {
     this.service.setExecutionMetadata(execution.id, dispatched.dispatchLease, isAcp ? "acp" : "legacy", model ?? null, sessionId);
     const runRequest: AgentRunRequest = { ...workingRequest, signal: controller.signal,
       editPolicy,
+      ...(imageInput && (!sessionId || task.status === "failed") ? { images: imageInput.images } : {}),
       ...(worktrees.length ? { managedWorktreeRoots: worktrees.map((item) => item.path) } : {}),
       ...(model ? { model } : {}), ...(sessionId ? { sessionId } : {}),
       ...(isAcp ? { additionalDirectories: directories.filter((item) => item.id !== directory.id).map((item) => item.path),
@@ -276,6 +305,12 @@ export class ControlRoomTaskExecutor {
     return this.registry.get(provider)?.descriptor.transport === "acp";
   }
 
+  private async requireImageSupport(provider: ProviderName, directoryId: string): Promise<void> {
+    if ((await this.providerConfig(provider, directoryId)).capabilities?.promptImage !== true) {
+      throw conflict("O provedor escolhido não anunciou suporte a imagens. Nada foi enviado sem os anexos.");
+    }
+  }
+
   private unavailableReason(route: RouteDecision, preferredProvider?: ProviderName): string {
     if (preferredProvider) {
       const health = route.candidates.find((candidate) => candidate.provider === preferredProvider)?.health;
@@ -323,7 +358,10 @@ export class ControlRoomTaskExecutor {
       previous.usesWorktree === task.usesWorktree && (!task.usesWorktree || previous.id === task.id) &&
       this.service.store.listExecutions(previous.id).some((execution) => execution.provider === provider &&
         execution.transport === "acp" && execution.sessionId === sessionId &&
-        ["completed", "failed"].includes(execution.status) && this.sameRecordedRoots(execution.id, task, provider)));
+        ["completed", "failed"].includes(execution.status) && this.sameRecordedRoots(execution.id, task, provider)) &&
+      // A direct-folder session can normally carry over to another task in the same scope.
+      // Image approval, however, names one task, so those sessions must stay with that task.
+      (previous.id === task.id || (!this.service.store.getTaskImageInput(previous.id) && !this.service.store.getTaskImageInput(task.id))));
   }
   private sameRecordedRoots(executionId: string, task: ControlRoomTask, provider: ProviderName): boolean {
     if (!this.registry.get(provider)?.descriptor.editPolicies) return true;

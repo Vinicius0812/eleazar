@@ -161,7 +161,7 @@ export class ControlRoomService {
     return project;
   }
 
-  createTask(input: NewTask): ControlRoomTask {
+  createTask(input: NewTask, imageInput?: import("./control-room.js").TaskImageInput): ControlRoomTask {
     const project = this.requireProject(input.projectId);
     if (!input.title.trim()) throw new Error("O titulo da tarefa e obrigatorio.");
     if (!input.prompt.trim()) throw new Error("O prompt da tarefa e obrigatorio.");
@@ -197,7 +197,7 @@ export class ControlRoomService {
       createdAt,
       updatedAt: createdAt
     };
-    this.store.createTask(task);
+    this.store.createTask(task, imageInput);
     return task;
   }
 
@@ -246,12 +246,15 @@ export class ControlRoomService {
   }
 
   /** Validates the agent profile and skills a new task asks for. */
-  private taskGuidance(input: NewTask): Pick<ControlRoomTask, "agentProfileId" | "skillIds"> {
+  private taskGuidance(input: NewTask): Pick<ControlRoomTask, "agentProfileId" | "profileGuidanceOnly" | "skillIds"> {
     if (input.agentProfileId && !this.store.getAgentProfile(input.agentProfileId)) throw new Error("Agente nao encontrado.");
     const skillIds = [...new Set(input.skillIds ?? [])];
     if (skillIds.length > 20) throw new Error("Escolha no maximo 20 skills por tarefa.");
     if (skillIds.some((id) => !this.store.getSkill(id))) throw new Error("Skill nao encontrada.");
-    return { ...(input.agentProfileId ? { agentProfileId: input.agentProfileId } : {}), ...(skillIds.length ? { skillIds } : {}) };
+    return {
+      ...(input.agentProfileId ? { agentProfileId: input.agentProfileId, ...(input.profileGuidanceOnly ? { profileGuidanceOnly: true as const } : {}) } : {}),
+      ...(skillIds.length ? { skillIds } : {})
+    };
   }
 
   /**

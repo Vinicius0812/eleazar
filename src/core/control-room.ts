@@ -69,6 +69,8 @@ export interface ControlRoomTask {
   pinnedAt?: string | null;
   /** Eleazar agent profile whose role and instructions lead every turn, whatever the provider. */
   agentProfileId?: string | null;
+  /** A profile attached from chat can guide the task but cannot choose provider or model. */
+  profileGuidanceOnly?: true;
   /** Eleazar skills handed to the agent with the request. */
   skillIds?: string[];
   createdAt: string;
@@ -373,6 +375,8 @@ export interface NewTask {
   /** Groups this task with the other attempts of a comparison. */
   comparisonId?: string;
   agentProfileId?: string;
+  /** Internal proposal context; generic task creation retains the profile's routing defaults. */
+  profileGuidanceOnly?: true;
   skillIds?: readonly string[];
   /**
    * The operator chose these folders themselves (in the task form or on a coordinator card), so a
@@ -440,9 +444,17 @@ export interface NewTaskTemplate {
   projectId?: string;
 }
 
+/** Images explicitly shared with a named implementation provider when creating this task. */
+export interface TaskImageInput {
+  provider: import("./contracts.js").ProviderName;
+  images: readonly import("./conversation-attachments.js").AgentImage[];
+}
+
 export interface ControlRoomStore {
   createProject(project: LocalProject): void;
   getProject(id: string): LocalProject | null;
+  getProjectBrief(projectId: string): import("./project-brief.js").ProjectBrief | null;
+  saveProjectBrief(brief: import("./project-brief.js").ProjectBrief, expectedRevision: string | null): boolean;
   listProjects(): LocalProject[];
   setProjectIsolation(id: string, isolation: ProjectIsolation): LocalProject | null;
   setProjectAutoDelegate(id: string, autoDelegate: boolean): LocalProject | null;
@@ -452,7 +464,8 @@ export interface ControlRoomStore {
   isDirectoryInUse(directoryId: string): boolean;
   hasActiveDispatchForDirectories(directoryIds: readonly string[], excludingTaskId?: string): boolean;
   hasActivePublicationForDirectories(directoryIds: readonly string[], excludingActionId?: string): boolean;
-  createTask(task: ControlRoomTask): void;
+  createTask(task: ControlRoomTask, imageInput?: TaskImageInput): void;
+  getTaskImageInput(taskId: string): TaskImageInput | null;
   getTask(id: string): ControlRoomTask | null;
   listTasks(projectId?: string): ControlRoomTask[];
   updateTask(task: ControlRoomTask): void;

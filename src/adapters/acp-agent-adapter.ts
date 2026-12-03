@@ -117,7 +117,7 @@ export function toProviderCatalog(info: AcpSessionInfo, policy: AcpCatalogPolicy
   const model = modelOption?.type === "select" ? modelOption : null;
   return {
     runtime: info.runtime, protocolVersion: info.protocolVersion,
-    capabilities: { loadSession: info.capabilities.loadSession === true },
+    capabilities: { loadSession: info.capabilities.loadSession === true, promptImage: info.capabilities.promptCapabilities?.image === true },
     settings: info.configOptions.filter((item) => policy.allSettings || publishedCategories.includes(item.category ?? item.id))
       .map((item) => item.type === "select"
         ? { id: item.id, name: item.name, category: item.category ?? null, type: "select" as const, currentValue: item.currentValue,

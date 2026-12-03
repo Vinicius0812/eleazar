@@ -15,6 +15,9 @@ import { applyImport, exportBundle, parseBundle, previewImport, type BundleFile,
 import { createZip, readZip } from "../adapters/zip.js";
 import type { CommitSuggestionService } from "./commit-suggestion.js";
 import type { ConversationService } from "../core/conversation-service.js";
+import { maxMessageBodyBytes } from "../core/conversation-attachments.js";
+import { resolveProposalChatReferences } from "./chat-references.js";
+import { getProjectBrief, saveProjectBrief } from "../core/project-brief.js";
 import { conversationModes, type ConversationEvent, type ConversationMode } from "../core/conversations.js";
 
 const uiOrigins = new Set([
@@ -26,7 +29,7 @@ const uiOrigins = new Set([
 export function createControlRoomServer(service: ControlRoomService, executor?: ControlRoomTaskExecutor, providers?: ProviderStatusService, actions?: OutboundActionService, pullRequests?: PullRequestService, explorer: TaskFileExplorer = new TaskFileExplorer(service), terminals?: ProjectTerminals, suggestions?: CommitSuggestionService, conversations?: ConversationService): Server {
   return createServer(async (request, response) => {
     try {
-      if (await routeConversations(conversations, executor, request, response)) return;
+      if (await routeConversations(conversations, executor, service, explorer, request, response)) return;
       await route(service, executor, providers, actions, pullRequests, explorer, terminals, request, response, suggestions);
     } catch (error) {
       const message = error instanceof Error ? error.message : "Erro interno.";
@@ -225,6 +228,12 @@ async function route(service: ControlRoomService, executor: ControlRoomTaskExecu
     if (projectFilesMatch[2] === "files/search") return json(response, 200, await explorer.search(scope, directoryId, (url.searchParams.get("q") ?? "").slice(0, 200)));
     return json(response, 200, await explorer.file(scope, directoryId, path));
   }
+  const projectBriefMatch = /^\/api\/control-room\/projects\/([^/]+)\/brief$/.exec(url.pathname);
+  if (projectBriefMatch?.[1]) {
+    const projectId = decodeURIComponent(projectBriefMatch[1]);
+    if (method === "GET") return json(response, 200, getProjectBrief(service.store, projectId));
+    if (method === "POST") return json(response, 200, saveProjectBrief(service.store, projectId, await readBody(request, 64_000)));
+  }
   if (method === "GET" && url.pathname === "/api/control-room/projects") return json(response, 200, service.store.listProjects());
   if (method === "GET" && url.pathname === "/api/control-room/tasks") return json(response, 200, service.listTasks(url.searchParams.get("projectId") ?? undefined));
   if (method === "POST" && url.pathname === "/api/control-room/projects") {
@@ -414,7 +423,7 @@ const startingProposals = new Set<string>();
  * The main chat: conversations, messages (chat or coordinator), the replayable event stream and
  * the proposal cards. Returns false for any other path so the regular routes handle it.
  */
-async function routeConversations(conversations: ConversationService | undefined, executor: ControlRoomTaskExecutor | undefined, request: IncomingMessage, response: ServerResponse): Promise<boolean> {
+async function routeConversations(conversations: ConversationService | undefined, executor: ControlRoomTaskExecutor | undefined, service: ControlRoomService, explorer: TaskFileExplorer, request: IncomingMessage, response: ServerResponse): Promise<boolean> {
   const url = new URL(request.url ?? "/", "http://127.0.0.1");
   if (!url.pathname.startsWith("/api/control-room/conversations")) return false;
   const method = request.method ?? "GET";
@@ -436,23 +445,30 @@ async function routeConversations(conversations: ConversationService | undefined
       return true;
     }
   }
-  const match = /^\/api\/control-room\/conversations\/([^/]+)(?:\/(messages|events|cancel|delete)|\/messages\/([^/]+)\/redirect|\/proposals\/([^/]+)\/(execute|dismiss|link))?$/.exec(url.pathname);
+  const attachment = /^\/api\/control-room\/conversations\/([^/]+)\/images\/([^/]+)$/.exec(url.pathname);
+  if (method === "GET" && attachment?.[1] && attachment[2]) {
+    const image = conversations.image(decodeURIComponent(attachment[1]), decodeURIComponent(attachment[2]));
+    response.writeHead(200, { "content-type": image.mimeType, "content-length": image.size, "x-content-type-options": "nosniff", "cache-control": "no-store", "content-security-policy": "default-src 'none'; sandbox", "cross-origin-resource-policy": "same-origin" });
+    response.end(image.bytes);
+    return true;
+  }
+  const match = /^\/api\/control-room\/conversations\/([^/]+)(?:\/(messages\/context|messages|events|cancel|delete)|\/messages\/([^/]+)\/redirect|\/proposals\/([^/]+)\/(execute|dismiss|link))?$/.exec(url.pathname);
   if (!match?.[1]) { json(response, 404, { error: "Rota nao encontrada." }); return true; }
   const id = decodeURIComponent(match[1]);
   const action = match[2];
   if (method === "GET" && !action && !match[3] && !match[4]) { json(response, 200, conversations.get(id)); return true; }
   if (method === "GET" && action === "events") { streamConversationEvents(conversations, id, request, response); return true; }
   if (method !== "POST") { json(response, 404, { error: "Rota nao encontrada." }); return true; }
-  const body = await readBody(request);
-  if (action === "messages") {
+  const body = await readBody(request, action === "messages/context" ? maxMessageBodyBytes : undefined);
+  if (action === "messages" || action === "messages/context") {
     const mode = optionalString(body, "mode") ?? "chat";
     if (!conversationModes.includes(mode as ConversationMode)) throw new Error("Modo de conversa invalido.");
-    json(response, 202, conversations.send(id, typeof body.text === "string" ? body.text : "", mode as ConversationMode));
+    json(response, 202, await conversations.sendInput(id, typeof body.text === "string" ? body.text : "", mode as ConversationMode, body));
     return true;
   }
   if (action === "cancel") { conversations.cancel(id); json(response, 200, conversations.get(id)); return true; }
   if (action === "delete") { conversations.delete(id); json(response, 200, { deleted: id }); return true; }
-  if (match[3]) { json(response, 202, conversations.redirect(id, decodeURIComponent(match[3]))); return true; }
+  if (match[3]) { json(response, 202, await conversations.redirectInput(id, decodeURIComponent(match[3]))); return true; }
   const proposalId = decodeURIComponent(match[4] ?? "");
   if (match[5] === "dismiss") { json(response, 200, conversations.updateProposal(id, proposalId, { status: "dismissed" })); return true; }
   // "Ajustar": the operator created the task from the detailed form; the card then follows that task.
@@ -469,12 +485,20 @@ async function routeConversations(conversations: ConversationService | undefined
   if (proposal.status !== "proposed") throw Object.assign(new Error("Esta proposta nao esta mais disponivel."), { statusCode: 409 });
   const provider = optionalString(body, "provider") ?? proposal.agent;
   if (provider !== "auto" && !isProviderName(provider)) throw new Error("Provedor invalido.");
+  const images = conversations.proposalImages(id, proposal, body.imageIds);
+  if (images.length && (!optionalString(body, "provider") || provider === "auto")) {
+    throw Object.assign(new Error("Escolha qual agente receberá as imagens."), { statusCode: 400 });
+  }
   const model = optionalString(body, "model");
   startingProposals.add(proposalId);
   try {
+    const refs = proposal.references?.length ? await resolveProposalChatReferences(proposal.references, proposal, { explorer, catalog: new SkillCatalog(service.store) }) : null;
+    const pathPrompt = refs?.paths.length ? `\n\nReferências confirmadas (caminhos relativos às pastas identificadas):\n${JSON.stringify(refs.paths)}` : "";
     const result = await executor.createAndStart({ projectId: proposal.projectId, targetDirectoryId: proposal.targetDirectoryId, directoryIds: proposal.directoryIds,
-      title: proposal.title, prompt: proposal.prompt, scopeConfirmed: true },
-      { ...(provider === "auto" ? {} : { provider }), ...(model ? { model } : {}), editPolicy: turnEditPolicy(body) });
+      title: proposal.title, prompt: proposal.prompt + pathPrompt, scopeConfirmed: true,
+      ...(refs?.agentProfileId ? { agentProfileId: refs.agentProfileId, profileGuidanceOnly: true as const } : {}),
+      ...(refs?.skillIds?.length ? { skillIds: refs.skillIds } : {}) },
+      { ...(provider === "auto" ? {} : { provider }), ...(model ? { model } : {}), ...(images.length ? { images } : {}), editPolicy: turnEditPolicy(body) });
     const message = conversations.updateProposal(id, proposalId, { status: "executed", taskId: result.task.id });
     json(response, 201, { message, task: result.task, ...(result.executionError ? { executionError: result.executionError } : {}) });
   } finally {

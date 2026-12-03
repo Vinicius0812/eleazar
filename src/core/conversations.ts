@@ -4,6 +4,9 @@
  * neutral; the agent that answers lives behind `ConversationAgent` (see src/adapters).
  */
 
+import type { AgentImage, ConversationAttachment, ConversationImage } from "./conversation-attachments.js";
+import type { ChatReference } from "./chat-reference-types.js";
+
 /** "chat" only reads files and never creates tasks; "coordinator" proposes tasks and never runs them. */
 export type ConversationMode = "chat" | "coordinator";
 export const conversationModes: readonly ConversationMode[] = ["chat", "coordinator"];
@@ -34,6 +37,9 @@ export interface TaskProposal {
   agent: string;
   status: "proposed" | "executed" | "dismissed";
   taskId: string | null;
+  /** Optional images from this proposal's current request, never selected by the model. */
+  attachments?: ConversationAttachment[];
+  references?: ChatReference[];
 }
 
 export interface ConversationMessage {
@@ -48,6 +54,12 @@ export interface ConversationMessage {
   error: string | null;
   createdAt: string;
   updatedAt: string;
+  attachments?: ConversationAttachment[];
+  references?: ChatReference[];
+  /** An answer that saw opted-in inputs is not replayed as invisible history on future turns. */
+  contextRequiresReview?: boolean;
+  /** UI links for the explicitly included brief. Never forwarded to the external model. */
+  briefSourceTaskIds?: string[];
 }
 
 export type ConversationEventKind = "message" | "chunk" | "updated";
@@ -77,6 +89,8 @@ export interface ConversationStore {
   lastConversationEventSequence(conversationId: string): number;
   /** Marks answers that were still streaming when the host stopped; returns how many. */
   failStreamingConversationMessages(reason: string, at: string): number;
+  saveConversationMessageWithImages(message: ConversationMessage, images: ConversationImage[]): void;
+  getConversationImage(conversationId: string, attachmentId: string): ConversationImage | null;
 }
 
 /** What the coordinator may pick from: only these ids are accepted in a proposal. */
@@ -91,6 +105,7 @@ export interface ConversationWorkspace { cwd: string; additionalDirectories: str
 export interface ConversationTurn {
   mode: ConversationMode;
   prompt: string;
+  images?: readonly AgentImage[];
   workspace: ConversationWorkspace | null;
   signal: AbortSignal;
   /** Text of the answer as it arrives (chat mode). */
@@ -109,7 +124,7 @@ const historyLimit = 12;
 const historyChars = 1_500;
 
 function history(messages: readonly ConversationMessage[]): string {
-  const relevant = messages.filter((message) => message.status !== "streaming" && (message.content.trim() || message.proposals.length)).slice(-historyLimit);
+  const relevant = messages.filter((message) => message.status !== "streaming" && !message.contextRequiresReview && (message.content.trim() || message.proposals.length)).slice(-historyLimit);
   if (!relevant.length) return "(início da conversa)";
   return relevant.map((message) => {
     const who = message.role === "user" ? "Usuário" : message.mode === "coordinator" ? "Coordenador" : "Assistente";

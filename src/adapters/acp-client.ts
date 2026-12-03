@@ -106,6 +106,9 @@ export class AcpClient {
     const idleTimeoutMs = request.idleTimeoutMs ?? limits.idleMs ?? undefined;
     try {
       const result = await this.withConnection({ ...request, ...(timeoutMs === undefined ? {} : { timeoutMs }) }, async (agent, state, setActiveSession) => {
+        if (request.images?.length && state.capabilities.promptCapabilities?.image !== true) {
+          throw new Error("O agente selecionado não recebe imagens. Tente um agente compatível ou envie somente texto.");
+        }
         const session = await openSession(agent, state.capabilities, request.cwd, request.sessionId, request.additionalDirectories, this.deps.sessionMeta?.(request));
         sessionId = session.sessionId;
         setActiveSession(sessionId);
@@ -135,8 +138,10 @@ export class AcpClient {
         // Text received before a failure stays in `response` as partial output.
         turn.active = true;
         try {
+          const blocks: acp.ContentBlock[] = [{ type: "text", text: request.prompt }];
+          for (const item of request.images ?? []) blocks.push({ type: "image", mimeType: item.mimeType, data: item.data });
           const prompt = await agent.request(acp.methods.agent.session.prompt, {
-            sessionId, prompt: [{ type: "text", text: request.prompt }]
+            sessionId, prompt: blocks
           });
           return { stopReason: prompt.stopReason, usage: parseUsage((prompt as acp.PromptResponse & { usage?: unknown }).usage) };
         } finally {
