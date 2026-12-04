@@ -8,7 +8,7 @@ import type { UserEvent } from "@testing-library/user-event";
  * `combobox` is the trigger element or its accessible name; `option` is the option's value or its
  * visible label.
  */
-export async function chooseOption(user: UserEvent, combobox: HTMLElement | string | RegExp, option: string | RegExp) {
+export async function chooseOption(user: Pick<UserEvent, "click">, combobox: HTMLElement | string | RegExp, option: string | RegExp) {
   const trigger = typeof combobox === "string" || combobox instanceof RegExp
     ? await screen.findByRole("combobox", { name: combobox })
     : combobox;
@@ -25,3 +25,10 @@ export async function chooseOption(user: UserEvent, combobox: HTMLElement | stri
 
 /** The value of a Select trigger, as `toHaveValue` gave for a native select. */
 export const selectValue = (trigger: HTMLElement) => trigger.getAttribute("data-value");
+
+/** Opens a Select (if closed) and returns its options, for checking what it offers. */
+export async function openOptions(user: Pick<UserEvent, "click">, trigger: HTMLElement): Promise<HTMLElement[]> {
+  if (trigger.getAttribute("aria-expanded") !== "true") await user.click(trigger);
+  const listbox = document.getElementById(trigger.getAttribute("aria-controls") ?? "");
+  return listbox ? within(listbox).queryAllByRole("option") : [];
+}

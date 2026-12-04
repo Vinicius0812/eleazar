@@ -2,6 +2,7 @@ import { useEffect, useId, useState, type FormEvent } from "react";
 import { BookOpen, Check, Link2, RefreshCw, X } from "lucide-react";
 
 import type { ControlRoomClient, ProjectBrief, ProjectBriefContent, Task } from "../services/contracts.js";
+import { Select } from "./Select.js";
 import "./project-brief.css";
 
 const empty: ProjectBriefContent = { objective: "", decisions: "", nextSteps: "", sourceTaskIds: [] };
@@ -80,10 +81,9 @@ export function ProjectBriefEditor({ client, projectId, tasks }: { client: Contr
                 onClick={() => { setBrief((previous) => ({ ...previous, sourceTaskIds: previous.sourceTaskIds.filter((item) => item !== id) })); setFeedback(""); }}><X size={15} aria-hidden="true" /></button>
             </li>)}</ul>}
             <div className="project-brief-add">
-              <label><span>Escolha uma tarefa para vincular</span><select value={source} onChange={(event) => setSource(event.target.value)} disabled={brief.sourceTaskIds.length >= 20}>
-                <option value="">Selecione uma tarefa…</option>
-                {tasks.filter((task) => !brief.sourceTaskIds.includes(task.id)).map((task) => <option key={task.id} value={task.id}>{task.title}</option>)}
-              </select></label>
+              <label><span>Escolha uma tarefa para vincular</span><Select value={source} onChange={setSource} disabled={brief.sourceTaskIds.length >= 20} searchable
+                searchLabel="Filtrar tarefas" emptyText="Nenhuma tarefa encontrada."
+                options={[{ value: "", label: "Selecione uma tarefa…" }, ...tasks.filter((task) => !brief.sourceTaskIds.includes(task.id)).map((task) => ({ value: task.id, label: task.title }))]} /></label>
               <button type="button" className="secondary" disabled={!source || brief.sourceTaskIds.length >= 20} onClick={() => {
                 if (tasks.some((task) => task.id === source)) setBrief((previous) => ({ ...previous, sourceTaskIds: [...previous.sourceTaskIds, source] }));
                 setSource(""); setFeedback("");

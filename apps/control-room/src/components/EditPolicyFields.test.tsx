@@ -6,6 +6,7 @@ import { AutomaticEditHistory, groupAutomaticEdits } from "./AutomaticEditHistor
 import { TaskFollowUp } from "./TaskFollowUp.js";
 import { useExecutionLaunch } from "./useExecutionLaunch.js";
 import type { ControlRoomClient, ExecutionEvent } from "../services/contracts.js";
+import { chooseOption, openOptions, selectValue } from "../test-utils/chooseOption.js";
 
 afterEach(cleanup);
 const event = (id: number, path: string, decision = "approved"): ExecutionEvent => ({ id: `event-${id}`, executionId: "run", sequence: id, createdAt: "2026-12-01T12:00:00Z", kind: "permission_auto_decision", payload: { locations: [path], decision, toolName: "Write", toolCallId: `tool-${id}`, reason: "Verificado no escopo", mode: "scope" } });
@@ -14,14 +15,14 @@ describe("Edit policy controls", () => {
   it("explains in plain words who approves edits, for how long and in which folders", async () => {
     const onChange = vi.fn(); const user = userEvent.setup();
     const view = render(<EditPolicyFields value="scope" onChange={onChange} busy={false} supportsScope roots={[{ name: "API", path: "C:\\P\\API" }, { name: "Web", path: "C:\\P\\Web" }]} worktree />);
-    expect(screen.getByRole("combobox", { name: "Aprovar edições" })).toHaveValue("scope");
-    expect(screen.getByRole("option", { name: "Automático (padrão)" })).toBeInTheDocument();
-    expect(screen.getByRole("option", { name: "Uma a uma" })).toBeInTheDocument();
+    expect(selectValue(screen.getByRole("combobox", { name: "Aprovar edições" }))).toBe("scope");
+    expect((await openOptions(user, screen.getByRole("combobox"))).map((option) => option.textContent)).toEqual(["Automático (padrão)", "Uma a uma"]);
+    await user.keyboard("{Escape}");
     expect(screen.getByText(/O Eleazar aprova sozinho/)).toHaveTextContent("Vale só para esta rodada");
     expect(screen.queryByText(/Ampliação por caminho externo/)).not.toBeInTheDocument();
     expect(screen.queryByText(/ACP|raízes|allow_once|worktree/)).not.toBeInTheDocument();
     await user.click(screen.getByText("Pastas desta tarefa (2)")); expect(screen.getByText("C:\\P\\API")).toBeInTheDocument(); expect(screen.getByText(/cópia separada/)).toBeInTheDocument();
-    await user.selectOptions(screen.getByRole("combobox"), "review"); expect(onChange).toHaveBeenCalledWith("review");
+    await chooseOption(user, screen.getByRole("combobox"), "review"); expect(onChange).toHaveBeenCalledWith("review");
     view.rerender(<EditPolicyFields value="scope" onChange={onChange} busy={false} supportsScope="auto" />);
     expect(screen.getByText(/Se o Automático escolher o Claude/)).toHaveTextContent("os outros agentes seguem o próprio jeito");
   });
@@ -36,11 +37,11 @@ describe("Edit policy controls", () => {
   it("sends review for a follow-up, and a new round starts at the default", async () => {
     const onSend = vi.fn(); const user = userEvent.setup();
     const view = render(<TaskFollowUp key="turn-1" busy={false} resumesSession onSend={onSend} supportsScope />);
-    await user.selectOptions(screen.getByRole("combobox"), "review");
+    await chooseOption(user, screen.getByRole("combobox"), "review");
     await user.type(screen.getByLabelText("Nova mensagem para o agente"), "Ajuste"); await user.click(screen.getByRole("button", { name: "Enviar" }));
     expect(onSend).toHaveBeenCalledWith("Ajuste", "review");
     view.rerender(<TaskFollowUp key="turn-2" busy={false} resumesSession onSend={onSend} supportsScope />);
-    expect(screen.getByRole("combobox")).toHaveValue("scope");
+    expect(selectValue(screen.getByRole("combobox"))).toBe("scope");
   });
 
   it("groups automatic decisions by file with replay deduplication and leaves manual events separate", async () => {

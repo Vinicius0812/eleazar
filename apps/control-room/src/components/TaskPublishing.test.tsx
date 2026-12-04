@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { TaskFollowUp } from "./TaskFollowUp.js";
 import { TaskPublishing } from "./TaskPublishing.js";
 import type { Task, TaskOutboundAction } from "../services/contracts.js";
+import { chooseOption, selectValue } from "../test-utils/chooseOption.js";
 
 afterEach(cleanup);
 
@@ -26,7 +27,7 @@ describe("TaskPublishing", () => {
     expect(screen.getByRole("button", { name: "Fazer commit" })).toBeDisabled();
     await userEvent.click(screen.getByRole("button", { name: "Montar passo a passo" }));
     expect(screen.getByLabelText("Tipo")).toHaveFocus();
-    await userEvent.selectOptions(screen.getByLabelText("Tipo"), "docs");
+    await chooseOption(userEvent, screen.getByLabelText("Tipo"), "docs");
     await userEvent.click(screen.getByRole("button", { name: "Continuar" }));
     expect(screen.getByLabelText("Escopo (opcional)")).toHaveFocus();
     await userEvent.type(screen.getByLabelText("Escopo (opcional)"), "(inválido)");

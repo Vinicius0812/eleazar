@@ -2,6 +2,7 @@ import { useState, type FormEvent, type ReactNode } from "react";
 import { Bot, Plus, Trash2 } from "lucide-react";
 
 import { AgentGlyph } from "./AgentGlyph.js";
+import { Select } from "./Select.js";
 import { skillSourceLabel } from "./SkillsPage.js";
 import type { AgentProfile, AgentProfileInput, ProviderStatus, Skill } from "../services/contracts.js";
 
@@ -78,10 +79,8 @@ function AgentEditor({ agent, skills, providers, busy, onSave, onDelete }: {
       <label>Instruções permanentes<textarea value={instructions} rows={7} maxLength={20000} placeholder="Como este perfil trabalha, o que nunca faz, como relata o resultado." onChange={(event) => setInstructions(event.target.value)} /></label>
       <div className="composer-target">
         <label>Agente preferido
-          <select value={provider} onChange={(event) => { setProvider(event.target.value); setModel(""); }}>
-            <option value="">Automático</option>
-            {providers.map((item) => <option key={item.provider} value={item.provider}>{item.label}</option>)}
-          </select>
+          <Select value={provider} onChange={(value) => { setProvider(value); setModel(""); }}
+            options={[{ value: "", label: "Automático" }, ...providers.map((item) => ({ value: item.provider, label: item.label }))]} />
         </label>
         <label>Modelo
           <input value={model} list="agent-models" disabled={!provider} placeholder={provider ? "Padrão do agente" : "Escolha um agente"} onChange={(event) => setModel(event.target.value)} />

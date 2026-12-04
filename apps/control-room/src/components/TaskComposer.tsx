@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 
 import { BookmarkPlus, FolderGit2, Play, Trash2 } from "lucide-react";
 
 import type { AgentProfile, CreateTaskInput, Priority, Project, ProviderStatus, Skill, TaskExecuteRequest, TaskTemplate, TaskTemplateInput } from "../services/contracts.js";
+import { Select } from "./Select.js";
 
 export function TaskComposer({ projects, initialProjectId, busy, error, onSubmit, onRegisterProject, agents = [], onCompare, templates = [], onSaveTemplate, onDeleteTemplate, agentProfiles = [], skills = [], providers = [], loadModels, draft }: {
   projects: Project[];
@@ -133,10 +134,8 @@ export function TaskComposer({ projects, initialProjectId, busy, error, onSubmit
         <div className="composer-template">
           <label>
             Começar de um modelo
-            <select value={templateId} onChange={(event) => chooseTemplate(event.target.value)}>
-              <option value="">Em branco</option>
-              {available.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
-            </select>
+            <Select value={templateId} onChange={chooseTemplate} searchable={available.length > 8}
+              options={[{ value: "", label: "Em branco" }, ...available.map((item) => ({ value: item.id, label: item.name }))]} />
           </label>
           {template && onDeleteTemplate && <button type="button" className="text-button danger" disabled={busy} onClick={() => { onDeleteTemplate(template); setTemplateId(""); }}><Trash2 size={14} aria-hidden="true" /> Excluir modelo</button>}
         </div>
@@ -153,19 +152,15 @@ export function TaskComposer({ projects, initialProjectId, busy, error, onSubmit
       <div className="composer-target">
         <label>
           Projeto
-          <select value={project.id} required onChange={(event) => chooseProject(event.target.value)}>
-            {projects.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
-          </select>
+          <Select value={project.id} onChange={chooseProject} searchable={projects.length > 8} searchLabel="Filtrar projetos"
+            options={projects.map((item) => ({ value: item.id, label: item.name }))} />
         </label>
         <label>
           Pasta principal
-          <select value={target?.id ?? ""} required onChange={(event) => {
-            const directoryId = event.target.value;
+          <Select value={target?.id ?? ""} onChange={(directoryId) => {
             setTargetDirectoryId(directoryId);
             setDirectoryIds((current) => [directoryId, ...current.filter((item) => item !== directoryId)]);
-          }}>
-            {project.directories.map((directory) => <option key={directory.id} value={directory.id}>{directory.name} · {directory.path}</option>)}
-          </select>
+          }} options={project.directories.map((directory) => ({ value: directory.id, label: directory.name, description: directory.path }))} />
         </label>
       </div>
       {(agentProfiles.length > 0 || skills.length > 0) && (
@@ -173,10 +168,8 @@ export function TaskComposer({ projects, initialProjectId, busy, error, onSubmit
           <summary>Perfil e skills{chosenAgent || skillIds.length ? ` · ${[chosenAgent?.name, skillIds.length ? `${skillIds.length} skill${skillIds.length === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · ")}` : ""}</summary>
           {agentProfiles.length > 0 && <label>
             Perfil
-            <select value={agentProfileId} onChange={(event) => setAgentProfileId(event.target.value)}>
-              <option value="">Nenhum (só o pedido)</option>
-              {agentProfiles.map((agent) => <option key={agent.id} value={agent.id}>{agent.name}{agent.role ? ` · ${agent.role}` : ""}</option>)}
-            </select>
+            <Select value={agentProfileId} onChange={setAgentProfileId} searchable={agentProfiles.length > 8}
+              options={[{ value: "", label: "Nenhum (só o pedido)" }, ...agentProfiles.map((agent) => ({ value: agent.id, label: agent.name, description: agent.role || undefined }))]} />
             <small>{chosenAgent ? `Envia a função, as instruções e ${chosenAgent.skillIds.length} skill(s) do perfil${chosenAgent.provider ? `; prefere ${chosenAgent.provider}${chosenAgent.model ? ` (${chosenAgent.model})` : ""} quando você deixar no Automático` : ""}.` : "O perfil vai junto com o pedido, qualquer que seja o agente."}</small>
           </label>}
           {skills.length > 0 && <fieldset className="task-scope catalog-skills">
@@ -199,11 +192,8 @@ export function TaskComposer({ projects, initialProjectId, busy, error, onSubmit
         <summary>Tipo, prioridade e pastas</summary>
         <label>
           Tipo de tarefa
-          <select name="kind" defaultValue={template?.kind === "review" || template?.kind === "planning" ? template.kind : "auto"}>
-            <option value="auto">Classificar pela solicitação</option>
-            <option value="review">Revisão</option>
-            <option value="planning">Planejamento</option>
-          </select>
+          <Select name="kind" defaultValue={template?.kind === "review" || template?.kind === "planning" ? template.kind : "auto"}
+            options={[{ value: "auto", label: "Classificar pela solicitação" }, { value: "review", label: "Revisão" }, { value: "planning", label: "Planejamento" }]} />
           <small>Revisão e planejamento usam só o texto do pedido.</small>
         </label>
         {additional.length > 0 && (
@@ -232,9 +222,8 @@ export function TaskComposer({ projects, initialProjectId, busy, error, onSubmit
               {([0, 1] as const).map((index) => (
                 <label key={index}>
                   {index === 0 ? "Primeiro agente" : "Segundo agente"}
-                  <select value={rivals[index]} onChange={(event) => { const value = event.target.value; setRivals(index === 0 ? [value, rivals[1]] : [rivals[0], value]); }}>
-                    {agents.map((agent) => <option key={agent.id} value={agent.id}>{agent.label}</option>)}
-                  </select>
+                  <Select value={rivals[index]} onChange={(value) => setRivals(index === 0 ? [value, rivals[1]] : [rivals[0], value])}
+                    options={agents.map((agent) => ({ value: agent.id, label: agent.label }))} />
                 </label>
               ))}
             </div>}
@@ -244,12 +233,8 @@ export function TaskComposer({ projects, initialProjectId, busy, error, onSubmit
         )}
         <label>
           Prioridade
-          <select name="priority" defaultValue={template?.priority ?? "normal"}>
-            <option value="critical">Crítica</option>
-            <option value="high">Alta</option>
-            <option value="normal">Normal</option>
-            <option value="low">Baixa</option>
-          </select>
+          <Select<Priority> name="priority" defaultValue={template?.priority ?? "normal"}
+            options={[{ value: "critical", label: "Crítica" }, { value: "high", label: "Alta" }, { value: "normal", label: "Normal" }, { value: "low", label: "Baixa" }]} />
         </label>
       </details>
       {error && <div className="error" role="alert">{error}</div>}
@@ -271,14 +256,10 @@ export function TaskComposer({ projects, initialProjectId, busy, error, onSubmit
       <div className="composer-footer">
         <small>{comparing ? "Os dois agentes começam a trabalhar assim que você criar." : "O agente começa assim que você criar."} <kbd>Ctrl</kbd> + <kbd>Enter</kbd> {comparing ? "cria" : "cria e executa"}.</small>
         {!comparing && <div className="composer-run" role="group" aria-label="Quem executa">
-          <select aria-label="Agente que executa" value={runProvider} disabled={busy} onChange={(event) => { setRunProvider(event.target.value); setRunModel(""); }}>
-            <option value="auto">Automático</option>
-            {runnable.map((item) => <option key={item.provider} value={item.provider} disabled={!item.available || item.authenticated === false}>{item.label}{!item.available ? " (não encontrado)" : item.authenticated === false ? " (falta entrar)" : ""}</option>)}
-          </select>
-          {modelChoices.length > 0 && <select aria-label="Modelo" value={runModel} disabled={busy} onChange={(event) => setRunModel(event.target.value)}>
-            <option value="">Modelo padrão</option>
-            {modelChoices.map((model) => <option key={model.id} value={model.id}>{model.name}</option>)}
-          </select>}
+          <Select aria-label="Agente que executa" size="compact" value={runProvider} disabled={busy} onChange={(value) => { setRunProvider(value); setRunModel(""); }}
+            options={[{ value: "auto", label: "Automático" }, ...runnable.map((item) => ({ value: item.provider, label: `${item.label}${!item.available ? " (não encontrado)" : item.authenticated === false ? " (falta entrar)" : ""}`, disabled: !item.available || item.authenticated === false }))]} />
+          {modelChoices.length > 0 && <Select aria-label="Modelo" size="compact" value={runModel} disabled={busy} onChange={setRunModel} searchable={modelChoices.length > 8}
+            options={[{ value: "", label: "Modelo padrão" }, ...modelChoices.map((model) => ({ value: model.id, label: model.name }))]} />}
         </div>}
         {!comparing && <button type="submit" className="secondary" disabled={busy || !target} onClick={() => { queueOnly.current = true; window.setTimeout(() => { queueOnly.current = false; }, 0); }}>Só salvar na fila</button>}
         <button className="primary" disabled={busy || !target || (comparing && rivals[0] === rivals[1])}><Play size={16} aria-hidden="true" /> {busy ? "Criando…" : comparing ? "Criar e comparar" : "Criar e executar"}</button>

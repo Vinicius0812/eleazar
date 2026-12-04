@@ -28,7 +28,7 @@
 
 /* Fields in a form take the full width, like the native selects they replaced. */
 form .select.is-field, .select.is-block { display: flex; width: 100%; }
-label > .select.is-field { margin-top: 6px; }
+form label > .select.is-field { margin-top: 8px; }
 
 .select-popover {
   z-index: 1000; display: flex; flex-direction: column; box-sizing: border-box;

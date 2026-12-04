@@ -16,7 +16,7 @@ export function Modal({
     const dialog = ref.current;
 
     dialog?.showModal();
-    dialog?.querySelector<HTMLElement>("input, select, textarea")?.focus();
+    dialog?.querySelector<HTMLElement>("input:not([type=hidden]), select, textarea, [role=combobox]")?.focus();
     return () => {
       dialog?.close();
     };

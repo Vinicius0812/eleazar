@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { commitTypes, formatCommitMessage, validateCommitDraft, type CommitDraft, type CommitSuggestion } from "../../../../src/core/commit-message.js";
+import { Select } from "./Select.js";
 
 const empty: CommitDraft = { type: "feat", scope: "", summary: "", details: [] };
 const steps = ["Tipo", "Escopo", "Resumo", "Detalhes", "Revisão"];
@@ -30,7 +31,7 @@ export function CommitAssistant({ branch, disabled, onSuggest, onReview, onCance
   const form = useRef<HTMLFormElement>(null);
   const heading = useRef<HTMLElement>(null);
   const asked = useRef(false);
-  useEffect(() => { (form.current?.querySelector<HTMLElement>("input, select, textarea") ?? heading.current)?.focus(); }, [step, loading]);
+  useEffect(() => { (form.current?.querySelector<HTMLElement>("input:not([type=hidden]), select, textarea, [role=combobox]") ?? heading.current)?.focus(); }, [step, loading]);
   function message(source = draft) { return formatCommitMessage({ ...source, details: source.details.filter((detail) => detail.trim()) }, branch, reviewDate); }
   const blocked = disabled || loading;
   async function suggest() {
@@ -69,7 +70,7 @@ export function CommitAssistant({ branch, disabled, onSuggest, onReview, onCance
       </div>
     </> : <>
       <p ref={(node) => { heading.current = node; }} tabIndex={-1} aria-live="polite">{steps[step]} · {step + 1} de 5</p>
-      {step === 0 && <label>Tipo<select value={draft.type} onChange={(event) => setDraft({ ...draft, type: event.target.value })}>{commitTypes.map((type) => <option key={type.id} value={type.id}>{type.id} {type.emoji} {type.label}</option>)}</select></label>}
+      {step === 0 && <label>Tipo<Select value={draft.type} onChange={(type) => setDraft({ ...draft, type })} options={commitTypes.map((type) => ({ value: type.id, label: `${type.id} ${type.emoji} ${type.label}` }))} /></label>}
       {step === 1 && <><label>Escopo (opcional)<input maxLength={80} value={draft.scope} onChange={(event) => setDraft({ ...draft, scope: event.target.value })} placeholder="Ex.: PHP 8.5" aria-invalid={invalidScope} aria-describedby={invalidScope ? "commit-scope-error" : undefined} /></label>{invalidScope && <p id="commit-scope-error" role="alert">Use um escopo sem parênteses ou quebras de linha.</p>}</>}
       {step === 2 && <label>Resumo<input required maxLength={160} value={draft.summary} onChange={(event) => setDraft({ ...draft, summary: event.target.value })} /></label>}
       {step === 3 && <label>Detalhes (um por linha, até 12)<textarea rows={4} value={draft.details.join("\n")} onChange={(event) => setDraft({ ...draft, details: event.target.value.split("\n") })} /></label>}

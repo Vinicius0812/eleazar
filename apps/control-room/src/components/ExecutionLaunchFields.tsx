@@ -1,6 +1,7 @@
 import type { ProviderStatus } from "../services/contracts.js";
 import type { ExecutionLaunch } from "./useExecutionLaunch.js";
 import { EditPolicyFields } from "./EditPolicyFields.js";
+import { Select } from "./Select.js";
 
 function choiceLabel({ label, available, authenticated }: ProviderStatus): string {
   if (!available) return `${label} (não encontrado)`;
@@ -21,10 +22,8 @@ export function ExecutionLaunchFields({ launch, busy, roots = [], worktree = fal
     <>
       <label>
         Agente
-        <select value={launch.provider} onChange={(event) => launch.setProvider(event.target.value)} disabled={busy}>
-          <option value="auto">Automático (recomendado)</option>
-          {choices.map((item) => <option key={item.provider} value={item.provider} disabled={!item.available || item.authenticated === false}>{choiceLabel(item)}</option>)}
-        </select>
+        <Select value={launch.provider} onChange={launch.setProvider} disabled={busy}
+          options={[{ value: "auto", label: "Automático (recomendado)" }, ...choices.map((item) => ({ value: item.provider, label: choiceLabel(item), disabled: !item.available || item.authenticated === false }))]} />
       </label>
       {launch.provider === "auto" && choices.length > 0 && (
         <small>{automatic.length
@@ -41,10 +40,8 @@ export function ExecutionLaunchFields({ launch, busy, roots = [], worktree = fal
             <>
               <label>
                 Modelo
-                <select value={launch.model} onChange={(event) => launch.setModel(event.target.value)} disabled={busy}>
-                  <option value="">{defaultText}</option>
-                  {config.models.map((model) => <option key={model.id} value={model.id}>{model.name}</option>)}
-                </select>
+                <Select value={launch.model} onChange={launch.setModel} disabled={busy} searchable={config.models.length > 8}
+                  options={[{ value: "", label: defaultText }, ...config.models.map((model) => ({ value: model.id, label: model.name }))]} />
               </label>
             </>
           )}

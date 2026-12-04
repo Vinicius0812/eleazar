@@ -3,6 +3,7 @@ import { ArrowRight, Check, Compass, FolderPlus, PlugZap } from "lucide-react";
 
 import type { Project, ProviderStatus } from "../services/contracts.js";
 import { providerState } from "./ProvidersPage.js";
+import { Select } from "./Select.js";
 import "./interface-profile.css";
 
 export type InterfaceMode = "guided" | "technical";
@@ -64,9 +65,8 @@ export function InterfaceQuestionnaire({ current, onSave }: {
       <p>As respostas são opcionais e ficam neste navegador. Elas só mudam as explicações da interface, nunca o acesso aos arquivos ou as aprovações.</p>
       <div className="interface-questions">
         <label>Você trabalha com TI?
-          <select value={answers.worksInIT} onChange={(event) => update("worksInIT", event.target.value as Answers["worksInIT"])}>
-            <option value="">Prefiro não responder</option><option value="yes">Sim</option><option value="no">Não</option>
-          </select>
+          <Select<Answers["worksInIT"]> value={answers.worksInIT} onChange={(value) => update("worksInIT", value)}
+            options={[{ value: "", label: "Prefiro não responder" }, { value: "yes", label: "Sim" }, { value: "no", label: "Não" }]} />
         </label>
         <label>Quanto você já usou ferramentas de IA?
           <FamiliarityPicker value={answers.ai} onChange={(value) => update("ai", value)} />
@@ -95,9 +95,8 @@ export function InterfaceQuestionnaire({ current, onSave }: {
 }
 
 function FamiliarityPicker({ value, onChange }: { value: Familiarity; onChange(value: Familiarity): void }) {
-  return <select value={value} onChange={(event) => onChange(event.target.value as Familiarity)}>
-    <option value="">Prefiro não responder</option><option value="new">Nunca usei</option><option value="some">Já usei algumas vezes</option><option value="regular">Uso com frequência</option>
-  </select>;
+  return <Select<Familiarity> value={value} onChange={onChange}
+    options={[{ value: "", label: "Prefiro não responder" }, { value: "new", label: "Nunca usei" }, { value: "some", label: "Já usei algumas vezes" }, { value: "regular", label: "Uso com frequência" }]} />;
 }
 
 export function InterfaceWelcome({ onSave, onSkip }: {

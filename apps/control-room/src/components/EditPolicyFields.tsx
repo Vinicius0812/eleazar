@@ -1,5 +1,6 @@
 import { useId } from "react";
 import type { EditPolicy } from "../services/contracts.js";
+import { Select } from "./Select.js";
 
 /** Plain-language names of the two edit approval modes; the API keeps `scope` and `review`. */
 export const editPolicyLabel: Record<EditPolicy, string> = { scope: "Automático", review: "Uma a uma" };
@@ -20,10 +21,8 @@ export function EditPolicyFields({ value, onChange, busy, supportsScope = "auto"
     : "Este agente segue o próprio jeito de pedir permissão; a aprovação automática vale para o Claude.";
   return <fieldset className="edit-policy-fields" disabled={busy}>
     <legend>Edições de arquivos</legend>
-    <label>Aprovar edições<select value={value} aria-describedby={id} onChange={(event) => onChange(event.target.value as EditPolicy)}>
-      <option value="scope">{editPolicyLabel.scope} (padrão)</option>
-      <option value="review">{editPolicyLabel.review}</option>
-    </select></label>
+    <label>Aprovar edições<Select<EditPolicy> value={value} aria-describedby={id} disabled={busy} onChange={onChange}
+      options={[{ value: "scope", label: `${editPolicyLabel.scope} (padrão)` }, { value: "review", label: editPolicyLabel.review }]} /></label>
     <p id={id}>{explanation} Vale só para esta rodada. Comandos, internet e outras ferramentas continuam pedindo a sua permissão.</p>
     {roots.length > 0 && <details><summary>Pastas desta tarefa ({roots.length})</summary><ul>{roots.map((root) => <li key={root.path}><strong>{root.name}</strong> <code>{root.path}</code></li>)}</ul>{worktree && <p>Na cópia separada, o agente trabalha numa cópia dessas pastas, não nos seus arquivos.</p>}</details>}
   </fieldset>;

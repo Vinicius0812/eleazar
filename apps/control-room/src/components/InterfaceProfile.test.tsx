@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App.js";
 import { InterfaceQuestionnaire, InterfaceWelcome, WorkspaceGuide, useInterfacePreference } from "./InterfaceProfile.js";
 import type { ControlRoomClient, ProviderStatus } from "../services/contracts.js";
+import { chooseOption, selectValue } from "../test-utils/chooseOption.js";
 
 function ProfileFixture({ settings = false }: { settings?: boolean }) {
   const [preference, save] = useInterfacePreference();
@@ -41,9 +42,9 @@ describe("Interface profile", () => {
     const user = userEvent.setup();
     render(<ProfileFixture />);
     await user.click(screen.getByText("Personalize o Eleazar"));
-    await user.selectOptions(screen.getByLabelText("Você trabalha com TI?"), "yes");
-    await user.selectOptions(screen.getByLabelText("Quanto você já usou ferramentas de IA?"), "regular");
-    await user.selectOptions(screen.getByLabelText("Quanto você já usou Git?"), "some");
+    await chooseOption(user, screen.getByLabelText("Você trabalha com TI?"), "yes");
+    await chooseOption(user, screen.getByLabelText("Quanto você já usou ferramentas de IA?"), "regular");
+    await chooseOption(user, screen.getByLabelText("Quanto você já usou Git?"), "some");
     expect(screen.getByRole("radio", { name: /Técnica · sugerida/ })).toBeChecked();
     await user.click(screen.getByRole("radio", { name: /Guiada/ }));
     await user.click(screen.getByRole("button", { name: "Salvar interface" }));
@@ -51,7 +52,7 @@ describe("Interface profile", () => {
     cleanup();
     render(<ProfileFixture settings />);
     expect(screen.getByRole("radio", { name: /Guiada/ })).toBeChecked();
-    expect(screen.getByLabelText("Quanto você já usou Git?")).toHaveValue("some");
+    expect(selectValue(screen.getByLabelText("Quanto você já usou Git?"))).toBe("some");
     await user.click(screen.getByRole("radio", { name: /Técnica/ }));
     await user.click(screen.getByRole("button", { name: "Salvar interface" }));
     expect(screen.getByText("Modo: technical")).toBeVisible();
@@ -64,7 +65,7 @@ describe("Interface profile", () => {
     expect(screen.queryByRole("region", { name: "Configuração inicial" })).not.toBeInTheDocument();
     cleanup();
     render(<ProfileFixture settings />);
-    expect(screen.getByLabelText("Você trabalha com TI?")).toHaveValue("");
+    expect(selectValue(screen.getByLabelText("Você trabalha com TI?"))).toBe("");
     await user.click(screen.getByRole("button", { name: "Salvar interface" }));
     expect(screen.getByText("Modo: guided")).toBeVisible();
   });

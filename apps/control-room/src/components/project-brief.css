@@ -11,7 +11,6 @@
 .project-brief-sources a { display: inline-flex; align-items: center; gap: 6px; }
 .project-brief-sources a svg { flex: none; }
 .project-brief-add label { flex: 1 1 200px; }
-.project-brief-add select { max-width: 100%; min-width: 0; }
 .project-brief-error { border-inline-start: 3px solid var(--danger); padding-inline-start: 8px; }
 .project-brief-picker { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
 .project-brief-preview { flex: 1 0 100%; min-width: 0; padding: 10px; border: 1px solid var(--border); border-radius: 8px; font-size: var(--type-support); overflow-wrap: anywhere; }

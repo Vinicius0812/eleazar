@@ -50,6 +50,7 @@ import {
 } from "lucide-react";
 import { LoadingOverlay } from "./components/LoadingOverlay.js";
 import { Modal } from "./components/Modal.js";
+import { Select } from "./components/Select.js";
 import { ExecutionResultPage } from "./components/ExecutionResultPage.js";
 import { FileExplorerPage, fileExplorerHash, fileExplorerRoute } from "./components/FileExplorerPage.js";
 import { ExecutionLaunchFields } from "./components/ExecutionLaunchFields.js";
@@ -890,11 +891,9 @@ export function App({ client }: { client: ControlRoomClient }) {
                      settings={<>
                        {viewedProject.directories.every((directory) => directory.isGitRepository) ? <label className="project-isolation">
                          Onde o agente trabalha
-                         <select value={viewedProject.isolation} disabled={busy} aria-label={`Onde o agente trabalha em ${viewedProject.name}`}
-                           onChange={(event) => { const isolation = event.target.value as ProjectIsolation; void mutate(() => client.updateProjectIsolation(viewedProject.id, isolation), `${viewedProject.name}: as próximas rodadas usarão "${isolationLabels[isolation]}".`); }}>
-                           <option value="worktree">{isolationLabels.worktree} (padrão)</option>
-                           <option value="direct">{isolationLabels.direct}</option>
-                         </select>
+                         <Select<ProjectIsolation> value={viewedProject.isolation} disabled={busy} aria-label={`Onde o agente trabalha em ${viewedProject.name}`}
+                           onChange={(isolation) => { void mutate(() => client.updateProjectIsolation(viewedProject.id, isolation), `${viewedProject.name}: as próximas rodadas usarão "${isolationLabels[isolation]}".`); }}
+                           options={[{ value: "worktree", label: `${isolationLabels.worktree} (padrão)` }, { value: "direct", label: isolationLabels.direct }]} />
                          <small>{viewedProject.isolation === "worktree" ? (interfacePreference?.mode === "guided" ? "Cada tarefa edita uma cópia separada. Você pode revisar as mudanças antes de aplicá-las à pasta original." : "Cada tarefa trabalha numa cópia separada, com branch própria; seus arquivos ficam intactos até você entregar.") : "Os agentes alteram a pasta original, uma tarefa por vez. Faça uma cópia antes se precisar voltar atrás."}</small>
                        </label> : <p className="project-isolation-note">Há pasta sem Git: o agente edita os arquivos originais. O Eleazar não pode desfazer automaticamente; faça uma cópia antes.</p>}
                        <label className="project-auto-delegate scope-option">
@@ -1098,20 +1097,13 @@ export function App({ client }: { client: ControlRoomClient }) {
                           onChange={(event) => setQuery(event.target.value)}
                         />
                       </label>
-                      <select
+                      <Select
                         aria-label="Filtrar por projeto"
                         value={projectFilter}
-                        onChange={(event) =>
-                          setProjectFilter(event.target.value)
-                        }
-                      >
-                        <option value="all">Todos os projetos</option>
-                        {projects.map((project) => (
-                          <option key={project.id} value={project.id}>
-                            {project.name}
-                          </option>
-                        ))}
-                      </select>
+                        onChange={setProjectFilter}
+                        searchable={projects.length > 8}
+                        options={[{ value: "all", label: "Todos os projetos" }, ...projects.map((project) => ({ value: project.id, label: project.name }))]}
+                      />
                       <div className="view-toggle" role="group" aria-label="Visualização das tarefas">
                         <button type="button" aria-pressed={taskView === "board"} onClick={() => setTaskView("board")}><Kanban size={14} aria-hidden="true" /> Quadro</button>
                         <button type="button" aria-pressed={taskView === "list"} onClick={() => setTaskView("list")}><List size={14} aria-hidden="true" /> Lista</button>
@@ -1264,16 +1256,13 @@ export function App({ client }: { client: ControlRoomClient }) {
                     title="Atividade recente"
                     eyebrow="LOGS DO WORKSPACE"
                     action={
-                      <select
+                      <Select
                         aria-label="Filtrar nível dos logs"
+                        size="compact"
                         value={logLevel}
-                        onChange={(event) => setLogLevel(event.target.value)}
-                      >
-                        <option value="all">Todos os níveis</option>
-                        <option value="info">Informação</option>
-                        <option value="warn">Aviso</option>
-                        <option value="error">Erro</option>
-                      </select>
+                        onChange={setLogLevel}
+                        options={[{ value: "all", label: "Todos os níveis" }, { value: "info", label: "Informação" }, { value: "warn", label: "Aviso" }, { value: "error", label: "Erro" }]}
+                      />
                     }
                   >
                     <div className="log-list">

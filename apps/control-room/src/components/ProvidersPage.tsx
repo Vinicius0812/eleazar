@@ -4,6 +4,7 @@ import { Copy, PlugZap, RefreshCw } from "lucide-react";
 import type { ProviderPreferencesPatch, ProviderStatus } from "../services/contracts.js";
 import { AgentGlyph } from "./AgentGlyph.js";
 import { LoadingOverlay } from "./LoadingOverlay.js";
+import { Select } from "./Select.js";
 
 type Tone = "completed" | "failed" | "waiting_approval" | "queued";
 
@@ -95,11 +96,11 @@ function ProviderCard({ status, busy, verifying, onVerify, onChange }: { status:
         </dl>
         <label>
           Modelo padrão
-          <select value={savedModel ?? ""} disabled={busy || (!models.length && !savedModel)} onChange={(event) => onChange(provider, { defaultModel: event.target.value || null })}>
-            <option value="">Padrão do agente</option>
-            {savedModel && !models.some((model) => model.id === savedModel) && <option value={savedModel}>{savedModel}</option>}
-            {models.map((model) => <option key={model.id} value={model.id}>{model.name}</option>)}
-          </select>
+          <Select value={savedModel ?? ""} disabled={busy || (!models.length && !savedModel)} onChange={(value) => onChange(provider, { defaultModel: value || null })}
+            searchable={models.length > 8}
+            options={[{ value: "", label: "Padrão do agente" },
+              ...(savedModel && !models.some((model) => model.id === savedModel) ? [{ value: savedModel, label: savedModel }] : []),
+              ...models.map((model) => ({ value: model.id, label: model.name }))]} />
         </label>
         {!models.length && <small>Verifique a conexão para carregar os modelos desta conta.</small>}
         <ExecutableForm key={preferences.executablePath ?? ""} status={status} busy={busy} onChange={onChange} />

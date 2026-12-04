@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { ProviderStatus } from "../services/contracts.js";
 import { ProvidersPage, providerState } from "./ProvidersPage.js";
+import { chooseOption, selectValue } from "../test-utils/chooseOption.js";
 
 afterEach(cleanup);
 
@@ -103,7 +104,7 @@ describe("ProvidersPage", () => {
     expect(onChange).toHaveBeenLastCalledWith("codex", { automatic: false });
     await user.click(card("CODEX").getByLabelText("Ativo"));
     expect(onChange).toHaveBeenLastCalledWith("codex", { enabled: false });
-    await user.selectOptions(card("CODEX").getByLabelText("Modelo padrão"), "m-a");
+    await chooseOption(user, card("CODEX").getByLabelText("Modelo padrão"), "m-a");
     expect(onChange).toHaveBeenLastCalledWith("codex", { defaultModel: "m-a" });
     const path = card("CODEX").getByLabelText("Caminho do executável");
     expect(card("CODEX").getByRole("button", { name: "Salvar caminho" })).toBeDisabled();

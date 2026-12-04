@@ -4,6 +4,7 @@ import { ArrowRight, ArrowUp, Bot, ChevronDown, ClipboardList, FolderGit2, Messa
 import { AgentMarkdown } from "./AgentMarkdown.js";
 import { acceptedImages, ChatImagePreview, readChatImage, SentChatImages, validateChatImages } from "./ChatImages.js";
 import { ChatReferences, chatMention, chatReferenceLabel } from "./ChatReferences.js";
+import { Select } from "./Select.js";
 import { ProjectBriefPicker, type ProjectBriefSelection } from "./ProjectBrief.js";
 import type { ChatReference } from "../services/chat-reference-types.js";
 import { PermissionCard } from "./ExecutionSession.js";
@@ -420,9 +421,8 @@ export function ProposalCard({ proposal, facts, busy, permissions, onExecute, on
         <p>Por padrão, o agente recebe só as instruções. Marque as imagens que você quer enviar, inclusive se a tarefa for retomada depois.</p>
         {proposal.attachments?.map((item) => <label key={item.id}><input type="checkbox" checked={imageIds.includes(item.id)}
           onChange={(event) => setImageIds(event.target.checked ? [...imageIds, item.id] : imageIds.filter((id) => id !== item.id))} /> {item.name}</label>)}
-        {imageIds.length > 0 && <label>Agente que receberá as imagens <select value={recipient} onChange={(event) => setRecipient(event.target.value)}>
-          <option value="">Escolha um agente</option>{recipients.map((item) => <option key={item.provider} value={item.provider}>{item.label}</option>)}
-        </select></label>}
+        {imageIds.length > 0 && <label>Agente que receberá as imagens <Select value={recipient} onChange={setRecipient}
+          options={[{ value: "", label: "Escolha um agente" }, ...recipients.map((item) => ({ value: item.provider, label: item.label }))]} /></label>}
         {imageIds.length > 0 && !recipients.length && <p>Nenhum agente disponível para verificar. Abra Configurações → Agentes ou desmarque as imagens.</p>}
       </fieldset>}
       {proposal.status === "proposed" && (

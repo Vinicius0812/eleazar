@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { ControlRoomClient, ProjectBrief, ProjectBriefInput, Task } from "../services/contracts.js";
 import { ProjectBriefEditor, ProjectBriefPicker, type ProjectBriefSelection } from "./ProjectBrief.js";
 import { projectHash, projectRoute } from "./ProjectPage.js";
+import { chooseOption, selectValue } from "../test-utils/chooseOption.js";
 
 const projectId = "project-1";
 const saved: ProjectBrief = {
@@ -31,7 +32,7 @@ describe("Memória do projeto", () => {
     await user.type(await screen.findByRole("textbox", { name: "Objetivo" }), saved.objective);
     await user.type(screen.getByRole("textbox", { name: "Decisões confirmadas" }), saved.decisions);
     await user.type(screen.getByRole("textbox", { name: "Próximos passos" }), saved.nextSteps);
-    await user.selectOptions(screen.getByRole("combobox", { name: "Escolha uma tarefa para vincular" }), ownedTask.id);
+    await chooseOption(user, screen.getByRole("combobox", { name: "Escolha uma tarefa para vincular" }), ownedTask.id);
     await user.click(screen.getByRole("button", { name: "Vincular" }));
     expect(screen.getByRole("link", { name: ownedTask.title })).toHaveAttribute("href", "#/tasks/task-1");
     await user.click(screen.getByRole("button", { name: "Salvar memória" }));

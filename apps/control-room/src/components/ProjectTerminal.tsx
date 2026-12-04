@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent, type Keyboard
 import { Eraser, Power, RotateCcw, TerminalSquare } from "lucide-react";
 
 import type { ControlRoomClient, Project, TerminalEvent, TerminalSession } from "../services/contracts.js";
+import { Select } from "./Select.js";
 
 /** Output kept on screen; the host keeps more for a reload. */
 const maxLines = 2_000;
@@ -109,9 +110,8 @@ export function ProjectTerminal({ client, project }: { client: ControlRoomClient
         {project.directories.length > 1 ? (
           <label className="terminal-folder">
             <span className="sr-only">Pasta do terminal</span>
-            <select value={directoryId} onChange={(event) => setDirectoryId(event.target.value)} aria-label="Pasta do terminal">
-              {project.directories.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
-            </select>
+            <Select value={directoryId} onChange={setDirectoryId} aria-label="Pasta do terminal" size="compact"
+              options={project.directories.map((item) => ({ value: item.id, label: item.name, description: item.path }))} />
           </label>
         ) : <strong>{directory?.name}</strong>}
         <code className="terminal-cwd" title={session?.cwd}>{session?.cwd ?? directory?.path}</code>
