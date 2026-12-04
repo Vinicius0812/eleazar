@@ -304,10 +304,11 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
               <button type="button" className={`chat-mode ${mode === "coordinator" ? "on" : ""}`} aria-pressed={mode === "coordinator"} onClick={() => setMode("coordinator")}>Propor tarefas</button>
               <button type="button" className={`chat-mode ${mode === "chat" ? "on" : ""}`} aria-pressed={mode === "chat"} onClick={() => setMode("chat")}>Perguntar sobre o projeto</button>
             </div>
-            <span className="chat-shortcut" aria-hidden="true">Ctrl+Enter</span>
             {chat.active && conversationId
-              ? <button type="button" className="secondary" onClick={() => void act(() => client.cancelConversation(conversationId))}><Square size={14} aria-hidden="true" /> Parar</button>
-              : <button className="primary" disabled={sending || (!text.trim() && !files.length)}><ArrowUp size={16} aria-hidden="true" /> {sending ? "Enviando…" : "Enviar"}</button>}
+              ? <button type="button" className="secondary chat-send" onClick={() => void act(() => client.cancelConversation(conversationId))}><Square size={14} aria-hidden="true" /> Parar</button>
+              : <button className="primary chat-send" aria-keyshortcuts="Control+Enter" title="Enviar (Ctrl+Enter)" disabled={sending || (!text.trim() && !files.length)}>
+                <ArrowUp size={16} aria-hidden="true" /> {sending ? "Enviando…" : "Enviar"}<kbd className="chat-send-shortcut" aria-hidden="true">Ctrl ↵</kbd>
+              </button>}
           </div>
           <p className="chat-composer-hint">{composerHint({ mode, pinned: pinned ?? null, projects: facts.projects, extraContext: Boolean(files.length || context.references.length || brief) })}</p>
         </form>

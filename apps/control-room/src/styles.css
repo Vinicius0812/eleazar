@@ -51,6 +51,9 @@
   --sidebar-success: #5fd39a;
   --code-surface: #182235;
   --code-text: #e8edf8;
+  /* One size for the controls that sit side by side (chat composer, cards). */
+  --control-height: 36px;
+  --control-radius: 10px;
 }
 
 .task-result {
@@ -3419,12 +3422,8 @@ dialog.command-palette:not([open]) { display: none; }
 .settings-interface { display: grid; gap: 6px; padding: 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); }
 .settings-interface h2 { margin: 0 0 4px; font-size: var(--type-body); }
 @media (max-width: 960px) {
-  .chat-page { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); gap: 12px; }
-  .chat-page:has(.chat-list.is-open) { grid-template-rows: auto auto minmax(0, 1fr); }
-  .chat-list-toggle.secondary { display: inline-flex; justify-self: start; }
   .chat-list-toggle[aria-expanded="true"] > svg:last-child { transform: rotate(180deg); }
   .chat-list:not(.is-open) { display: none; }
-  .chat-list.is-open { max-height: min(40vh, 320px); overflow-y: auto; padding: 6px; }
   .chat-empty { margin-block: 24px; }
 }
 
@@ -3432,18 +3431,27 @@ dialog.command-palette:not([open]) { display: none; }
 body { font-size: 16px; line-height: 1.5; }
 .sidebar-new, .sidebar nav a { font-size: var(--type-control); }
 .chat-workspace, .chat-page, .chat-main { min-width: 0; }
+/* The "Conversas" toggle and its list float over the top-left corner, so the conversation
+   (and the empty state) stay centered on the whole content area. */
 .chat-page {
+  position: relative;
+  container: chat-page / inline-size;
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   gap: 12px;
   min-height: min(760px, calc(100dvh - 145px));
-  align-content: start;
+  align-content: stretch;
 }
-.chat-page:has(.chat-list.is-open) { grid-template-rows: auto auto minmax(0, 1fr); }
-.chat-list-toggle.secondary { display: inline-flex; justify-self: start; align-items: center; gap: 8px; min-height: 44px; padding-inline: 14px; font-size: var(--type-control); }
+.chat-page:has(.chat-list.is-open) { grid-template-rows: minmax(0, 1fr); }
+.chat-list-toggle.secondary {
+  position: absolute; z-index: 6; top: 0; left: 0;
+  display: inline-flex; align-items: center; gap: 8px; min-height: var(--control-height); padding: 0 12px;
+  border-radius: var(--control-radius); font-size: var(--type-support);
+}
 .chat-list-toggle[aria-expanded="true"] > svg:last-child { transform: rotate(180deg); }
 .chat-list:not(.is-open), .chat-list[hidden] { display: none; }
 .chat-list.is-open {
+  position: absolute; z-index: 7; top: calc(var(--control-height) + 6px); left: 0;
   display: grid;
   width: min(100%, 440px);
   max-height: min(40dvh, 330px);
@@ -3457,6 +3465,10 @@ body { font-size: 16px; line-height: 1.5; }
 .chat-list li a { font-size: var(--type-control); min-height: 40px; }
 .chat-list .chat-new { min-height: 42px; }
 .chat-main { max-width: 780px; min-height: 0; gap: 18px; }
+/* Where the centered column would run under the toggle, it starts below it. */
+@container chat-page (max-width: 1120px) {
+  .chat-main { padding-top: calc(var(--control-height) + 12px); }
+}
 .chat-heading { min-width: 0; }
 .chat-heading h1 { max-width: 100%; color: var(--text-strong); font-size: clamp(27px, 4vw, 40px); line-height: 1.16; letter-spacing: -.035em; overflow-wrap: anywhere; }
 .chat-messages { min-height: 0; gap: 18px; padding: 4px 2px 16px; }
@@ -3475,15 +3487,17 @@ body { font-size: 16px; line-height: 1.5; }
 .chat-composer textarea { min-height: 88px; font-size: 16px; line-height: 1.6; color: var(--text-strong); }
 .chat-composer textarea::placeholder { color: var(--text-muted); opacity: 1; }
 .chat-composer-footer { gap: 10px; }
-.chat-mode-group .chat-mode { min-height: 42px; font-size: var(--type-control); }
-.chat-composer-footer > button:last-child { min-height: 44px; padding-inline: 18px; border-radius: 12px; font-size: var(--type-control); font-weight: 700; }
-.chat-reference-add { min-width: 44px; min-height: 44px; }
+.chat-composer-footer > button:last-child { min-height: var(--control-height); padding: 0 14px; border-radius: var(--control-radius); font-size: var(--type-support); font-weight: 700; }
 .chat-page:has(.chat-empty) { height: calc(100dvh - 115px); min-height: 0; }
 .chat-main:has(.chat-empty) { grid-template-rows: minmax(0, 1fr) auto; gap: 10px; }
-.chat-messages:has(.chat-empty) { align-content: center; padding-block: 0 4px; }
+.chat-messages:has(.chat-empty) { align-content: safe center; padding-block: 0 4px; }
+@media (max-width: 500px) {
+  /* Short screens: the mark and the brand line give way to the question and the composer. */
+  .chat-empty-mark, .chat-empty > strong { display: none; }
+}
 .chat-empty { gap: 7px; max-width: 530px; margin: 0 auto; padding: 8px 0; }
 .chat-empty-mark { width: 48px; height: 48px; border-radius: 15px; }
-.chat-empty h1 { color: var(--text-strong); font-size: clamp(27px, 4vw, 40px); line-height: 1.16; letter-spacing: -.035em; overflow-wrap: anywhere; }
+.chat-empty h1 { justify-content: center; text-align: center; color: var(--text-strong); font-size: clamp(27px, 4vw, 40px); line-height: 1.16; letter-spacing: -.035em; overflow-wrap: anywhere; }
 .chat-empty p { line-height: 1.45; }
 .chat-empty .text-button { margin-top: 2px; }
 @media (max-width: 600px) {

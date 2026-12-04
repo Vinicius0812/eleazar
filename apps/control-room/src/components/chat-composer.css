@@ -25,8 +25,6 @@
 .chat-project-new { font-size: var(--type-meta); }
 .chat-mode-group { display: flex; flex-wrap: wrap; gap: 4px; padding: 3px; border: 1px solid var(--border); border-radius: 12px; }
 .chat-mode-group .chat-mode { border-color: transparent; min-height: 34px; border-radius: 8px; text-align: left; white-space: normal; }
-.chat-composer-footer .chat-shortcut { color: var(--text-muted); font-size: var(--type-meta); margin-inline-start: auto; }
-.chat-composer-footer .chat-shortcut + button { margin-inline-start: 0; }
 .chat-image-list { margin: 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 8px; }
 .chat-image-card { display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; border: 1px solid var(--border); background: var(--surface-subtle); padding: 5px 8px; border-radius: 8px; }
 .chat-image-card > :is(button, a) > img { display: block; width: 52px; height: 42px; object-fit: contain; border-radius: 4px; }
@@ -42,7 +40,49 @@
 .chat-proposal-images label { display: flex; align-items: center; gap: 8px; }
 .chat-proposal-images input[type="checkbox"] { width: auto; }
 .chat-sent-references { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; padding: 0; margin: 0; }
+
+/* Composer footer: +, project chip, mode switch and Enviar share one height, radius and border. */
+.chat-composer-footer { gap: 8px; }
+.chat-composer-footer .chat-reference-add {
+  width: var(--control-height); min-width: var(--control-height); height: var(--control-height); min-height: var(--control-height);
+  padding: 0; border: 1px solid var(--border-strong); border-radius: var(--control-radius); background: var(--surface);
+}
+.chat-composer-footer .chat-project-chip .select-trigger {
+  height: var(--control-height); min-height: var(--control-height); padding: 0 10px 0 6px;
+  border: 1px solid var(--border-strong); border-radius: var(--control-radius); background: var(--surface); font-size: var(--type-support);
+}
+.chat-composer-footer .chat-project-chip .select-trigger:hover:not(:disabled) { background: var(--surface-hover); }
+.chat-composer-footer .chat-project-chip.is-locked { min-height: var(--control-height); border-radius: var(--control-radius); font-size: var(--type-support); }
+.chat-composer-footer .chat-mode-group {
+  flex-wrap: nowrap; gap: 2px; height: var(--control-height); padding: 3px;
+  border: 1px solid var(--border-strong); border-radius: var(--control-radius); background: var(--surface);
+}
+.chat-composer-footer .chat-mode-group .chat-mode {
+  height: 100%; min-height: 0; padding: 0 12px; border: 0; border-radius: calc(var(--control-radius) - 4px);
+  font-size: var(--type-support); white-space: nowrap;
+}
+.chat-composer-footer .chat-mode:not(.on):hover { background: var(--surface-hover); }
+.chat-send { gap: 6px; }
+.chat-send-shortcut {
+  margin-inline-start: 4px; padding: 1px 5px; border-radius: 5px;
+  background: color-mix(in srgb, var(--on-accent) 16%, transparent); color: inherit;
+  font: 600 12px/1.4 var(--font-mono); opacity: .85;
+}
+.chat-send:disabled .chat-send-shortcut { opacity: .6; }
+
+/* Buttons inside messages and cards follow the same sizes: text < secondary < primary. */
+.chat-page :is(.chat-card-actions, .permission-options, .proposal-task) :is(.primary, .secondary, .text-button),
+.chat-page .chat-recover {
+  min-height: var(--control-height); padding: 0 14px; border-radius: var(--control-radius); font-size: var(--type-support);
+}
+.chat-page :is(.chat-card-actions, .permission-options, .proposal-task) .text-button, .chat-page .chat-recover { padding-inline: 10px; }
+.chat-page :is(.chat-card-actions, .permission-options, .proposal-task) .text-button:hover:not(:disabled),
+.chat-page .chat-recover:hover:not(:disabled) { background: var(--surface-hover); }
+
 @media (max-width: 500px) {
-  .chat-composer-footer .chat-shortcut { display: none; }
-  .chat-composer-footer .chat-shortcut + button { margin-inline-start: auto; }
+  .chat-composer-footer { --control-height: 40px; }
+  .chat-send-shortcut { display: none; }
+  .chat-composer-footer .chat-mode-group { order: 3; flex-wrap: wrap; width: 100%; height: auto; min-height: var(--control-height); }
+  .chat-composer-footer .chat-mode-group .chat-mode { flex: 1 1 130px; min-height: calc(var(--control-height) - 8px); white-space: normal; }
+  .chat-composer-footer .chat-send { order: 4; margin-inline-start: auto; }
 }

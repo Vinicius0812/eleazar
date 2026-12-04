@@ -11,6 +11,11 @@ describe("Control Room typography", () => {
     expect(sizes.every((size) => size >= 12)).toBe(true);
   });
 
+  it("centers the empty chat title despite the flex layout of every h1", async () => {
+    const stylesheet = await readFile(resolve(process.cwd(), "src", "styles.css"), "utf8");
+    expect(stylesheet).toMatch(/\.chat-empty h1 \{[^}]*justify-content: center;[^}]*text-align: center/);
+  });
+
   it("never shows a loading cursor on disabled controls", async () => {
     const stylesheet = await readFile(resolve(process.cwd(), "src", "styles.css"), "utf8");
     expect(stylesheet).not.toMatch(/cursor:\s*wait/);
