@@ -6,6 +6,7 @@ import type { ChatReference } from "../services/chat-reference-types.js";
 import type { ControlRoomClient, Conversation, ConversationMessage, Project, Skill } from "../services/contracts.js";
 import { ChatPage } from "./ChatPage.js";
 import { ChatReferences, chatMention } from "./ChatReferences.js";
+import { chooseOption } from "../test-utils/chooseOption.js";
 
 const at = "2026-01-01T00:00:00.000Z";
 const project: Project = { id: "p1", name: "Eleazar", path: "C:/project", isolation: "direct", createdAt: at,
@@ -83,7 +84,7 @@ describe("chat reference picker", () => {
     const onError = vi.fn();
     render(<ChatPage client={configured} conversationId={null} facts={{ projects: [project], providers: [], tasks: [], actions: [], pullRequests: [], runs: [] }}
       busy={false} onExecute={() => {}} onAdjust={() => {}} onError={onError} />);
-    await user.selectOptions(screen.getByRole("combobox", { name: "Projeto" }), project.id);
+    await chooseOption(user, "Projeto da conversa", project.id);
     const textarea = screen.getByRole("textbox", { name: "Mensagem" });
     await user.type(textarea, "Veja @pack");
     await screen.findByRole("button", { name: /package\.json Arquivo/ });

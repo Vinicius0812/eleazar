@@ -1,9 +1,10 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
-import { ArrowRight, ArrowUp, Bot, ChevronDown, ClipboardList, FolderGit2, MessageCircle, Plus, Square, Trash2, User, X } from "lucide-react";
+import { ArrowRight, ArrowUp, Bot, ChevronDown, ClipboardList, FolderX, Lock, MessageCircle, Plus, Square, Trash2, User, X } from "lucide-react";
 
 import { AgentMarkdown } from "./AgentMarkdown.js";
 import { acceptedImages, ChatImagePreview, readChatImage, SentChatImages, validateChatImages } from "./ChatImages.js";
 import { ChatReferences, chatMention, chatReferenceLabel } from "./ChatReferences.js";
+import { ProjectIcon } from "./ProjectIcon.js";
 import { Select } from "./Select.js";
 import { ProjectBriefPicker, type ProjectBriefSelection } from "./ProjectBrief.js";
 import type { ChatReference } from "../services/chat-reference-types.js";
@@ -227,7 +228,6 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
       <div className="chat-main">
         {conversationId && <header className="chat-heading">
           <h1 id="chat-title" tabIndex={-1}>{current?.title ?? "Conversa"}</h1>
-          {pinned && <span className="chat-project"><FolderGit2 size={14} aria-hidden="true" /> {pinned.name}</span>}
         </header>}
         <div className="chat-messages" aria-live="polite">
           {!conversationId && !chat.messages.length && (
@@ -235,7 +235,6 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
               <span className="chat-empty-mark" aria-hidden="true"><Bot size={28} /></span>
               <strong>Eleazar</strong>
               <h1 id="chat-title" tabIndex={-1}>O que vamos construir?</h1>
-              {pinned && <span className="chat-project"><FolderGit2 size={14} aria-hidden="true" /> {pinned.name}</span>}
               <p>Descreva uma mudança ou pergunte sobre seu projeto. Escolha o modo antes de enviar.</p>
               <a className="text-button" href="#/tasks/new"><ClipboardList size={14} aria-hidden="true" /> Preferir o formulário: Tarefa detalhada</a>
             </div>
@@ -258,21 +257,6 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
         <form className="chat-composer" onSubmit={(event) => void send(event)}>
           {recoverable && !text && !files.length && !context.references.length && <button type="button" className="text-button chat-recover"
             disabled={recovering || sending} onClick={() => void recoverDraft(recoverable)}>{recovering ? "Recuperando…" : "Recuperar última mensagem no rascunho"}</button>}
-          <div className="chat-composer-meta">
-            {!conversationId && !projectId && facts.projects.length > 0
-              ? <label>Projeto <select value={context.projectId ?? ""} disabled={sending} onChange={(event) => {
-                setBrief(null);
-                setDraftContext({ ...context, projectId: event.target.value || null, references: context.references.filter((item) => !("projectId" in item)) });
-              }}><option value="">Nenhum projeto fixado</option>{facts.projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</select></label>
-              : <span>{pinned ? `Projeto: ${pinned.name}` : "Nenhum projeto fixado"}</span>}
-            <span>{mode === "chat" ? "Só leitura: nenhuma tarefa será criada."
-              : files.length || context.references.length || brief ? "Propostas com anexos ou contexto extra pedem confirmação."
-              : pinned?.autoDelegate ? "Delegação automática ativa neste projeto."
-              : !pinned && facts.projects.some((project) => project.autoDelegate) ? "Alguns projetos podem delegar automaticamente."
-              : "As tarefas passam pela sua confirmação."}</span>
-            {mode === "chat" && !pinned && facts.projects.length > 0 && <span>Sem projeto fixado, a leitura pode abranger as pastas cadastradas.</span>}
-            {files.length > 0 && <span>As imagens desta mensagem serão enviadas ao Claude.</span>}
-          </div>
           <textarea ref={textarea} aria-label="Mensagem" value={text} rows={3} maxLength={20000} disabled={sending || recovering}
             onKeyDown={(event) => {
               if (event.key === "Escape" && mention) { event.preventDefault(); setMention(null); return; }
@@ -309,6 +293,13 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
                 }
                 setMention(null);
               }} onAttachImage={() => fileInput.current?.click()} />
+            <ChatProjectChip client={client} projects={facts.projects} project={pinned ?? null} disabled={sending}
+              locked={Boolean(conversationId || projectId || chat.messages.length)} imagesHint={files.length > 0}
+              newConversationHref={conversationId && pinned ? `#/projects/${encodeURIComponent(pinned.id)}/chat` : null}
+              onChange={(next) => {
+                setBrief(null);
+                setDraftContext({ ...context, projectId: next, references: context.references.filter((item) => !("projectId" in item)) });
+              }} />
             <div className="chat-mode-group" role="group" aria-label="Modo da mensagem">
               <button type="button" className={`chat-mode ${mode === "coordinator" ? "on" : ""}`} aria-pressed={mode === "coordinator"} onClick={() => setMode("coordinator")}>Propor tarefas</button>
               <button type="button" className={`chat-mode ${mode === "chat" ? "on" : ""}`} aria-pressed={mode === "chat"} onClick={() => setMode("chat")}>Perguntar sobre o projeto</button>
@@ -318,10 +309,56 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
               ? <button type="button" className="secondary" onClick={() => void act(() => client.cancelConversation(conversationId))}><Square size={14} aria-hidden="true" /> Parar</button>
               : <button className="primary" disabled={sending || (!text.trim() && !files.length)}><ArrowUp size={16} aria-hidden="true" /> {sending ? "Enviando…" : "Enviar"}</button>}
           </div>
+          <p className="chat-composer-hint">{composerHint({ mode, pinned: pinned ?? null, projects: facts.projects, extraContext: Boolean(files.length || context.references.length || brief) })}</p>
         </form>
       </div>
     </section>
   );
+}
+
+/** The one hint under the message box: the most relevant fact about what sending will do. */
+function composerHint({ mode, pinned, projects, extraContext }: { mode: ConversationMode; pinned: Project | null; projects: Project[]; extraContext: boolean }): string {
+  if (mode === "chat") return !pinned && projects.length > 0 ? "Só leitura, sem projeto fixado: a leitura pode abranger as pastas cadastradas." : "Só leitura: nenhuma tarefa será criada.";
+  if (extraContext) return "Propostas com anexos ou contexto extra pedem confirmação.";
+  if (pinned?.autoDelegate) return "Delegação automática ativa neste projeto.";
+  if (!pinned && projects.some((project) => project.autoDelegate)) return "Alguns projetos podem delegar automaticamente.";
+  return "As tarefas passam pela sua confirmação.";
+}
+
+/**
+ * The project of the conversation, as a chip next to the references button. It can be changed only
+ * before the first message of a new conversation; afterwards it stays as a plain chip.
+ */
+function ChatProjectChip({ client, projects, project, locked, disabled, imagesHint, newConversationHref, onChange }: {
+  client: ControlRoomClient;
+  projects: Project[];
+  project: Project | null;
+  locked: boolean;
+  disabled: boolean;
+  imagesHint: boolean;
+  newConversationHref: string | null;
+  onChange(projectId: string | null): void;
+}) {
+  const images = imagesHint ? " As imagens desta mensagem serão enviadas ao Claude." : "";
+  const face = (item: Project | null) => item
+    ? <><ProjectIcon client={client} projectId={item.id} size={14} /><span className="chat-project-name">{item.name}</span></>
+    : <><span className="chat-project-none" aria-hidden="true"><FolderX size={14} /></span><span className="chat-project-name">Sem projeto</span></>;
+  if (locked || !projects.length) {
+    if (!project && !projects.length) return null;
+    return <span className="chat-project-lock">
+      <span className="chat-project-chip is-locked" title={`${project ? `Esta conversa usa o projeto ${project.name}.` : "Esta conversa não tem projeto fixado."} Para usar outro, comece uma nova conversa.${images}`}>
+        {face(project)}<Lock className="chat-project-lock-icon" size={12} aria-hidden="true" />
+      </span>
+      {newConversationHref && <a className="text-button chat-project-new" href={newConversationHref}><Plus size={13} aria-hidden="true" /> Nova conversa neste projeto</a>}
+    </span>;
+  }
+  return <Select variant="chip" size="compact" className="chat-project-chip" aria-label="Projeto da conversa" searchable={projects.length > 5}
+    searchLabel="Buscar projeto" searchPlaceholder="Buscar projeto…" emptyText="Nenhum projeto encontrado." disabled={disabled}
+    title={`Escolha o projeto antes da primeira mensagem; depois ele fica fixo nesta conversa.${images}`}
+    value={project?.id ?? ""} onChange={(value) => onChange(value || null)}
+    renderTrigger={() => face(project)}
+    options={[{ value: "", label: "Sem projeto", description: "A conversa pode abranger as pastas cadastradas", icon: <FolderX size={14} /> },
+      ...projects.map((item) => ({ value: item.id, label: item.name, icon: <ProjectIcon client={client} projectId={item.id} size={14} /> }))]} />;
 }
 
 function ChatMessage({ message, facts, busy, permissions, keptChatting, imageUrl, onKeepChatting, onRedirect, onExecute, onAdjust, onDismiss, onPermission }: {

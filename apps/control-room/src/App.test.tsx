@@ -226,7 +226,7 @@ describe("Chat", () => {
     expect(toggle).toHaveAttribute("aria-pressed", "false");
     await user.click(toggle);
     expect(toggle).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByText("Só leitura: nenhuma tarefa será criada.")).toBeInTheDocument();
+    expect(screen.getByText(/^Só leitura/)).toBeInTheDocument();
     await user.type(screen.getByRole("textbox", { name: "Mensagem" }), "Onde fica o login?{Control>}{Enter}{/Control}");
     await waitFor(() => expect(send).toHaveBeenLastCalledWith("c1", "Onde fica o login?", "chat"));
   });

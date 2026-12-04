@@ -28,6 +28,8 @@
 
 /* Fields in a form take the full width, like the native selects they replaced. */
 form .select.is-field, .select.is-block { display: flex; width: 100%; }
+/* Same box and type as the text inputs of a form. */
+form .select.is-field:not(.is-compact) .select-trigger { min-height: 41px; padding: 9px 10px 9px 12px; border-radius: 5px; font-size: var(--type-meta); }
 form label > .select.is-field { margin-top: 8px; }
 
 .select-popover {

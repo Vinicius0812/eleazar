@@ -6,9 +6,23 @@
   .chat-page .chat-composer textarea { field-sizing: content; resize: none; }
 }
 .chat-composer textarea:focus-visible { outline-offset: -2px; }
-.chat-composer-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; min-width: 0; color: var(--text-muted); font-size: var(--type-meta); }
-.chat-composer-meta select { min-height: 32px; width: auto; max-width: 100%; }
-.chat-composer-meta label { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
+.chat-composer-hint { margin: 0; padding-inline: 4px; color: var(--text-muted); font-size: var(--type-meta); line-height: 1.4; }
+/* Project of the conversation: a chip next to the references button. */
+.chat-project-chip { max-width: min(100%, 260px); }
+.chat-project-chip .select-trigger, .chat-project-chip.is-locked { max-width: 100%; }
+.chat-project-chip.is-locked {
+  display: inline-flex; align-items: center; gap: 6px; min-width: 0; min-height: 32px; padding: 3px 10px 3px 5px;
+  border: 1px dashed var(--border-strong); border-radius: 999px; color: var(--text-muted); font-size: var(--type-meta); font-weight: 600; cursor: default;
+}
+.chat-project-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-project-chip .project-icon, .select-icon .project-icon {
+  flex: none; width: 22px; height: 22px; margin: 0; border-radius: 6px; color: var(--accent);
+}
+.chat-project-chip .project-icon img, .select-icon .project-icon img { width: 14px; height: 14px; }
+.chat-project-none { display: inline-grid; flex: none; place-items: center; width: 22px; height: 22px; border-radius: 6px; background: var(--surface-hover); color: var(--text-muted); }
+.chat-project-lock-icon { flex: none; color: var(--text-muted); }
+.chat-project-lock { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; max-width: 100%; }
+.chat-project-new { font-size: var(--type-meta); }
 .chat-mode-group { display: flex; flex-wrap: wrap; gap: 4px; padding: 3px; border: 1px solid var(--border); border-radius: 12px; }
 .chat-mode-group .chat-mode { border-color: transparent; min-height: 34px; border-radius: 8px; text-align: left; white-space: normal; }
 .chat-composer-footer .chat-shortcut { color: var(--text-muted); font-size: var(--type-meta); margin-inline-start: auto; }
