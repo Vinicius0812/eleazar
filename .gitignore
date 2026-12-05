@@ -9,3 +9,4 @@ eleazar.config.json
 *.log
 .DS_Store
 Thumbs.db
+docs/telas/auditoria/*
