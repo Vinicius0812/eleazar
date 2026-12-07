@@ -558,10 +558,12 @@ describe("Skills and agents", () => {
     expect(create).toHaveBeenCalledWith({ name: "Revisor", role: "Revisa código", instructions: "", skillIds: ["s1"], provider: "claude", model: null });
   });
 
-  it("sends the chosen agent and extra skills with a new task", async () => {
+  it("filters, selects and removes task skills by keyboard before saving", async () => {
     window.location.hash = "#/tasks/new";
     const controlled = client();
-    vi.spyOn(controlled, "listSkills").mockResolvedValue([skill, { ...skill, id: "s2", name: "documentacao", source: "codex" }]);
+    vi.spyOn(controlled, "listSkills").mockResolvedValue([
+      skill, { ...skill, id: "s3", name: "formatacao" }, { ...skill, id: "s2", name: "documentacao" },
+    ]);
     vi.spyOn(controlled, "listAgents").mockResolvedValue([agent]);
     const createTask = vi.spyOn(controlled, "createTask");
     const user = userEvent.setup();
@@ -569,8 +571,28 @@ describe("Skills and agents", () => {
     await user.type(await screen.findByLabelText("Solicitação"), "Revise o módulo");
     await user.click(await screen.findByText(/Perfil e skills/));
     await chooseOption(user, screen.getByRole("combobox", { name: /^Perfil/ }), "a1");
-    expect(screen.getByRole("checkbox", { name: "gerar-prompts" })).toBeChecked();
-    await user.click(screen.getByRole("checkbox", { name: "documentacao" }));
+    const inherited = screen.getByRole("checkbox", { name: "gerar-prompts" });
+    expect(inherited).toBeChecked();
+    expect(inherited).toBeDisabled();
+    expect(screen.getByText("Skills desta tarefa (1)")).toBeInTheDocument();
+
+    const search = screen.getByRole("searchbox", { name: "Filtrar skills" });
+    await user.type(search, "doc");
+    expect(screen.queryByRole("checkbox", { name: "formatacao" })).not.toBeInTheDocument();
+    await user.keyboard("{ArrowDown}{Enter}");
+    expect(screen.getByRole("checkbox", { name: "documentacao" })).toBeChecked();
+    const chips = within(screen.getByRole("list", { name: "Skills selecionadas" }));
+    expect(chips.getByText("Do perfil")).toBeInTheDocument();
+    expect(chips.getByRole("button", { name: "Remover documentacao" })).toBeInTheDocument();
+    await user.clear(search);
+    await user.keyboard("{ArrowDown} ");
+    expect(screen.getByRole("checkbox", { name: "formatacao" })).toBeChecked();
+    expect(chips.getAllByRole("button").at(-1)).toHaveAccessibleName("Remover formatacao");
+    expect(screen.getByText("Skills desta tarefa (3)")).toBeInTheDocument();
+    await user.keyboard("{ArrowUp}{Backspace}");
+    expect(search).toHaveFocus();
+    expect(chips.queryByRole("button", { name: "Remover formatacao" })).not.toBeInTheDocument();
+    expect(screen.getByText("Skills desta tarefa (2)")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Só salvar na fila" }));
     expect(createTask).toHaveBeenCalledWith(expect.objectContaining({ agentProfileId: "a1", skillIds: ["s2"] }), null);
   });

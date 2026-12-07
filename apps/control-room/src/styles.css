@@ -1871,7 +1871,11 @@ kbd {
   margin-top: 12px;
 }
 .composer-options > label {
-  max-width: 200px;
+  max-width: 32rem;
+}
+.composer-options > label .select-value {
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 .composer-footer,
 .task-next-actions {
@@ -3320,8 +3324,49 @@ dialog.command-palette:not([open]) { display: none; }
 .catalog-form h2 { margin: 0; font-size: 16px; overflow-wrap: anywhere; }
 .catalog-origin { margin: 0; color: var(--text-muted); font-size: var(--type-meta); overflow-wrap: anywhere; }
 .catalog-content { font: 13px/1.5 ui-monospace, "Cascadia Code", Consolas, monospace; }
-.catalog-skill-options { display: grid; gap: 4px; max-height: 240px; overflow: auto; padding-right: 4px; }
-.catalog-skills .explorer-filter { margin-bottom: 6px; }
+.catalog-skills { min-width: 0; }
+.catalog-skills .explorer-filter { margin: 0; }
+.catalog-skill-options { max-height: 256px; overflow: auto; }
+.catalog-skill-options .scope-option {
+  display: flex;
+  min-height: 32px;
+  margin: 0;
+  padding: 0 6px;
+  border-radius: 5px;
+  color: var(--text);
+}
+.catalog-skill-options .scope-option:hover,
+.catalog-skill-options .scope-option:focus-within { background: var(--surface-hover); }
+.catalog-skill-options input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--accent);
+}
+.catalog-skill-chips li {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+  max-width: 100%;
+}
+.catalog-skill-chips button {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 50%;
+  color: inherit;
+  background: transparent;
+}
+.catalog-skill-chips button:hover { background: var(--surface-hover); }
+.catalog-skill-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.catalog-skill-origin { flex: none; color: var(--text-muted); font-size: var(--type-meta); font-weight: 400; }
+.catalog-skill-empty { margin: 0; padding: 6px; color: var(--text-muted); }
 .task-side-profile { margin: 0; font-size: var(--type-support); }
 .task-side-profile small { color: var(--text-muted); }
 .task-side-skills { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }

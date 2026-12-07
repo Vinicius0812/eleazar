@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
-import { BookmarkPlus, FolderGit2, Play, Trash2 } from "lucide-react";
+import { BookmarkPlus, FolderGit2, Play, Trash2, X } from "lucide-react";
 
 import type { AgentProfile, CreateTaskInput, Priority, Project, ProviderStatus, Skill, TaskExecuteRequest, TaskTemplate, TaskTemplateInput } from "../services/contracts.js";
 import { Select } from "./Select.js";
@@ -44,7 +44,14 @@ export function TaskComposer({ projects, initialProjectId, busy, error, onSubmit
   const [agentProfileId, setAgentProfileId] = useState("");
   const [skillIds, setSkillIds] = useState<string[]>([]);
   const [skillFilter, setSkillFilter] = useState("");
+  const skillSearch = useRef<HTMLInputElement>(null);
   const chosenAgent = agentProfiles.find((agent) => agent.id === agentProfileId);
+  const profileSkillIds = new Set(chosenAgent?.skillIds);
+  const selectedSkillIds = new Set([...profileSkillIds, ...skillIds]);
+  const skillsById = new Map(skills.map((skill) => [skill.id, skill]));
+  const selectedSkills = [...selectedSkillIds].map((id) => skillsById.get(id)).filter((skill) => skill !== undefined);
+  const skillQuery = skillFilter.trim().toLocaleLowerCase();
+  const visibleSkills = skills.filter((skill) => skill.name.toLocaleLowerCase().includes(skillQuery));
   const [naming, setNaming] = useState(false);
   const [templateName, setTemplateName] = useState("");
   const form = useRef<HTMLFormElement>(null);
@@ -62,6 +69,29 @@ export function TaskComposer({ projects, initialProjectId, busy, error, onSubmit
     setTemplateId(id);
     const chosen = templates.find((item) => item.id === id);
     if (chosen?.projectId && chosen.projectId !== project?.id && projects.some((item) => item.id === chosen.projectId)) chooseProject(chosen.projectId);
+  }
+  function removeSkill(id: string) {
+    setSkillIds((current) => current.filter((item) => item !== id));
+  }
+  function handleSkillKey(event: KeyboardEvent<HTMLFieldSetElement>) {
+    const input = event.target;
+    if (!(input instanceof HTMLInputElement) || event.nativeEvent.isComposing) return;
+    const fromSearch = input === skillSearch.current;
+
+    if (event.key === "Backspace" && fromSearch && !input.value && !event.repeat) {
+      const last = skillIds.filter((id) => !profileSkillIds.has(id)).at(-1);
+      if (last !== undefined) removeSkill(last);
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      if (!fromSearch) input.click();
+    } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      const options = Array.from(event.currentTarget.querySelectorAll<HTMLInputElement>('input[type="checkbox"]:enabled'));
+      const down = event.key === "ArrowDown";
+      const next = fromSearch ? (down ? options[0] : options.at(-1)) : options[options.indexOf(input) + (down ? 1 : -1)];
+      if (next) next.focus();
+      else if (!down && !fromSearch) skillSearch.current?.focus();
+    }
   }
   function saveTemplate() {
     if (!form.current || !onSaveTemplate || !templateName.trim()) return;
@@ -165,26 +195,43 @@ export function TaskComposer({ projects, initialProjectId, busy, error, onSubmit
       </div>
       {(agentProfiles.length > 0 || skills.length > 0) && (
         <details className="composer-options" open={Boolean(chosenAgent) || skillIds.length > 0}>
-          <summary>Perfil e skills{chosenAgent || skillIds.length ? ` · ${[chosenAgent?.name, skillIds.length ? `${skillIds.length} skill${skillIds.length === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · ")}` : ""}</summary>
+          <summary>Perfil e skills{chosenAgent || selectedSkillIds.size ? ` · ${[chosenAgent?.name, selectedSkillIds.size ? `${selectedSkillIds.size} skill${selectedSkillIds.size === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · ")}` : ""}</summary>
           {agentProfiles.length > 0 && <label>
             Perfil
             <Select value={agentProfileId} onChange={setAgentProfileId} searchable={agentProfiles.length > 8}
               options={[{ value: "", label: "Nenhum (só o pedido)" }, ...agentProfiles.map((agent) => ({ value: agent.id, label: agent.name, description: agent.role || undefined }))]} />
             <small>{chosenAgent ? `Envia a função, as instruções e ${chosenAgent.skillIds.length} skill(s) do perfil${chosenAgent.provider ? `; prefere ${chosenAgent.provider}${chosenAgent.model ? ` (${chosenAgent.model})` : ""} quando você deixar no Automático` : ""}.` : "O perfil vai junto com o pedido, qualquer que seja o agente."}</small>
           </label>}
-          {skills.length > 0 && <fieldset className="task-scope catalog-skills">
-            <legend>Skills desta tarefa ({skillIds.length})</legend>
-            {skills.length > 8 && <input className="explorer-filter" type="search" value={skillFilter} placeholder="Filtrar skills…" aria-label="Filtrar skills" onChange={(event) => setSkillFilter(event.target.value)} />}
+          {skills.length > 0 && <fieldset className="task-scope catalog-skills" onKeyDown={handleSkillKey}>
+            <legend>Skills desta tarefa ({selectedSkillIds.size})</legend>
+            {selectedSkills.length > 0 && <ul className="task-side-skills catalog-skill-chips" aria-label="Skills selecionadas">
+              {selectedSkills.map((skill) => <li key={skill.id} title={skill.name}>
+                <span className="catalog-skill-name">{skill.name}</span>
+                {profileSkillIds.has(skill.id) ? <span className="catalog-skill-origin">Do perfil</span>
+                  : <button type="button" aria-label={`Remover ${skill.name}`} onClick={() => {
+                    removeSkill(skill.id);
+                    skillSearch.current?.focus();
+                  }}><X size={14} aria-hidden="true" /></button>}
+              </li>)}
+            </ul>}
+            <input ref={skillSearch} className="explorer-filter" type="search" value={skillFilter} placeholder="Filtrar skills…" aria-label="Filtrar skills"
+              onChange={(event) => setSkillFilter(event.target.value)} />
             <div className="catalog-skill-options">
-              {skills.filter((skill) => !skillFilter.trim() || skill.name.toLocaleLowerCase().includes(skillFilter.trim().toLocaleLowerCase()) || skillIds.includes(skill.id)).map((skill) => (
-                <label key={skill.id} className="scope-option" title={skill.description}>
-                  <input type="checkbox" checked={skillIds.includes(skill.id) || Boolean(chosenAgent?.skillIds.includes(skill.id))} disabled={Boolean(chosenAgent?.skillIds.includes(skill.id))}
-                    onChange={(event) => setSkillIds((current) => event.target.checked ? [...current, skill.id] : current.filter((id) => id !== skill.id))} />
-                  {skill.name}
-                </label>
-              ))}
+              {visibleSkills.length === 0 && <p className="catalog-skill-empty">Nenhuma skill encontrada.</p>}
+              {visibleSkills.map((skill) => {
+                const fromProfile = profileSkillIds.has(skill.id);
+                return <label key={skill.id} className="scope-option" title={skill.description ? `${skill.name} — ${skill.description}` : skill.name}>
+                  <input type="checkbox" checked={selectedSkillIds.has(skill.id)} disabled={fromProfile}
+                    aria-description={[fromProfile ? "Do perfil" : "", skill.description].filter(Boolean).join(". ") || undefined}
+                    onChange={(event) => {
+                      if (event.target.checked) setSkillIds((current) => [...current, skill.id]);
+                      else removeSkill(skill.id);
+                    }} />
+                  <span className="catalog-skill-name">{skill.name}</span>
+                  {fromProfile && <span className="catalog-skill-origin" aria-hidden="true">Do perfil</span>}
+                </label>;
+              })}
             </div>
-            <small>As skills do perfil escolhido já vão marcadas.</small>
           </fieldset>}
         </details>
       )}
