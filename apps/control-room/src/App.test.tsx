@@ -105,11 +105,14 @@ describe("Task result", () => {
     const user = userEvent.setup();
     const controlled = client();
     const getSnapshot = await controlled.getSnapshot();
-    vi.spyOn(controlled, "getSnapshot").mockResolvedValue({ ...getSnapshot, tasks: [{ ...getSnapshot.tasks[0]!, branch: "eleazar/review" }] });
+    vi.spyOn(controlled, "getSnapshot").mockResolvedValue({ ...getSnapshot, tasks: [{ ...getSnapshot.tasks[0]!, usesWorktree: true, branch: "eleazar/review" }] });
+    controlled.getWorktreeCommitFiles = async () => [{ directoryId: "directory-1", directoryName: "API", files: ["README.md"] }];
+    vi.spyOn(controlled, "suggestCommit").mockResolvedValue({ provider: "fake", draft: { type: "fix", scope: "", summary: "revisa entrega", details: [] } });
     const send = vi.spyOn(controlled, "requestTaskAction");
     render(<App client={controlled} />);
     await user.click(await screen.findByRole("link", { name: "Preparar entrega" }));
     expect(await screen.findByRole("heading", { name: "Entregar" })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByLabelText("Título")).toHaveValue("🐛 fix: revisa entrega"));
     expect(send).not.toHaveBeenCalled();
   });
 });

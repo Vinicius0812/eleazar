@@ -61,6 +61,9 @@ export function createHttpControlRoomClient(baseUrl = apiBase): ControlRoomClien
     suggestCommit(taskId: string) {
       return request<import("./contracts.js").CommitSuggestion>(`/tasks/${encodeURIComponent(taskId)}/commit-suggestion`, { method: "POST", body: "{}" });
     },
+    getWorktreeCommitFiles(taskId) {
+      return request<import("./contracts.js").CommitFileGroup[]>(`/tasks/${encodeURIComponent(taskId)}/commit-files`);
+    },
     async getDirectPublishing(taskId: string) {
       try { return await request<import("./contracts.js").DirectPublishingDirectory[]>(`/tasks/${encodeURIComponent(taskId)}/direct-publishing`); }
       catch (error) {

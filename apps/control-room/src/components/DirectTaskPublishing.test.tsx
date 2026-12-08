@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ControlRoomClient, DirectPublishingDirectory, Task, TaskOutboundAction } from "../services/contracts.js";
 import { DirectTaskPublishing } from "./DirectTaskPublishing.js";
+import { TaskPublishing } from "./TaskPublishing.js";
 
 afterEach(cleanup);
 const task = { id: "t", projectId: "p", title: "Direto", status: "completed", usesWorktree: false } as Task;
@@ -10,16 +11,13 @@ const directory: DirectPublishingDirectory = { directoryId: "d", directoryName: 
 const completed: TaskOutboundAction = { id: "a", taskId: "t", kind: "commit", status: "completed", title: "x", body: null, targets: [{ ...directory, changedFiles: 1, commitsAhead: 0, files: [directory.files[0]!] }], result: "commit abc", requestedBy: "op", createdAt: "now", decidedAt: "now", finishedAt: "now" };
 const client = (items: DirectPublishingDirectory[]) => ({ getDirectPublishing: vi.fn(async () => items) }) as unknown as ControlRoomClient;
 
-it("requires explicit files, reuses the assistant with the actual branch and offers a separate push after success", async () => {
+it("starts with all files selected, reuses the assistant with the actual branch and offers a separate push after success", async () => {
   const user = userEvent.setup(); const onRequest = vi.fn(); const onDecide = vi.fn();
   const props = { task, actions: [] as TaskOutboundAction[], client: client([directory]), busy: false, locked: false, onRequest, onDecide };
   const view = render(<DirectTaskPublishing {...props} />);
-  await waitFor(() => expect(screen.getByRole("button", { name: "Commit" })).toBeDisabled());
-  expect(screen.getAllByRole("checkbox").every((item) => !(item as HTMLInputElement).checked)).toBe(true);
-  expect(screen.getByRole("button", { name: "Enviar branch" })).toBeDisabled();
-  await user.click(screen.getByRole("checkbox", { name: directory.files[0]! }));
-  await user.click(screen.getByRole("button", { name: "Commit" }));
-  expect(screen.getByText("1 arquivo(s) no commit")).toBeInTheDocument();
+  expect(await screen.findByRole("checkbox", { name: "Selecionar todos" })).toBeChecked();
+  await user.click(screen.getByRole("checkbox", { name: directory.files[1]! }));
+  expect(screen.getByText("1 de 2 arquivos selecionados")).toBeInTheDocument();
   expect(screen.getByText("Na própria pasta: o commit entra na branch atual da pasta, sem pull request pelo Eleazar.")).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Montar passo a passo" }));
   await user.click(screen.getByRole("button", { name: "Continuar" }));
@@ -73,5 +71,37 @@ it("shows a recoverable API error and reloads the registered root on retry", asy
   await screen.findByText(directory.path);
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Commit" })).toBeDisabled();
+  expect(screen.getByText("2 de 2 arquivos selecionados")).toBeInTheDocument();
+});
+
+it.each(["pasta própria", "cópia separada"])("opens with a suggestion and manages file selection in %s", async (mode) => {
+  const user = userEvent.setup();
+  const onRequest = vi.fn();
+  const onDecide = vi.fn();
+  const suggestCommit = vi.fn(async () => ({ draft: { type: "fix" as const, scope: "", summary: "ajusta entrega", details: [] }, provider: "fake" }));
+  const updated = { ...directory, files: [...directory.files, "novo.txt"] };
+  const load = vi.fn().mockResolvedValueOnce([directory]).mockResolvedValue([updated]);
+  const props = { task: { ...task, branch: directory.branch }, actions: [], busy: false, locked: false, onRequest, onDecide };
+  const direct = mode === "pasta própria";
+  render(direct
+    ? <DirectTaskPublishing {...props} client={{ ...client([directory]), getDirectPublishing: load, suggestCommit }} />
+    : <TaskPublishing {...props} task={{ ...props.task, usesWorktree: true }} onSuggest={suggestCommit} onRemoveWorktree={vi.fn()} loadChangedFiles={load} />);
+  await waitFor(() => expect(screen.getByLabelText("Título")).toHaveValue("🐛 fix: ajusta entrega"));
+  const all = screen.getByRole("checkbox", { name: "Selecionar todos" });
+  expect(all).toBeChecked();
+  expect(screen.getByText("2 de 2 arquivos selecionados")).toBeInTheDocument();
+  await user.click(all);
+  expect(screen.getByText("0 de 2 arquivos selecionados")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Fazer commit" })).toBeDisabled();
+  await user.click(all);
+  await user.click(screen.getByRole("checkbox", { name: directory.files[1]! }));
+  expect(all).toBePartiallyChecked();
+  await user.click(screen.getByRole("button", { name: "Atualizar arquivos" }));
+  expect(await screen.findByRole("checkbox", { name: "novo.txt" })).toBeChecked();
+  expect(screen.getByRole("checkbox", { name: directory.files[1]! })).not.toBeChecked();
+  expect(screen.getByText("2 de 3 arquivos selecionados")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Fazer commit" }));
+  expect(onRequest).toHaveBeenCalledWith(expect.objectContaining(direct
+    ? { files: [directory.files[0], "novo.txt"] }
+    : { filesByDirectory: { d: [directory.files[0], "novo.txt"] } }));
 });

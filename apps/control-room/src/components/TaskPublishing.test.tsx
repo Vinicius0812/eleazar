@@ -15,16 +15,16 @@ const action = (over: Partial<TaskOutboundAction> = {}): TaskOutboundAction => (
   targets: [{ directoryId: "d", directoryName: "API", branch: "eleazar/t-task1", remote: null, changedFiles: 2, files: ["a.ts", "b.ts"], commitsAhead: 0 }],
   result: null, requestedBy: "local-operator", createdAt: at, decidedAt: null, finishedAt: null, ...over });
 const handlers = () => ({ onRequest: vi.fn(), onDecide: vi.fn(), onRemoveWorktree: vi.fn() });
+const loadChangedFiles = async () => [{ directoryId: "d", directoryName: "API", files: ["a.ts", "b.ts"] }];
 
 describe("TaskPublishing", () => {
   it("monta a mensagem passo a passo e faz o commit no botão da própria tela de revisão", async () => {
     const on = handlers();
-    render(<TaskPublishing task={task} actions={[]} busy={false} locked={false} {...on} loadChangedFiles={async () => ["a.ts", "b.ts"]} />);
+    render(<TaskPublishing task={task} actions={[]} busy={false} locked={false} {...on} loadChangedFiles={loadChangedFiles} />);
     expect(screen.getByText("eleazar/t-task1")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Commit" }));
-    expect(await screen.findByText("2 arquivo(s) no commit")).toBeInTheDocument();
+    expect(await screen.findByText("2 de 2 arquivos selecionados")).toBeInTheDocument();
     expect(screen.getByText("a.ts")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Fazer commit" })).toBeDisabled();
+    expect(await screen.findByRole("button", { name: "Fazer commit" })).toBeDisabled();
     await userEvent.click(screen.getByRole("button", { name: "Montar passo a passo" }));
     expect(screen.getByLabelText("Tipo")).toHaveFocus();
     await chooseOption(userEvent, screen.getByLabelText("Tipo"), "docs");
@@ -43,15 +43,14 @@ describe("TaskPublishing", () => {
     await userEvent.click(screen.getByRole("button", { name: "Usar esta mensagem" }));
     expect(screen.getByLabelText("Título")).toHaveValue("📝 docs(readme): Adiciona nota");
     await userEvent.click(screen.getByRole("button", { name: "Fazer commit" }));
-    expect(on.onRequest).toHaveBeenCalledWith({ kind: "commit", title: "📝 docs(readme): Adiciona nota", body: expect.stringMatching(/^- Explica uso\n\n\[.+\] Branch: eleazar\/t-task1$/) });
+    expect(on.onRequest).toHaveBeenCalledWith({ kind: "commit", title: "📝 docs(readme): Adiciona nota", body: expect.stringMatching(/^- Explica uso\n\n\[.+\] Branch: eleazar\/t-task1$/), filesByDirectory: { d: ["a.ts", "b.ts"] } });
     expect(on.onDecide).not.toHaveBeenCalled();
   });
 
   it("abre direto na mensagem sugerida, editável, sem segunda aprovação", async () => {
     const on = handlers();
     const onSuggest = vi.fn(async () => ({ provider: "fake", draft: { type: "fix", scope: "PHP 8.5", summary: "remove funções descontinuadas", details: ["Atualiza testes"] } }));
-    render(<TaskPublishing task={task} actions={[]} busy={false} locked={false} {...on} onSuggest={onSuggest} />);
-    await userEvent.click(screen.getByRole("button", { name: "Commit" }));
+    render(<TaskPublishing task={task} actions={[]} busy={false} locked={false} {...on} onSuggest={onSuggest} loadChangedFiles={loadChangedFiles} />);
     await waitFor(() => expect(screen.getByLabelText("Título")).toHaveValue("🐛 fix(PHP 8.5): remove funções descontinuadas"));
     expect(onSuggest).toHaveBeenCalledOnce();
     expect(screen.getByText(/título da tarefa e estatísticas resumidas/)).toBeInTheDocument();
@@ -65,12 +64,11 @@ describe("TaskPublishing", () => {
   it("handles a failed suggestion and lets the operator write the message", async () => {
     const on = handlers();
     const onSuggest = vi.fn(async () => { throw new Error("Provedor indisponível"); });
-    render(<TaskPublishing task={task} actions={[]} busy={false} locked={false} {...on} onSuggest={onSuggest} />);
-    await userEvent.click(screen.getByRole("button", { name: "Commit" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("Provedor indisponível");
+    render(<TaskPublishing task={task} actions={[]} busy={false} locked={false} {...on} onSuggest={onSuggest} loadChangedFiles={loadChangedFiles} />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Sugestão indisponível");
     await userEvent.type(screen.getByLabelText("Título"), "docs: nota");
     await userEvent.click(screen.getByRole("button", { name: "Fazer commit" }));
-    expect(on.onRequest).toHaveBeenCalledWith({ kind: "commit", title: "docs: nota", body: "" });
+    expect(on.onRequest).toHaveBeenCalledWith({ kind: "commit", title: "docs: nota", body: "", filesByDirectory: { d: ["a.ts", "b.ts"] } });
   });
 
   it("offers the push after a completed commit and sends it from its own review screen", async () => {
@@ -103,14 +101,14 @@ describe("TaskPublishing", () => {
     const on = handlers();
     const onDeliver = vi.fn();
     const onSuggest = async () => ({ provider: "fake", draft: { type: "fix", scope: "", summary: "corrige teste", details: [] } });
-    render(<TaskPublishing task={task} actions={[]} busy={false} locked={false} {...on} onSuggest={onSuggest} onDeliver={onDeliver} loadChangedFiles={async () => ["a.ts"]} />);
-    await userEvent.click(screen.getByRole("button", { name: "Commit, enviar e abrir PR" }));
+    render(<TaskPublishing task={task} actions={[]} busy={false} locked={false} {...on} onSuggest={onSuggest} onDeliver={onDeliver} loadChangedFiles={loadChangedFiles} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Preparar envio e pull request" }));
     await waitFor(() => expect(screen.getByLabelText("Título")).toHaveValue("🐛 fix: corrige teste"));
-    expect(await screen.findByText("1 arquivo(s) no commit")).toBeInTheDocument();
+    expect(screen.getByText("2 de 2 arquivos selecionados")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Commit, enviar e abrir PR" })).toBeDisabled();
     await userEvent.type(screen.getByLabelText("Título do pull request"), "Corrige teste");
     await userEvent.click(screen.getByRole("button", { name: "Commit, enviar e abrir PR" }));
-    expect(onDeliver).toHaveBeenCalledWith({ commit: { title: "🐛 fix: corrige teste", body: expect.any(String) }, pullRequest: { title: "Corrige teste" } });
+    expect(onDeliver).toHaveBeenCalledWith({ commit: { title: "🐛 fix: corrige teste", body: expect.any(String), filesByDirectory: { d: ["a.ts", "b.ts"] } }, pullRequest: { title: "Corrige teste" } });
     expect(on.onRequest).not.toHaveBeenCalled();
   });
 

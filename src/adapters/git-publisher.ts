@@ -5,8 +5,6 @@ import { DirectGitPublisher } from "./direct-git-publisher.js";
 
 export type CommandRunner = (command: string, args: readonly string[], cwd: string, timeoutMs: number) => Promise<ProcessResult>;
 
-const maxListedFiles = 50;
-
 /**
  * Commit, push and pull request through the user's own `git` and `gh`. Authentication stays
  * with those tools: this adapter never reads tokens and strips credentials from anything it returns.
@@ -24,10 +22,16 @@ export class GitRepositoryPublisher implements RepositoryPublisher {
     if (worktree.baseCommit) {
       commitsAhead = Number((await this.git(worktree, ["rev-list", "--count", `${worktree.baseCommit}..HEAD`], "contar commits")).trim()) || 0;
     }
-    return { remote, changedFiles: files.length, files: files.slice(0, maxListedFiles), commitsAhead };
+    return { remote, changedFiles: files.length, files, commitsAhead };
   }
 
-  async commit(worktree: TaskWorktree, message: string): Promise<string> {
+  async commit(worktree: TaskWorktree, message: string, files?: readonly string[]): Promise<string> {
+    if (files) {
+      const state = await this.direct.inspect(worktree.path, files);
+      if (state.branch !== worktree.branch) throw new Error("A branch da tarefa mudou. Revise a entrega.");
+      const hash = await this.direct.commit({ ...state, directoryId: worktree.directoryId, files: [...files], changedFiles: files.length, commitsAhead: 0, direct: state.snapshot }, message);
+      return `commit ${hash} em ${worktree.branch}`;
+    }
     await this.git(worktree, ["add", "--all"], "preparar os arquivos");
     await this.git(worktree, ["commit", "--message", message], "criar o commit", 120_000);
     const hash = (await this.git(worktree, ["rev-parse", "--short", "HEAD"], "ler o commit")).trim();

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import {
   outboundActionKinds,
+  type CommitFileGroup,
   type ControlRoomStore,
   type OutboundActionKind,
   type OutboundActionTarget,
@@ -17,6 +18,7 @@ export interface OutboundActionInput {
   body?: string;
   directoryId?: string;
   files?: string[];
+  filesByDirectory?: Record<string, string[]>;
   expectedBranch?: string;
 }
 
@@ -29,6 +31,13 @@ export class OutboundActionService {
   constructor(private readonly store: ControlRoomStore, private readonly publisher: RepositoryPublisher) {}
 
   list(taskId: string): TaskOutboundAction[] { return this.store.listOutboundActions(taskId); }
+
+  async worktreeCommitFiles(taskId: string): Promise<CommitFileGroup[]> {
+    const names = this.directoryNames(taskId);
+    return Promise.all(this.idleWorktrees(taskId).map(async (worktree) =>
+      ({ directoryId: worktree.directoryId, directoryName: names.get(worktree.directoryId) ?? worktree.directoryId,
+        files: (await this.publisher.inspect(worktree)).files })));
+  }
 
   async directDirectories(taskId: string): Promise<DirectPublishingDirectory[]> {
     const { task, directories } = this.directScope(taskId);
@@ -50,10 +59,19 @@ export class OutboundActionService {
       throw conflict("Ja existe uma acao aguardando decisao nesta tarefa.");
     }
     const names = this.directoryNames(taskId);
+    const selection = input.kind === "commit" ? input.filesByDirectory : undefined;
+    if (selection && Object.keys(selection).some((id) => !worktrees.some((worktree) => worktree.directoryId === id))) {
+      throw conflict("A pasta da tarefa mudou. Revise os arquivos selecionados.");
+    }
     const inspected: OutboundActionTarget[] = [];
     for (const worktree of worktrees) {
       const state = await this.publisher.inspect(worktree);
-      inspected.push({ directoryId: worktree.directoryId, directoryName: names.get(worktree.directoryId) ?? worktree.directoryId, branch: worktree.branch, ...state });
+      const files = selection ? (Object.hasOwn(selection, worktree.directoryId) ? selection[worktree.directoryId]! : []) : state.files.slice(0, 50);
+      if (selection && (new Set(files).size !== files.length || files.some((file) => !state.files.includes(file)))) {
+        throw conflict("Os arquivos selecionados mudaram. Atualize a lista e revise a entrega.");
+      }
+      inspected.push({ directoryId: worktree.directoryId, directoryName: names.get(worktree.directoryId) ?? worktree.directoryId, branch: worktree.branch, ...state, files,
+        ...(selection ? { changedFiles: files.length, selectedFiles: true } : {}) });
     }
     const targets = inspected.filter((target) => input.kind === "commit" ? target.changedFiles > 0 : target.commitsAhead > 0 && target.remote !== null);
     if (!targets.length) throw conflict(emptyReason(input.kind, inspected));
@@ -100,7 +118,7 @@ export class OutboundActionService {
         }
         const worktree = worktrees.find((item) => item.directoryId === target.directoryId);
         if (!worktree) throw new Error(`Worktree de ${target.directoryName} nao existe mais.`);
-        lines.push(`${target.directoryName}: ${await this.run(action, worktree)}`);
+        lines.push(`${target.directoryName}: ${await this.run(action, worktree, target)}`);
       }
       return this.store.updateOutboundAction(actionId, "running", { status: "completed", targets: action.targets, result: lines.join("\n"), finishedAt: now() }) ?? running;
     } catch (error) {
@@ -157,8 +175,11 @@ export class OutboundActionService {
     return interrupted.length;
   }
 
-  private run(action: TaskOutboundAction, worktree: TaskWorktree): Promise<string> {
-    if (action.kind === "commit") return this.publisher.commit(worktree, [action.title, action.body].filter(Boolean).join("\n\n"));
+  private run(action: TaskOutboundAction, worktree: TaskWorktree, target: OutboundActionTarget): Promise<string> {
+    if (action.kind === "commit") {
+      const message = [action.title, action.body].filter(Boolean).join("\n\n");
+      return target.selectedFiles ? this.publisher.commit(worktree, message, target.files) : this.publisher.commit(worktree, message);
+    }
     if (action.kind === "push") return this.publisher.push(worktree);
     return this.publisher.openPullRequest(worktree, action.title ?? worktree.branch, action.body ?? "");
   }

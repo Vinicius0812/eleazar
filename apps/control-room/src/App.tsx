@@ -486,10 +486,10 @@ export function App({ client }: { client: ControlRoomClient }) {
     return done.kind === "commit" ? "Commit feito." : done.kind === "push" ? "Branch enviada." : "Pull request aberto.";
   }
   /** "Commit, enviar e abrir PR": each step is recorded and runs only if the previous one worked. */
-  async function deliverAll(taskId: string, input: { commit: { title: string; body: string }; pullRequest: { title: string; body?: string } }) {
+  async function deliverAll(taskId: string, input: { commit: { title: string; body: string; filesByDirectory: Record<string, string[]> }; pullRequest: { title: string; body?: string } }) {
     await mutate(async () => {
       const steps: Array<Parameters<ControlRoomClient["requestTaskAction"]>[1]> = [
-        { kind: "commit", title: input.commit.title, ...(input.commit.body ? { body: input.commit.body } : {}), confirmed: true },
+        { kind: "commit", ...input.commit, confirmed: true },
         { kind: "push", confirmed: true },
         { kind: "pull_request", title: input.pullRequest.title, ...(input.pullRequest.body ? { body: input.pullRequest.body } : {}), confirmed: true },
       ];
@@ -500,11 +500,6 @@ export function App({ client }: { client: ControlRoomClient }) {
       }
       return last!;
     }, "Commit feito, branch enviada e pull request aberto.");
-  }
-  async function changedFilesOf(taskId: string): Promise<string[]> {
-    const roots = await client.getTaskFileRoots(taskId);
-    const lists = await Promise.all(roots.map(async (root) => (await client.getTaskChanges(taskId, root.directoryId)).changes.map((change) => roots.length > 1 ? `${root.name}/${change.path}` : change.path)));
-    return lists.flat();
   }
   function togglePin(task: Task) {
     void mutate(() => client.pinTask(task.id, !task.pinnedAt), task.pinnedAt ? "Tarefa desafixada." : "Tarefa fixada no topo do projeto.");
@@ -982,14 +977,14 @@ export function App({ client }: { client: ControlRoomClient }) {
                      roots={(data?.projects.find((item) => item.id === selectedTask.projectId)?.directories ?? []).filter((item) => selectedTask.directoryIds.includes(item.id))} worktree={selectedTask.usesWorktree}
                      primary={selectedTask.status !== "failed"}
                      onSend={(prompt, editPolicy) => void mutate(() => editPolicy ? client.sendTaskMessage(selectedTask.id, prompt, editPolicy) : client.sendTaskMessage(selectedTask.id, prompt), "Nova rodada solicitada.")} /> : undefined}
-                    publishing={selectedTask.branch ? <TaskPublishing task={selectedTask} actions={selectedActions} busy={busy} pullRequests={selectedPullRequests}
+                    publishing={selectedTask.usesWorktree && selectedTask.branch ? <TaskPublishing key={selectedTask.id} task={selectedTask} actions={selectedActions} busy={busy} pullRequests={selectedPullRequests}
                      onSuggest={() => client.suggestCommit(selectedTask.id)}
                      onRefreshPullRequests={() => void mutate(async () => { const result = await client.refreshPullRequests(selectedTask.id); if (result.warnings[0]) throw new Error(result.warnings[0]); return result; }, "Pull request atualizado.")} locked={!selectedTaskFinished}
                      onRequest={(input) => void mutate(() => client.requestTaskAction(selectedTask.id, { ...input, confirmed: true }), (done) => deliveryNotice(done))}
                      onDeliver={(input) => void deliverAll(selectedTask.id, input)}
-                     loadChangedFiles={() => changedFilesOf(selectedTask.id)}
+                     loadChangedFiles={() => client.getWorktreeCommitFiles?.(selectedTask.id) ?? Promise.reject(new Error("Consulta de arquivos indisponível."))}
                      onDecide={(actionId, decision) => void mutate(() => client.decideTaskAction(actionId, decision), decision === "approve" ? "Ação aprovada; confira o resultado abaixo." : "Ação rejeitada.")}
-                     onRemoveWorktree={() => void mutate(() => client.removeTaskWorktrees(selectedTask.id), "Cópia separada removida; a branch foi mantida.")} /> : !selectedTask.usesWorktree && client.getDirectPublishing ? <DirectTaskPublishing task={selectedTask} actions={selectedActions} client={client} busy={busy} locked={!selectedTaskFinished}
+                     onRemoveWorktree={() => void mutate(() => client.removeTaskWorktrees(selectedTask.id), "Cópia separada removida; a branch foi mantida.")} /> : !selectedTask.usesWorktree && client.getDirectPublishing ? <DirectTaskPublishing key={selectedTask.id} task={selectedTask} actions={selectedActions} client={client} busy={busy} locked={!selectedTaskFinished}
                      onRequest={(input) => void mutate(() => client.requestTaskAction(selectedTask.id, { ...input, confirmed: true }), (done) => deliveryNotice(done))}
                      onDecide={(actionId, decision) => void mutate(() => client.decideTaskAction(actionId, decision), "Decisão registrada; confira o resultado abaixo.")} /> : undefined}
                    actions={<>

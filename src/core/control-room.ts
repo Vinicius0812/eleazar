@@ -108,7 +108,10 @@ export interface OutboundActionTarget {
   files: string[];
   commitsAhead: number;
   direct?: DirectGitSnapshot;
+  selectedFiles?: true;
 }
+
+export type CommitFileGroup = Pick<OutboundActionTarget, "directoryId" | "directoryName" | "files">;
 
 export interface DirectGitSnapshot {
   root: string;
@@ -545,7 +548,7 @@ export interface RepositoryPublisher {
     push(target: OutboundActionTarget): Promise<string>;
   };
   inspect(worktree: TaskWorktree): Promise<{ remote: string | null; changedFiles: number; files: string[]; commitsAhead: number }>;
-  commit(worktree: TaskWorktree, message: string): Promise<string>;
+  commit(worktree: TaskWorktree, message: string, files?: readonly string[]): Promise<string>;
   push(worktree: TaskWorktree): Promise<string>;
   openPullRequest(worktree: TaskWorktree, title: string, body: string): Promise<string>;
 }

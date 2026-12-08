@@ -393,6 +393,28 @@ describe("publicacao direta com selecao", () => {
 });
 
 describe("acoes de saida com aprovacao", () => {
+  it("commita somente os arquivos selecionados na worktree e preserva o staged alheio", async () => {
+    const { service, store, repository } = await fixture();
+    const project = service.registerProject({ name: "Repo", path: repository });
+    const task = service.createTask({ projectId: project.id, title: "Selecionar", prompt: "Crie nota.txt" });
+    const executor = new ControlRoomTaskExecutor(service, writingRunner("nota.txt"), acpRegistry());
+    await executor.start(task.id, "codex");
+    await vi.waitFor(() => expect(store.getTask(task.id)?.status).toBe("completed"));
+    const worktree = store.listTaskWorktrees(task.id)[0]!;
+    await writeFile(join(worktree.path, "alheio.txt"), "fora do commit");
+    await git(worktree.path, ["add", "alheio.txt"]);
+    const actions = new OutboundActionService(store, new GitRepositoryPublisher());
+    expect(await actions.worktreeCommitFiles(task.id)).toMatchObject([{ files: ["alheio.txt", "nota.txt"] }]);
+    const request = (files: string[]) => actions.request(task.id, { kind: "commit", title: "Seleciona nota", filesByDirectory: { [worktree.directoryId]: files } });
+    await expect(request([])).rejects.toThrow("Nao ha alteracoes");
+    await expect(request(["README.md"])).rejects.toThrow("arquivos selecionados mudaram");
+    const action = await request(["nota.txt"]);
+    expect(action.targets).toMatchObject([{ changedFiles: 1, files: ["nota.txt"] }]);
+    expect(await actions.decide(action.id, "approve")).toMatchObject({ status: "completed" });
+    expect((await git(worktree.path, ["diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"])).trim()).toBe("nota.txt");
+    expect((await git(worktree.path, ["diff", "--cached", "--name-only"])).trim()).toBe("alheio.txt");
+  });
+
   it("so cria o commit e envia a branch depois da aprovacao do operador", async () => {
     const { service, store, repository } = await fixture();
     const remote = await temporary("eleazar-remote-");

@@ -10,13 +10,11 @@ const steps = ["Tipo", "Escopo", "Resumo", "Detalhes", "Revisão"];
  * is available), and the step-by-step builder stays one click away. The screen around it is the
  * review: what is shown here is exactly what runs when the operator confirms.
  */
-export function CommitAssistant({ branch, disabled, onSuggest, onReview, onCancel, submitLabel = "Fazer commit", files, children }: {
+export function CommitAssistant({ branch, disabled, onSuggest, onReview, onCancel, submitLabel = "Fazer commit", children }: {
   branch: string; disabled: boolean; onSuggest?: (() => Promise<CommitSuggestion>) | undefined;
   onReview(input: { kind: "commit"; title: string; body: string }): void; onCancel(): void;
   /** Label of the confirming button: this screen is the approval. */
   submitLabel?: string;
-  /** Files that go into the commit, shown for review; undefined while unknown. */
-  files?: string[] | undefined;
   /** Extra fields of a longer flow (the pull request of "Commit, enviar e abrir PR"). */
   children?: ReactNode;
 }) {
@@ -31,18 +29,25 @@ export function CommitAssistant({ branch, disabled, onSuggest, onReview, onCance
   const form = useRef<HTMLFormElement>(null);
   const heading = useRef<HTMLElement>(null);
   const asked = useRef(false);
-  useEffect(() => { (form.current?.querySelector<HTMLElement>("input:not([type=hidden]), select, textarea, [role=combobox]") ?? heading.current)?.focus(); }, [step, loading]);
+  const edits = useRef(0);
+  const mounted = useRef(false);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  useEffect(() => { (form.current?.querySelector<HTMLElement>("input:not([type=hidden]), select, textarea, [role=combobox]") ?? heading.current)?.focus(); }, [step]);
   function message(source = draft) { return formatCommitMessage({ ...source, details: source.details.filter((detail) => detail.trim()) }, branch, reviewDate); }
-  const blocked = disabled || loading;
+  const blocked = disabled;
   async function suggest() {
     if (!onSuggest) return;
+    const version = edits.current;
+    const hasManualText = !provider && Boolean(title || body);
     setLoading(true); setError("");
     try {
       const suggestion = await onSuggest();
       const valid = validateCommitDraft(suggestion.draft);
       const formatted = formatCommitMessage({ ...valid, details: valid.details.filter((detail) => detail.trim()) }, branch, new Date());
+      if (!mounted.current || edits.current !== version) return;
+      if (hasManualText && !window.confirm("Substituir a mensagem atual pela nova sugestão?")) return;
       setDraft(valid); setProvider(suggestion.provider); setTitle(formatted.title); setBody(formatted.body); setStep(null);
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Sugestão indisponível. Escreva a mensagem."); }
+    } catch { setError("Sugestão indisponível. Você pode escrever a mensagem e fazer o commit."); }
     finally { setLoading(false); }
   }
   // Opening the assistant is asking for the message: the suggestion comes right away.
@@ -58,15 +63,14 @@ export function CommitAssistant({ branch, disabled, onSuggest, onReview, onCance
     <strong ref={step === null ? heading : undefined} tabIndex={-1}>Mensagem do commit{provider ? ` · sugerida por ${provider}` : ""}</strong>
     {step === null ? <>
       {loading && <p role="status">Gerando a sugestão da mensagem…</p>}
-      <label>Título<input value={title} maxLength={200} disabled={loading} onChange={(event) => setTitle(event.target.value)} placeholder="Ex.: ✨ feat(login): aceita e-mail com maiúsculas" /></label>
-      <label>Descrição (opcional)<textarea value={body} rows={4} disabled={loading} onChange={(event) => setBody(event.target.value)} /></label>
+      <label>Título<input value={title} maxLength={200} onChange={(event) => { edits.current++; setProvider(""); setTitle(event.target.value); }} placeholder="Ex.: ✨ feat(login): aceita e-mail com maiúsculas" /></label>
+      <label>Descrição (opcional)<textarea value={body} rows={4} onChange={(event) => { edits.current++; setProvider(""); setBody(event.target.value); }} /></label>
       {onSuggest && <p className="task-publishing-note" id="commit-context">A sugestão usa só o título da tarefa e estatísticas resumidas das alterações, sem conteúdo de arquivos.</p>}
-      {files && <div className="commit-files"><strong>{files.length} arquivo(s) no commit</strong>{files.length ? <ul>{files.map((file) => <li key={file}><code>{file}</code></li>)}</ul> : <p>Nenhum arquivo alterado.</p>}</div>}
       {children}
       <div className="permission-options">
         <button type="submit" className="primary" disabled={blocked || !title.trim()}>{submitLabel}</button>
-        <button type="button" className="secondary" disabled={blocked} onClick={() => setStep(0)}>Montar passo a passo</button>
-        {onSuggest && !loading && <button type="button" className="text-button" disabled={blocked} onClick={() => void suggest()}>Sugerir de novo</button>}
+        <button type="button" className="secondary" disabled={loading} onClick={() => setStep(0)}>Montar passo a passo</button>
+        {onSuggest && <button type="button" className="text-button" disabled={loading} onClick={() => void suggest()}>Sugerir novamente</button>}
       </div>
     </> : <>
       <p ref={(node) => { heading.current = node; }} tabIndex={-1} aria-live="polite">{steps[step]} · {step + 1} de 5</p>
@@ -79,10 +83,10 @@ export function CommitAssistant({ branch, disabled, onSuggest, onReview, onCance
         <button type="button" className="secondary" disabled={blocked} onClick={() => { setError(""); setStep(step === 0 ? null : step - 1); }}>Voltar</button>
         {step < 3 && <button type="button" className="primary" disabled={blocked || nextDisabled} onClick={() => setStep(step + 1)}>Continuar</button>}
         {step === 3 && <button type="button" className="primary" disabled={blocked} onClick={() => { try { message(); setReviewDate(new Date()); setStep(4); setError(""); } catch (cause) { setError((cause as Error).message); } }}>Revisar mensagem</button>}
-        {step === 4 && <button type="button" className="primary" disabled={blocked} onClick={() => { const built = message(); setTitle(built.title); setBody(built.body); setStep(null); }}>Usar esta mensagem</button>}
+        {step === 4 && <button type="button" className="primary" disabled={blocked} onClick={() => { const built = message(); setProvider(""); setTitle(built.title); setBody(built.body); setStep(null); }}>Usar esta mensagem</button>}
       </div>
     </>}
     {error && <div role="alert"><p>{error}</p></div>}
-    <button type="button" className="secondary" disabled={loading} onClick={onCancel}>Cancelar</button>
+    <button type="button" className="secondary" onClick={onCancel}>Cancelar</button>
   </form>;
 }

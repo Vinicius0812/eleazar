@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { GitBranch, GitPullRequest, RefreshCw, ShieldQuestion } from "lucide-react";
 
-import type { OutboundActionKind, Task, TaskOutboundAction, TaskPullRequest } from "../services/contracts.js";
+import type { CommitFileGroup, OutboundActionInput, OutboundActionKind, Task, TaskOutboundAction, TaskPullRequest } from "../services/contracts.js";
 import type { CommitSuggestion } from "../../../../src/core/commit-message.js";
 import { CommitAssistant } from "./CommitAssistant.js";
 
@@ -16,7 +16,7 @@ const statusLabel: Record<TaskOutboundAction["status"], string> = { pending: "Ag
  * branch and remote) is the approval: its button runs the action, and the host still records it.
  * The same layout serves a separate copy and the project's own folder; only the warnings differ.
  */
-export function TaskPublishing({ task, actions, pullRequests = [], busy, locked, onRequest, onDecide, onRemoveWorktree, onRefreshPullRequests, onSuggest, onDeliver, loadChangedFiles, files, direct = false, commitDisabled = false, pushDisabled = false, pushRemote = "origin" }: {
+export function TaskPublishing({ task, actions, pullRequests = [], busy, locked, onRequest, onDecide, onRemoveWorktree, onRefreshPullRequests, onSuggest, onDeliver, loadChangedFiles, files, direct = false, pushDisabled = false, pushRemote = "origin" }: {
   task: Task;
   actions: TaskOutboundAction[];
   pullRequests?: TaskPullRequest[];
@@ -24,38 +24,63 @@ export function TaskPublishing({ task, actions, pullRequests = [], busy, locked,
   /** True while the agent is working: nothing may leave the worktree mid-turn. */
   locked: boolean;
   /** Runs the action the operator just reviewed. */
-  onRequest(input: { kind: OutboundActionKind; title?: string; body?: string }): void;
+  onRequest(input: OutboundActionInput): void;
   /** "Commit, enviar e abrir PR": the three steps after one review. */
-  onDeliver?(input: { commit: { title: string; body: string }; pullRequest: { title: string; body?: string } }): void;
+  onDeliver?(input: { commit: { title: string; body: string; filesByDirectory: Record<string, string[]> }; pullRequest: { title: string; body?: string } }): void;
   /** Changed files of the task's copy, shown on the commit review. */
-  loadChangedFiles?(): Promise<string[]>;
+  loadChangedFiles?(): Promise<CommitFileGroup[]>;
   /** Files already chosen by the operator (in the project's own folder). */
-  files?: string[];
+  files?: CommitFileGroup[];
   onDecide(actionId: string, decision: "approve" | "reject"): void;
   onRemoveWorktree(): void;
   onRefreshPullRequests?(): void;
   onSuggest?(): Promise<CommitSuggestion>;
   direct?: boolean;
-  commitDisabled?: boolean;
   pushDisabled?: boolean;
   pushRemote?: string | null;
 }) {
   const [draft, setDraft] = useState<Draft | null>(null);
-  const [changed, setChanged] = useState<string[] | undefined>(files);
+  const opened = useRef(false);
+  const [loaded, setLoaded] = useState<CommitFileGroup[]>();
+  const [excluded, setExcluded] = useState(new Set<string>());
+  const [refresh, setRefresh] = useState(0);
+  const [reading, setReading] = useState(Boolean(loadChangedFiles));
+  const [fileError, setFileError] = useState(false);
   const [prTitle, setPrTitle] = useState("");
   const [prBody, setPrBody] = useState("");
-  useEffect(() => { setChanged(files); }, [files?.join("\0")]);
+  const revision = actions.map((action) => `${action.id}:${action.status}`).join(",");
   useEffect(() => {
-    if ((draft !== "commit" && draft !== "all") || files || !loadChangedFiles) return;
+    if (locked || !loadChangedFiles) return;
     let alive = true;
-    loadChangedFiles().then((items) => { if (alive) setChanged(items); }, () => undefined);
+    setReading(true);
+    loadChangedFiles().then((items) => {
+      if (alive) { setLoaded(items); setFileError(false); }
+    }, () => { if (alive) setFileError(true); }).finally(() => { if (alive) setReading(false); });
     return () => { alive = false; };
-  }, [draft]);
+  }, [refresh, locked, revision]);
   const [dismissedPush, setDismissedPush] = useState<string | null>(null);
   const pending = actions.find((action) => action.status === "pending");
   const latest = actions.find((action) => action.status !== "pending");
   const approval = useRef<HTMLDivElement>(null);
   const pushOffer = useRef<HTMLDivElement>(null);
+  const groups = files ?? loaded;
+  const entries = groups?.flatMap((group) => group.files.map((path) => ({ path, group, key: JSON.stringify([group.directoryId, path]) }))) ?? [];
+  const listKey = JSON.stringify(entries.map(({ key }) => key));
+  useEffect(() => {
+    setExcluded((current) => new Set(entries.filter(({ key }) => current.has(key)).map(({ key }) => key)));
+  }, [listKey]);
+  const selected = entries.filter(({ key }) => !excluded.has(key));
+  const allSelected = entries.length > 0 && selected.length === entries.length;
+  const mixed = selected.length > 0 && !allSelected;
+  const selection = Object.fromEntries((groups ?? []).map(({ directoryId }) => [directoryId, selected.filter(({ group }) => group.directoryId === directoryId).map(({ path }) => path)]));
+  const cannotCommit = busy || locked || reading || fileError || selected.length === 0;
+  useEffect(() => {
+    if (locked || opened.current) return;
+    if (pending || latest?.status === "running") { opened.current = true; return; }
+    if (!entries.length) return;
+    opened.current = true;
+    setDraft("commit");
+  }, [locked, pending?.id, latest?.status, entries.length]);
   useEffect(() => { if (pending) { setDraft(null); approval.current?.focus(); } }, [pending?.id]);
   useEffect(() => { if (!pending && !draft) pushOffer.current?.focus(); }, [latest?.id, latest?.status, pending?.id, draft]);
 
@@ -94,6 +119,25 @@ export function TaskPublishing({ task, actions, pullRequests = [], busy, locked,
         </div>
       ))}
       {onRefreshPullRequests && <button className="text-button task-pull-request-refresh" disabled={busy} onClick={onRefreshPullRequests}><RefreshCw size={13} aria-hidden="true" /> Atualizar pull request</button>}
+      {!pending && loadChangedFiles && <button type="button" className="secondary" disabled={busy || locked || reading} onClick={() => setRefresh((value) => value + 1)}>Atualizar arquivos</button>}
+      {!pending && reading && !locked && <p role="status">Lendo arquivos alterados…</p>}
+      {!pending && fileError && <p role="alert">Não foi possível carregar os arquivos. Atualize a lista e tente novamente.</p>}
+      {!pending && groups && <fieldset className="direct-publication-files" disabled={busy || locked || reading || fileError}>
+        <legend>Arquivos para este commit <span>{selected.length} de {entries.length} arquivos selecionados</span></legend>
+        {entries.length ? <>
+          <label><input type="checkbox" checked={allSelected} ref={(node) => { if (node) node.indeterminate = mixed; }} onChange={() => setExcluded(new Set(allSelected ? entries.map(({ key }) => key) : []))} /> Selecionar todos</label>
+          {entries.map(({ path, group, key }) => <label key={key} className={excluded.has(key) ? undefined : "is-selected"}>
+            <input type="checkbox" checked={!excluded.has(key)} onChange={(event) => {
+              const checked = event.target.checked;
+              setExcluded((current) => {
+                const next = new Set(current);
+                if (checked) next.delete(key); else next.add(key);
+                return next;
+              });
+            }} /><code>{groups.length > 1 ? `${group.directoryName}/${path}` : path}</code>
+          </label>)}
+        </> : <p className="direct-publication-empty">Nenhum arquivo alterado.</p>}
+      </fieldset>}
       {pending ? (
         <div ref={approval} tabIndex={-1} className="permission-card" role="group" aria-label={`Aprovação: ${kindLabel[pending.kind]}`}>
           <span className="approval-label"><ShieldQuestion size={14} aria-hidden="true" /> ENTREGA AGUARDANDO SUA APROVAÇÃO</span>
@@ -112,12 +156,14 @@ export function TaskPublishing({ task, actions, pullRequests = [], busy, locked,
             <button className="secondary" disabled={busy} onClick={() => onDecide(pending.id, "reject")}>Rejeitar</button>
           </div>
         </div>
-      ) : draft === "commit" ? <CommitAssistant key={task.id} branch={task.branch ?? ""} disabled={busy || locked || commitDisabled} onSuggest={onSuggest} files={changed}
-        onCancel={() => setDraft(null)} onReview={(input) => { onRequest(input); setDraft(null); }} />
-      : draft === "all" && onDeliver ? <CommitAssistant key={`${task.id}:all`} branch={task.branch ?? ""} disabled={busy || locked || !prTitle.trim()} onSuggest={onSuggest} files={changed}
-        submitLabel="Commit, enviar e abrir PR" onCancel={() => setDraft(null)}
-        onReview={(input) => { onDeliver({ commit: { title: input.title, body: input.body }, pullRequest: { title: prTitle.trim(), ...(prBody.trim() ? { body: prBody.trim() } : {}) } }); setDraft(null); }}>{deliverFields}</CommitAssistant>
-      : draft && draft !== "all" ? (
+      ) : draft === "commit" || draft === "all" ? <CommitAssistant key={task.id} branch={task.branch ?? ""} disabled={cannotCommit || (draft === "all" && !prTitle.trim())} onSuggest={onSuggest}
+        submitLabel={draft === "all" ? "Commit, enviar e abrir PR" : "Fazer commit"}
+        onCancel={() => setDraft(null)} onReview={(input) => {
+          if (draft === "all" && onDeliver) onDeliver({ commit: { title: input.title, body: input.body, filesByDirectory: selection }, pullRequest: { title: prTitle.trim(), ...(prBody.trim() ? { body: prBody.trim() } : {}) } });
+          else onRequest({ ...input, ...(direct ? { files: selected.map(({ path }) => path) } : { filesByDirectory: selection }) });
+          setDraft(null);
+        }}>{draft === "all" ? deliverFields : onDeliver && <button type="button" className="secondary" disabled={busy || locked} onClick={() => setDraft("all")}>Preparar envio e pull request</button>}</CommitAssistant>
+      : draft ? (
         <form className="task-publishing-form" onSubmit={submit}>
           <strong>{kindLabel[draft]}</strong>
           {draft === "push" ? <p>A branch <code>{task.branch}</code> será enviada para o remoto <code>{pushRemote ?? "origin não configurado"}</code>.{direct ? " Só o commit criado nesta tarefa é enviado." : ""}</p> : <>
@@ -136,9 +182,9 @@ export function TaskPublishing({ task, actions, pullRequests = [], busy, locked,
             <button className="secondary" disabled={busy || locked} onClick={() => setDraft("push")}>Enviar a branch…</button>
             <button className="text-button" disabled={busy} onClick={() => setDismissedPush(latest.id)}>Agora não</button>
           </div>}
-          {!direct && onDeliver && <button className="primary" disabled={busy || locked || commitDisabled} onClick={() => setDraft("all")}>Commit, enviar e abrir PR</button>}
+          {!direct && onDeliver && <button className="primary" disabled={cannotCommit} onClick={() => setDraft("all")}>Commit, enviar e abrir PR</button>}
           {(Object.keys(kindLabel) as OutboundActionKind[]).filter((kind) => !direct || kind !== "pull_request").map((kind) =>
-            <button key={kind} className="secondary" disabled={busy || locked || (kind === "commit" && commitDisabled) || (kind === "push" && pushDisabled)} onClick={() => setDraft(kind)}>{kindLabel[kind]}</button>)}
+            <button key={kind} className="secondary" disabled={busy || locked || (kind === "commit" && cannotCommit) || (kind === "push" && pushDisabled)} onClick={() => setDraft(kind)}>{kindLabel[kind]}</button>)}
           {!direct && <button className="text-button" disabled={busy || locked} onClick={onRemoveWorktree}>Remover cópia separada</button>}
         </div>
       )}

@@ -11,9 +11,11 @@ import { ControlRoomService } from "../src/core/control-room-service.js";
 
 const draft = { type: "fix", scope: "PHP 8.5", summary: "remove funções descontinuadas", details: ["Ajusta compatibilidade", "Atualiza testes"] };
 function fixture(response = JSON.stringify(draft)) {
-  const store = { getTask: vi.fn(() => ({ title: `Corrige PHP https://user:${"s".repeat(210)}@host/repo token=private`, prompt: "PROMPT_SECRETO", dispatchLease: null })),
-    listTaskWorktrees: vi.fn(() => [{ path: "PRIVATE_PATH" }]) } as unknown as ControlRoomStore;
-  const publisher = { inspect: vi.fn(async () => ({ changedFiles: 3, files: ["PRIVATE_FILE"], remote: "PRIVATE_REMOTE" })) } as unknown as RepositoryPublisher;
+  const store = { getTask: vi.fn(() => ({ title: `Corrige PHP https://user:${"s".repeat(210)}@host/repo token=private`, prompt: "PROMPT_SECRETO", dispatchLease: null, usesWorktree: true, projectId: "p", directoryIds: ["d"] })),
+    getProject: vi.fn(() => ({ directories: [{ id: "d", path: "PRIVATE_PATH" }] })),
+    listTaskWorktrees: vi.fn(() => [{ directoryId: "d", path: "PRIVATE_PATH" }]) } as unknown as ControlRoomStore;
+  const publisher = { inspect: vi.fn(async () => ({ changedFiles: 3, files: ["PRIVATE_FILE", "b", "c"], remote: "PRIVATE_REMOTE" })),
+    direct: { inspect: vi.fn(async () => ({ files: ["PRIVATE_FILE"] })) } } as unknown as RepositoryPublisher;
   const run = vi.fn(async (request: AgentRunRequest) => {
     expect(await readdir(request.cwd)).toEqual([]);
     expect(request.tools).toBe("deny");
@@ -53,6 +55,16 @@ describe("Commit suggestions", () => {
     expect(request).not.toHaveProperty("additionalDirectories");
     await expect(access(request.cwd)).rejects.toThrow();
     expect(store.listTaskWorktrees).toHaveBeenCalledOnce();
+  });
+
+  it("suggests a message from the registered primary folder for direct tasks", async () => {
+    const { service, store, publisher, run } = fixture();
+    vi.mocked(store.getTask).mockReturnValue({ ...store.getTask("task")!, usesWorktree: false });
+    expect(await service.suggest("task")).toEqual({ draft, provider: "fake" });
+    expect(publisher.direct!.inspect).toHaveBeenCalledWith("PRIVATE_PATH");
+    expect(publisher.inspect).not.toHaveBeenCalled();
+    expect(run.mock.calls[0]![0].prompt).toContain('"changedFiles":1');
+    expect(run.mock.calls[0]![0].prompt).not.toContain("PRIVATE_FILE");
   });
 
   it.each(["não é JSON", JSON.stringify({ ...draft, type: "shell" }), JSON.stringify({ ...draft, summary: "x\ny" }), "x".repeat(8_001)])("rejects invalid provider output and keeps manual fallback", async (response) => {

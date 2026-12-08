@@ -374,6 +374,10 @@ async function route(service: ControlRoomService, executor: ControlRoomTaskExecu
     return json(response, 200, await service.removeTaskWorktrees(worktreeMatch[1]));
   }
   const suggestionMatch = /^\/api\/control-room\/tasks\/([^/]+)\/commit-suggestion$/.exec(url.pathname);
+  const commitFilesMatch = /^\/api\/control-room\/tasks\/([^/]+)\/commit-files$/.exec(url.pathname);
+  if (method === "GET" && commitFilesMatch?.[1] && actions) {
+    return json(response, 200, await actions.worktreeCommitFiles(decodeURIComponent(commitFilesMatch[1])));
+  }
   if (method === "POST" && suggestionMatch?.[1]) {
     await readBody(request, 1_024);
     if (!suggestions) throw new Error("Sugestões não configuradas neste host. Continue manualmente.");
@@ -394,7 +398,10 @@ async function route(service: ControlRoomService, executor: ControlRoomTaskExecu
     const directoryId = optionalString(body, "directoryId");
     const expectedBranch = optionalString(body, "expectedBranch");
     const files = body.files === undefined ? undefined : arrayOfStrings(body.files, "files");
-    const input = { kind: kind as OutboundActionKind, ...(title ? { title } : {}), ...(text ? { body: text } : {}), ...(directoryId ? { directoryId } : {}), ...(files ? { files } : {}), ...(expectedBranch ? { expectedBranch } : {}) };
+    const selection = body.filesByDirectory;
+    if (selection !== undefined && (typeof selection !== "object" || selection === null || Array.isArray(selection))) throw new Error("Seleção de arquivos inválida.");
+    const filesByDirectory = selection === undefined ? undefined : Object.fromEntries(Object.entries(selection).map(([id, paths]) => [id, arrayOfStrings(paths, "filesByDirectory")]));
+    const input = { kind: kind as OutboundActionKind, ...(title ? { title } : {}), ...(text ? { body: text } : {}), ...(directoryId ? { directoryId } : {}), ...(files ? { files } : {}), ...(filesByDirectory ? { filesByDirectory } : {}), ...(expectedBranch ? { expectedBranch } : {}) };
     // `confirmed`: the operator pressed the button of the review screen; record and run in one step.
     if (body.confirmed === true) {
       const done = await actions.requestAndRun(taskActionsMatch[1], input);
