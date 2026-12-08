@@ -72,10 +72,12 @@ export class AcpClient {
     editDecision?: (tool: acp.ToolCallUpdate, roots: readonly string[], policy: EditPolicy, managedRoots?: readonly string[]) => ScopedEditDecision;
   }) {}
 
-  async inspect(cwd: string, sessionId?: string, timeoutMs?: number): Promise<AcpSessionInfo> {
+  async inspect(cwd: string, sessionId?: string, timeoutMs?: number, tools?: "deny"): Promise<AcpSessionInfo> {
+    if (tools === "deny" && !this.deps.supportsToolDenial) throw new Error("Este provedor não oferece sessão sem ferramentas.");
+    const request = { cwd, prompt: "", ...(tools ? { tools } : {}), ...(sessionId ? { sessionId } : {}), ...(timeoutMs ? { timeoutMs } : {}) };
     let modeOptions: acp.SessionConfigOption[] | undefined;
-    return this.withConnection({ cwd, prompt: "", ...(sessionId ? { sessionId } : {}), ...(timeoutMs ? { timeoutMs } : {}) }, async (agent, state, setActiveSession) => {
-      const session = await openSession(agent, state.capabilities, cwd, sessionId, [], this.deps.sessionMeta?.({ cwd, prompt: "" }));
+    return this.withConnection(request, async (agent, state, setActiveSession) => {
+      const session = await openSession(agent, state.capabilities, cwd, sessionId, [], this.deps.sessionMeta?.(request));
       setActiveSession(session.sessionId);
       try {
         modeOptions = undefined;
@@ -96,6 +98,9 @@ export class AcpClient {
     if (request.tools === "read" && !this.deps.supportsToolDenial) {
       return { provider: this.provider, status: "error", response: "", durationMs: 0, error: "Este provedor não oferece sessão somente leitura." };
     }
+    if (request.acceptModel && !request.model) {
+      return { provider: this.provider, status: "error", response: "", durationMs: 0, error: "A política exige um modelo ACP explícito." };
+    }
     const startedAt = Date.now();
     let sessionId: string | undefined;
     const response = new ResponseText();
@@ -109,7 +114,7 @@ export class AcpClient {
         if (request.images?.length && state.capabilities.promptCapabilities?.image !== true) {
           throw new Error("O agente selecionado não recebe imagens. Tente um agente compatível ou envie somente texto.");
         }
-        const session = await openSession(agent, state.capabilities, request.cwd, request.sessionId, request.additionalDirectories, this.deps.sessionMeta?.(request));
+        const session = await openSession(agent, state.capabilities, request.cwd, request.sessionId, request.additionalDirectories, this.deps.sessionMeta?.(request), request.systemPrompt);
         sessionId = session.sessionId;
         setActiveSession(sessionId);
         modeOptions = undefined;
@@ -117,8 +122,12 @@ export class AcpClient {
         let options = ready.configOptions ?? [];
         if (request.model) {
           const model = options.find((item) => item.type === "select" && (item.category === "model" || item.id === "model"));
-          if (!model || model.type !== "select" || !flattenOptions(model.options).includes(request.model)) {
+          const choice = model?.type === "select" ? flattenOptions(model.options).find((item) => item.value === request.model) : undefined;
+          if (!model || !choice) {
             throw new Error(`Modelo nao anunciado pela sessao ACP: ${request.model}`);
+          }
+          if (request.acceptModel && !request.acceptModel({ id: choice.value, name: choice.name })) {
+            throw new Error(`Modelo fora da política desta sessão ACP: ${request.model}`);
           }
           options = (await agent.request(acp.methods.agent.session.setConfigOption, {
             sessionId, configId: model.id, value: request.model
@@ -410,8 +419,8 @@ async function realPathWithinRoots(path: string, roots: string[]): Promise<boole
   } catch { return false; }
 }
 
-function flattenOptions(options: acp.SessionConfigSelectOptions): string[] {
-  return options.flatMap((item) => "value" in item ? [item.value] : item.options.map((choice) => choice.value));
+function flattenOptions(options: acp.SessionConfigSelectOptions): acp.SessionConfigSelectOption[] {
+  return options.flatMap((item) => "value" in item ? [item] : item.options);
 }
 
 function parseUsage(value: unknown): TokenUsage | undefined {
@@ -424,13 +433,18 @@ function parseUsage(value: unknown): TokenUsage | undefined {
     ...(thinking === undefined ? {} : { thinking }), ...(cacheRead === undefined ? {} : { cacheRead }), ...(total === undefined ? {} : { total }) };
 }
 
-async function openSession(agent: acp.ClientContext, capabilities: acp.AgentCapabilities, cwd: string, sessionId?: string, additionalDirectories: string[] = [], sessionMeta?: Record<string, unknown>): Promise<acp.NewSessionResponse> {
+async function openSession(agent: acp.ClientContext, capabilities: acp.AgentCapabilities, cwd: string, sessionId?: string, additionalDirectories: string[] = [], sessionMeta?: Record<string, unknown>, instructions?: string): Promise<acp.NewSessionResponse> {
   if (additionalDirectories.length && !capabilities.sessionCapabilities?.additionalDirectories) {
     throw new Error("Agente ACP nao suporta escopo com diretorios adicionais.");
   }
   const roots = additionalDirectories.length ? { additionalDirectories } : {};
   const meta = sessionMeta ? { _meta: sessionMeta } : {};
-  if (!sessionId) return agent.request(acp.methods.agent.session.new, { cwd, mcpServers: [], ...roots, ...meta });
+  if (instructions && !capabilities.sessionCapabilities?.systemPrompt?.mode?.override) {
+    throw new Error("Agente ACP não oferece substituição do prompt de sistema.");
+  }
+  const system = instructions ? { systemPrompt: { mode: "override" as const, content: [{ type: "text" as const, text: instructions }] } } : {};
+  if (!sessionId) return agent.request(acp.methods.agent.session.new, { cwd, mcpServers: [], ...roots, ...meta, ...system });
+  if (instructions) throw new Error("O prompt de sistema personalizado exige uma nova sessão ACP.");
   if (!capabilities.loadSession) throw new Error("Agente ACP nao suporta session/load.");
   const loaded = await agent.request(acp.methods.agent.session.load, { cwd, sessionId, mcpServers: [], ...roots, ...meta });
   return { ...loaded, sessionId };

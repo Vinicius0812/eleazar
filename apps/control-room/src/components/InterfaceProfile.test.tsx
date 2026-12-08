@@ -86,9 +86,10 @@ describe("Interface profile", () => {
 
   it("shows onboarding on the chat of a fresh workspace, and opens guided project setup", async () => {
     window.location.hash = "#/chat";
-    const client: Pick<ControlRoomClient, "getSnapshot" | "listConversations" | "getProviderStatuses" | "listSkills" | "listAgents"> = {
+    const client: Pick<ControlRoomClient, "getSnapshot" | "listConversations" | "getConversationSpaceSettings" | "getProviderStatuses" | "listSkills" | "listAgents"> = {
       getSnapshot: async () => ({ projects: [], tasks: [], runs: [], alerts: [], approvals: [], logs: [] }),
       listConversations: async () => [],
+      getConversationSpaceSettings: async () => ({ space: "code", defaultMode: "coordinator", model: null, activeModel: null, models: [] }),
       getProviderStatuses: async () => [],
       listSkills: async () => [],
       listAgents: async () => [],

@@ -18,7 +18,7 @@ import type { ConversationService } from "../core/conversation-service.js";
 import { maxMessageBodyBytes } from "../core/conversation-attachments.js";
 import { resolveProposalChatReferences } from "./chat-references.js";
 import { getProjectBrief, saveProjectBrief } from "../core/project-brief.js";
-import { conversationModes, type ConversationEvent, type ConversationMode } from "../core/conversations.js";
+import { conversationModes, type ConversationEvent, type ConversationMode, type ConversationSpace } from "../core/conversations.js";
 
 const uiOrigins = new Set([
   "http://127.0.0.1:5173", "http://localhost:5173",
@@ -432,13 +432,18 @@ async function route(service: ControlRoomService, executor: ControlRoomTaskExecu
 /** Proposals being turned into tasks right now; a second click on Executar is refused. */
 const startingProposals = new Set<string>();
 
+function conversationSpace(value: unknown): ConversationSpace {
+  if (value === "code" || value === "chat") return value;
+  throw Object.assign(new Error("Espaço de conversa inválido."), { statusCode: 400 });
+}
+
 /**
  * The main chat: conversations, messages (chat or coordinator), the replayable event stream and
  * the proposal cards. Returns false for any other path so the regular routes handle it.
  */
 async function routeConversations(conversations: ConversationService | undefined, executor: ControlRoomTaskExecutor | undefined, service: ControlRoomService, explorer: TaskFileExplorer, request: IncomingMessage, response: ServerResponse): Promise<boolean> {
   const url = new URL(request.url ?? "/", "http://127.0.0.1");
-  if (!url.pathname.startsWith("/api/control-room/conversations")) return false;
+  if (!url.pathname.startsWith("/api/control-room/conversations") && !url.pathname.startsWith("/api/control-room/conversation-spaces/")) return false;
   const method = request.method ?? "GET";
   assertSafeLocalRequest(request);
   setLocalCors(response, request.headers.origin);
@@ -449,12 +454,30 @@ async function routeConversations(conversations: ConversationService | undefined
   }
   if (method !== "GET" && method !== "HEAD") assertJsonMutation(request);
   if (!conversations) throw Object.assign(new Error("Chat nao configurado neste host local."), { statusCode: 404 });
+  if (method === "GET" && url.pathname === "/api/control-room/conversation-spaces/settings") {
+    const space = url.searchParams.get("space");
+    const discover = url.searchParams.get("discover") !== "false";
+    json(response, 200, space === null
+      ? await Promise.all([conversations.settings("code", false), conversations.settings("chat", discover)])
+      : await conversations.settings(conversationSpace(space), discover));
+    return true;
+  }
+  const spaceSettings = /^\/api\/control-room\/conversation-spaces\/([^/]+)\/settings$/.exec(url.pathname);
+  if (method === "POST" && spaceSettings) {
+    json(response, 200, await conversations.saveSettings(conversationSpace(spaceSettings[1]), await readBody(request)));
+    return true;
+  }
   if (url.pathname === "/api/control-room/conversations") {
-    if (method === "GET") { json(response, 200, conversations.list()); return true; }
+    if (method === "GET") {
+      const space = url.searchParams.get("space");
+      json(response, 200, conversations.list(space === null ? undefined : conversationSpace(space)));
+      return true;
+    }
     if (method === "POST") {
       const body = await readBody(request);
       const title = optionalString(body, "title"); const projectId = optionalString(body, "projectId");
-      json(response, 201, conversations.create({ ...(title ? { title } : {}), ...(projectId ? { projectId } : {}) }));
+      json(response, 201, conversations.create({ ...(title ? { title } : {}), ...(projectId ? { projectId } : {}),
+        ...(body.space === undefined ? {} : { space: conversationSpace(body.space) }) }));
       return true;
     }
   }
@@ -474,7 +497,7 @@ async function routeConversations(conversations: ConversationService | undefined
   if (method !== "POST") { json(response, 404, { error: "Rota nao encontrada." }); return true; }
   const body = await readBody(request, action === "messages/context" ? maxMessageBodyBytes : undefined);
   if (action === "messages" || action === "messages/context") {
-    const mode = optionalString(body, "mode") ?? "chat";
+    const mode = body.mode === undefined ? conversations.defaultMode(id) : body.mode;
     if (!conversationModes.includes(mode as ConversationMode)) throw new Error("Modo de conversa invalido.");
     json(response, 202, await conversations.sendInput(id, typeof body.text === "string" ? body.text : "", mode as ConversationMode, body));
     return true;

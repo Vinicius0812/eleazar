@@ -1,6 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import Database from "better-sqlite3";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -67,6 +68,72 @@ async function store() {
 const settled = (service: ConversationService, id: string) => vi.waitFor(() => expect(service.isActive(id)).toBe(false));
 
 describe("ConversationService", () => {
+  it("keeps Chat isolated and uses the configured Haiku with a dedicated system prompt", async () => {
+    const db = await store();
+    const models = vi.fn(async () => [{ id: "sonnet", name: "Sonnet" }, { id: "haiku", name: "Haiku" }, { id: "fast", name: "Claude Haiku 4.5" }]);
+    const respond = vi.fn(async (turn: ConversationTurn) => {
+      turn.onText("Olá");
+      return { text: redirectMarker, model: turn.model!, provider: "claude", usage: { total: 13 } };
+    });
+    const readCatalog = vi.fn(() => catalog);
+    const workspace = vi.fn(() => null);
+    const autoDelegate = vi.fn(async () => []);
+    const service = new ConversationService(db, { models, respond }, { catalog: readCatalog, workspace, autoDelegate });
+    const chat = service.create({ space: "chat" });
+    const code = service.create();
+    expect(service.list("chat")).toEqual([chat]);
+    expect(service.list("code")).toEqual([code]);
+    expect(await service.settings("chat")).toMatchObject({ defaultMode: "general", activeModel: "haiku", models: [{ id: "haiku" }, { id: "fast" }] });
+    await expect(service.saveSettings("chat", { model: "sonnet" })).rejects.toMatchObject({ statusCode: 400 });
+    await expect(service.saveSettings("chat", { defaultMode: "coordinator" })).rejects.toMatchObject({ statusCode: 400 });
+    await service.saveSettings("chat", { model: "fast" });
+    await service.saveSettings("code", { model: "sonnet", defaultMode: "chat" });
+    expect(db.getConversationSpaceSettings("chat")).toEqual({ space: "chat", model: "fast", defaultMode: "general" });
+    expect(db.getConversationSpaceSettings("code")).toEqual({ space: "code", model: "sonnet", defaultMode: "chat" });
+    expect(() => service.send(chat.id, "Altere", "coordinator")).toThrow("Modo incompatível");
+    expect(() => service.send(code.id, "Olá", "general")).toThrow("Modo incompatível");
+    await expect(service.sendInput(chat.id, "Olá", "general", { references: [] })).rejects.toMatchObject({ statusCode: 400 });
+
+    service.send(chat.id, "Olá", "general");
+    await settled(service, chat.id);
+    expect(respond.mock.calls[0]?.[0]).toMatchObject({ mode: "general", model: "fast", workspace: null, systemPrompt: expect.stringContaining("assistente de conversa geral") });
+    expect(respond.mock.calls[0]?.[0].prompt).not.toMatch(/Catálogo|Projetos cadastrados|p1|ELEAZAR:COORDENADOR/);
+    expect(service.get(chat.id).messages.at(-1)).toMatchObject({ kind: "text", status: "done", content: redirectMarker, proposals: [], model: "fast", provider: "claude", usage: { total: 13 } });
+    expect(service.events(chat.id)).toContainEqual(expect.objectContaining({ kind: "chunk", payload: expect.objectContaining({ text: "Olá" }) }));
+    expect(readCatalog).not.toHaveBeenCalled();
+    expect(workspace).not.toHaveBeenCalled();
+    expect(autoDelegate).not.toHaveBeenCalled();
+
+    models.mockResolvedValue([{ id: "sonnet", name: "Sonnet" }]);
+    service.send(chat.id, "Outra", "general");
+    await settled(service, chat.id);
+    expect(service.get(chat.id).messages.at(-1)).toMatchObject({ status: "failed", error: expect.stringContaining("Haiku") });
+    expect(respond).toHaveBeenCalledTimes(1);
+    service.send(code.id, "Proponha uma tarefa", "coordinator");
+    await settled(service, code.id);
+    expect(respond.mock.calls[1]?.[0]).toMatchObject({ model: "sonnet", prompt: expect.stringContaining("Responda SOMENTE com um objeto JSON") });
+    expect(respond.mock.calls[1]?.[0].systemPrompt).toBeUndefined();
+    db.close();
+  });
+
+  it("retains legacy conversations as Code and persists space settings across reopening", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "eleazar-legacy-chat-"));
+    temporaryDirectories.push(directory);
+    const path = join(directory, "control-room.sqlite");
+    const legacy = new Database(path);
+    legacy.exec(`CREATE TABLE conversations (id TEXT PRIMARY KEY, title TEXT NOT NULL, project_id TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+      INSERT INTO conversations VALUES ('legacy', 'Antiga', NULL, '2026-01-01', '2026-01-01')`);
+    legacy.close();
+    const db = new SqliteControlRoomStore(path);
+    expect(db.getConversation("legacy")).toMatchObject({ title: "Antiga", space: "code" });
+    db.saveConversationSpaceSettings({ space: "chat", model: "haiku", defaultMode: "general" }, "2026-01-01");
+    db.close();
+    const reopened = new SqliteControlRoomStore(path);
+    expect(reopened.getConversationSpaceSettings("chat")).toEqual({ space: "chat", model: "haiku", defaultMode: "general" });
+    expect(reopened.getConversationSpaceSettings("code")).toBeNull();
+    reopened.close();
+  });
+
   it("streams a read-only chat answer, persists it and offers the coordinator when the agent asks for it", async () => {
     const db = await store();
     const agent = new FakeAgent((turn) => turn.mode === "chat" && turn.prompt.includes("rode os testes") ? `Isso pede comandos.\n${redirectMarker}` : turn.mode === "chat" ? "O login fica em auth.ts." : JSON.stringify({ reply: "Proponho uma tarefa.", proposals: [{ projectId: "p1", title: "Rodar testes", prompt: "Rode os testes", agent: "auto" }] }));
@@ -131,9 +198,12 @@ describe("AcpConversationAgent", () => {
     const signal = new AbortController().signal;
     await agent.respond({ mode: "chat", prompt: "p", workspace: { cwd: process.cwd(), additionalDirectories: ["x"] }, signal, onText: (text) => chunks.push(text) });
     await agent.respond({ mode: "coordinator", prompt: "p", workspace: null, signal, onText: () => undefined });
+    await agent.respond({ mode: "general", prompt: "p", systemPrompt: "Assistente geral", model: "haiku", workspace: { cwd: process.cwd(), additionalDirectories: ["x"] }, signal, onText: () => undefined });
     expect(requests[0]).toMatchObject({ cwd: process.cwd(), additionalDirectories: ["x"], tools: "read" });
     expect(requests[1]).toMatchObject({ tools: "deny", additionalDirectories: [] });
     expect(requests[1]!.cwd).not.toBe(process.cwd());
+    expect(requests[2]).toMatchObject({ model: "haiku", systemPrompt: "Assistente geral", tools: "deny", additionalDirectories: [] });
+    expect(requests[2]!.cwd).not.toBe(process.cwd());
     expect(chunks).toEqual(["olá"]);
     expect(await new AcpConversationAgent(() => undefined).respond({ mode: "chat", prompt: "p", workspace: null, signal, onText: () => undefined })).toMatchObject({ error: expect.stringContaining("não está registrado") });
   });
@@ -176,7 +246,9 @@ describe("Conversation API", () => {
     const route: RouteDecision = { taskKind: "planning", selected: "claude", candidates: [{ provider: "claude", score: 1, reasons: ["teste"], health: { provider: "claude", available: true, authenticated: true, detail: "ok" } }] };
     const runner: ControlRoomTaskRunner = { router: { route: async () => route }, run: async () => ({ route, result: { provider: "claude", status: "success", response: "Feito.", durationMs: 1 } }) };
     const executor = new ControlRoomTaskExecutor(service, runner, acpRegistry());
-    const conversations = createConversationService(db, service, acpRegistry(), agent);
+    const conversations = createConversationService(db, service, acpRegistry(), Object.assign(agent, {
+      models: async () => [{ id: "haiku", name: "Haiku" }, { id: "sonnet", name: "Sonnet" }]
+    }));
     const server = createControlRoomServer(service, executor, undefined, undefined, undefined, undefined, undefined, undefined, conversations);
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     try {
@@ -184,6 +256,16 @@ describe("Conversation API", () => {
       if (!address || typeof address === "string") throw new Error("Endereço local indisponível");
       const base = `http://127.0.0.1:${address.port}/api/control-room/conversations`;
       const post = (path: string, body: object) => fetch(`${base}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+      const chatResponse = await post("", { space: "chat" });
+      expect(chatResponse.status).toBe(201);
+      const general = await chatResponse.json() as { id: string };
+      await expect((await fetch(`${base}?space=chat`)).json()).resolves.toEqual([expect.objectContaining({ id: general.id, space: "chat" })]);
+      expect((await post(`/${general.id}/messages`, { text: "Faça uma tarefa", mode: "coordinator" })).status).toBe(400);
+      const settingsUrl = new URL("../conversation-spaces/chat/settings", `${base}/`);
+      const save = (model: string) => fetch(settingsUrl, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model }) });
+      expect((await save("sonnet")).status).toBe(400);
+      expect((await save("haiku")).status).toBe(200);
+      await expect((await fetch(new URL("../conversation-spaces/settings?space=chat", `${base}/`))).json()).resolves.toMatchObject({ space: "chat", model: "haiku", defaultMode: "general" });
       const conversation = await (await post("", {})).json() as { id: string };
       expect((await post(`/${conversation.id}/messages`, { text: "Integre", mode: "magic" })).status).toBe(400);
       expect((await post(`/${conversation.id}/messages`, { text: "Integre", mode: "coordinator" })).status).toBe(202);

@@ -14,20 +14,28 @@ import { useConversation } from "./useConversation.js";
 import { submitOnShortcut } from "./TaskComposer.js";
 import { placeTask } from "../services/board.js";
 import { taskStatusLabel } from "../services/labels.js";
-import type { ControlRoomClient, Conversation, ConversationMessage, ConversationMode, ConversationSendContext, Project, ProviderStatus, Run, Task, TaskOutboundAction, TaskProposal, TaskPullRequest } from "../services/contracts.js";
+import type { ControlRoomClient, Conversation, ConversationMessage, ConversationMode, ConversationSendContext, ConversationSpace, ConversationSpaceSettings, Project, ProviderStatus, Run, Task, TaskOutboundAction, TaskProposal, TaskPullRequest } from "../services/contracts.js";
 
 /** `#/chat` (new conversation) or `#/chat/:id`; the start page `#/` is the chat too. */
-export function chatRoute(hash: string): { conversationId: string | null } | null {
+export function chatRoute(hash: string): { conversationId: string | null; space?: ConversationSpace } | null {
   const [section, id, ...rest] = hash.replace(/^#\/?/, "").split("?")[0]!.split("/");
   if (!section) return { conversationId: null };
   if (section !== "chat" || rest.length) return null;
-  if (!id) return { conversationId: null };
+  if (!id) {
+    const space = new URLSearchParams(hash.split("?")[1]).get("space");
+    return { conversationId: null, ...(space === "chat" || space === "code" ? { space } : {}) };
+  }
   try { return { conversationId: decodeURIComponent(id) }; } catch { return null; }
 }
 export const chatHash = (conversationId: string) => `#/chat/${encodeURIComponent(conversationId)}`;
+export function preferredChatHash(): string {
+  try { if (window.localStorage.getItem("eleazar.chatSpace") === "chat") return "#/chat?space=chat"; } catch { /* storage may be disabled */ }
+  return "#/chat";
+}
 type ImageDelivery = { imageIds: string[]; provider: string };
 type DraftContext = { key: string; files: File[]; references: ChatReference[]; projectId: string | null };
-const draftKey = (conversationId: string | null, projectId: string | null) => `eleazar.chatDraft:${JSON.stringify([projectId, conversationId])}`;
+const draftKey = (conversationId: string | null, projectId: string | null, space: ConversationSpace) =>
+  `eleazar.chatDraft:${JSON.stringify(space === "chat" ? [projectId, conversationId, space] : [projectId, conversationId])}`;
 function readDraft(key: string): string {
   try { return window.sessionStorage.getItem(key) ?? ""; } catch { return ""; }
 }
@@ -48,13 +56,14 @@ export interface ChatFacts {
  * The start screen: talk to the coordinator, which proposes tasks you confirm on cards, or switch on
  * "Conversa" to ask about the code without creating anything (the agent only reads files).
  */
-export function ChatPage({ client, conversationId, facts, busy, projectId = null, onExecute, onAdjust, onError, onMissingTasks }: {
+export function ChatPage({ client, conversationId, facts, busy, projectId = null, requestedSpace, onExecute, onAdjust, onError, onMissingTasks }: {
   client: ControlRoomClient;
   conversationId: string | null;
   facts: ChatFacts;
   busy: boolean;
   /** A chat opened from a project page keeps that project in its context. */
   projectId?: string | null;
+  requestedSpace?: ConversationSpace | undefined;
   onExecute(conversationId: string, proposal: TaskProposal, options?: ImageDelivery): void;
   onMissingTasks?(): void;
   onAdjust(conversationId: string, proposal: TaskProposal): void;
@@ -66,7 +75,11 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
   const listToggle = useRef<HTMLButtonElement>(null);
   const [listVersion, setListVersion] = useState(0);
   const chat = useConversation(client, conversationId);
-  const key = draftKey(conversationId, projectId);
+  const current = conversations.find((item) => item.id === conversationId) ?? chat.conversation;
+  const space = projectId ? "code" : current?.space ?? requestedSpace ?? (preferredChatHash().includes("?") ? "chat" : "code");
+  const knownSpace = !conversationId || Boolean(current) || Boolean(projectId);
+  const general = space === "chat";
+  const key = draftKey(conversationId, projectId, space);
   const [draft, setDraft] = useState(() => ({ key, text: readDraft(key) }));
   const text = draft.key === key ? draft.text : readDraft(key);
   const [draftContexts, setDraftContexts] = useState<DraftContext[]>([]);
@@ -78,11 +91,35 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
   const textarea = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const pendingConversation = useRef<{ key: string; projectId: string | null; id: string } | null>(null);
-  const [mode, setMode] = useState<ConversationMode>("coordinator");
+  const [codeMode, setMode] = useState<ConversationMode | null>(null);
+  const [settings, setSettings] = useState<ConversationSpaceSettings | null>(null);
+  const [settingsError, setSettingsError] = useState("");
+  const [showSettings, setShowSettings] = useState(false);
+  const [savingSettings, setSavingSettings] = useState(false);
+  const activeSettings = settings?.space === space ? settings : null;
+  const mode = general ? "general" : codeMode ?? activeSettings?.defaultMode ?? "coordinator";
+  const settingsReady = Boolean(activeSettings);
   const [sending, setSending] = useState(false);
   const [recovering, setRecovering] = useState(false);
   const [keptChatting, setKeptChatting] = useState<string[]>([]);
   const end = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!projectId && knownSpace) {
+      try { window.localStorage.setItem("eleazar.chatSpace", space); } catch { /* storage may be disabled */ }
+    }
+  }, [projectId, knownSpace, space]);
+
+  useEffect(() => {
+    if (!knownSpace) return;
+    let alive = true;
+    setSettingsError("");
+    client.getConversationSpaceSettings(space, general || showSettings).then(
+      (value) => { if (alive) setSettings(value); },
+      (error: unknown) => { if (alive) setSettingsError(error instanceof Error ? error.message : "Não foi possível carregar os modelos."); }
+    );
+    return () => { alive = false; };
+  }, [client, space, general, showSettings, knownSpace]);
 
   useEffect(() => {
     let alive = true;
@@ -100,10 +137,11 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
     return () => window.removeEventListener("keydown", onEscape);
   }, [listOpen]);
 
-  const current = conversations.find((item) => item.id === conversationId);
-  const selectedProjectId = projectId ?? (conversationId ? current?.projectId ?? null : context.projectId);
+  const selectedProjectId = general ? null : projectId ?? (conversationId ? current?.projectId ?? null : context.projectId);
   const pinned = facts.projects.find((project) => project.id === selectedProjectId);
-  const visible = conversations.filter((item) => !projectId || item.projectId === projectId);
+  const visible = conversations.filter((item) => (item.space ?? "code") === space && (!projectId || item.projectId === projectId));
+  const chatBlocked = general && (!activeSettings?.activeModel || Boolean(settingsError));
+  const newHref = projectId ? `#/projects/${encodeURIComponent(projectId)}/chat` : general ? "#/chat?space=chat" : "#/chat";
   const lastAnswer = chat.messages.at(-1);
   const previousMessage = chat.messages.at(-2);
   const recoverable = lastAnswer?.role === "assistant" && lastAnswer.status === "failed" &&
@@ -141,7 +179,7 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
   async function send(event?: FormEvent) {
     event?.preventDefault();
     const message = text.trim();
-    if ((!message && !files.length) || sending || chat.active) return;
+    if ((!message && !files.length) || sending || chat.active || chatBlocked || savingSettings || !knownSpace) return;
     const startHash = window.location.hash;
     setSending(true);
     try {
@@ -150,14 +188,14 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
         const pending = pendingConversation.current;
         if (pending?.key === key && pending.projectId === selectedProjectId) id = pending.id;
         else {
-          id = (await client.createConversation(selectedProjectId ? { projectId: selectedProjectId } : {})).id;
+          id = (await client.createConversation(general ? { space } : selectedProjectId ? { projectId: selectedProjectId } : {})).id;
           pendingConversation.current = { key, projectId: selectedProjectId, id };
         }
       }
       const extra: ConversationSendContext = {};
       if (files.length) extra.images = await Promise.all(files.map(readChatImage));
-      if (context.references.length) extra.references = context.references;
-      if (brief && brief.projectId === selectedProjectId) extra.projectBriefRevision = brief.revision;
+      if (!general && context.references.length) extra.references = context.references;
+      if (!general && brief && brief.projectId === selectedProjectId) extra.projectBriefRevision = brief.revision;
       if (Object.keys(extra).length) await client.sendConversationMessage(id, message, mode, extra);
       else await client.sendConversationMessage(id, message, mode);
       updateText("");
@@ -181,7 +219,7 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
     await act(async () => {
       await client.deleteConversation(conversation.id);
       setListVersion((value) => value + 1);
-      if (conversation.id === conversationId) window.location.hash = projectId ? `/projects/${encodeURIComponent(projectId)}/chat` : "/chat";
+      if (conversation.id === conversationId) window.location.hash = newHref;
     });
   }
 
@@ -200,7 +238,7 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
       if (window.location.hash !== hash) return;
       updateText(message.content);
       setDraftContext({ ...context, files: restored, references: message.references ?? [] });
-      setMode(message.mode);
+      if (message.mode !== "general") setMode(message.mode);
       textarea.current?.focus();
     } catch (error) {
       if (window.location.hash === hash) setAttachmentError(error instanceof Error ? error.message : "Não foi possível recuperar o rascunho.");
@@ -213,13 +251,24 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
     listToggle.current?.focus();
   }
 
+  function saveSettings(input: Partial<Pick<ConversationSpaceSettings, "model" | "defaultMode">>) {
+    setSavingSettings(true);
+    void act(async () => {
+      try {
+        const saved = await client.saveConversationSpaceSettings(space, input);
+        setSettings((current) => input.model === undefined && current?.space === space ? { ...saved, models: current.models } : saved);
+        if (input.defaultMode) setMode(null);
+      } finally { setSavingSettings(false); }
+    });
+  }
+
   return (
     <section className="chat-page" aria-label="Chat">
       <button type="button" className="secondary chat-list-toggle" ref={listToggle} aria-expanded={listOpen} aria-controls={listId} onClick={() => setListOpen((open) => !open)}>
         <MessageCircle size={15} aria-hidden="true" /> Conversas <ChevronDown size={14} aria-hidden="true" />
       </button>
       <aside id={listId} className={`chat-list${listOpen ? " is-open" : ""}`} aria-label="Conversas" hidden={!listOpen}>
-        <a className="secondary chat-new" href={projectId ? `#/projects/${encodeURIComponent(projectId)}/chat` : "#/chat"} onClick={closeCompactList}><Plus size={15} aria-hidden="true" /> Nova conversa</a>
+        <a className="secondary chat-new" href={newHref} onClick={closeCompactList}><Plus size={15} aria-hidden="true" /> Nova conversa</a>
         <ul>
           {visible.map((item) => (
             <li key={item.id} className={item.id === conversationId ? "active" : ""}>
@@ -231,17 +280,43 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
         </ul>
       </aside>
       <div className="chat-main">
-        {conversationId && <header className="chat-heading">
-          <h1 id="chat-title" tabIndex={-1}>{current?.title ?? "Conversa"}</h1>
-        </header>}
+        <header className="chat-header">
+          <div className="chat-heading">
+            {!projectId && <div className="chat-mode-group" role="group" aria-label="Espaço de conversa">
+              <button type="button" className={`chat-mode ${!general ? "on" : ""}`} aria-pressed={!general} disabled={sending || savingSettings} onClick={() => { if (general) window.location.hash = "/chat?space=code"; }}>Code</button>
+              <button type="button" className={`chat-mode ${general ? "on" : ""}`} aria-pressed={general} disabled={sending || savingSettings} onClick={() => { if (!general) window.location.hash = "/chat?space=chat"; }}>Chat</button>
+            </div>}
+            {general && <Select aria-label="Modelo do Chat" size="compact"
+              value={activeSettings?.activeModel ?? ""} disabled={savingSettings || !activeSettings?.models.length}
+              placeholder={settingsReady ? "Modelo econômico indisponível" : "Consultando modelos…"}
+              options={(activeSettings?.models ?? []).map(({ id, name }) => ({ value: id, label: name }))}
+              onChange={(model) => saveSettings({ model })} />}
+            {general && !settingsError && settingsReady && chatBlocked && <p className="chat-note">Selecione um Haiku anunciado pelo Claude Code para conversar.</p>}
+            {!general && <details open={showSettings} onToggle={(event) => setShowSettings(event.currentTarget.open)}>
+              <summary>Modelo do Code · {activeSettings?.activeModel ?? "Padrão do Claude Code"}</summary>
+              {showSettings && <>
+                <Select aria-label="Modelo do Code" size="compact" value={activeSettings?.model ?? ""} disabled={savingSettings || !settingsReady}
+                  options={[{ value: "", label: "Padrão do provedor" }, ...(activeSettings?.models ?? []).map(({ id, name }) => ({ value: id, label: name }))]}
+                  onChange={(model) => saveSettings({ model: model || null })} />
+                <Select aria-label="Modo padrão do Code" size="compact" value={activeSettings?.defaultMode ?? "coordinator"} disabled={savingSettings || !settingsReady}
+                  options={[{ value: "coordinator", label: "Propor tarefas" }, { value: "chat", label: "Perguntar sobre o projeto" }]}
+                  onChange={(defaultMode) => saveSettings({ defaultMode })} />
+              </>}
+            </details>}
+            {settingsError && (general || showSettings) && <p role="alert" className="chat-note">{settingsError}</p>}
+          </div>
+          {conversationId && <div className="chat-heading">
+            <h1 id="chat-title" tabIndex={-1}>{current?.title ?? "Conversa"}</h1>
+          </div>}
+        </header>
         <div className="chat-messages" aria-live="polite">
           {!conversationId && !chat.messages.length && (
             <div className="chat-empty">
               <span className="chat-empty-mark" aria-hidden="true"><Bot size={28} /></span>
               <strong>Eleazar</strong>
-              <h1 id="chat-title" tabIndex={-1}>O que vamos construir?</h1>
-              <p>Descreva uma mudança ou pergunte sobre seu projeto. Escolha o modo antes de enviar.</p>
-              <a className="text-button" href="#/tasks/new"><ClipboardList size={14} aria-hidden="true" /> Preferir o formulário: Tarefa detalhada</a>
+              <h1 id="chat-title" tabIndex={-1}>{general ? "Sobre o que vamos conversar?" : "O que vamos construir?"}</h1>
+              {!general && <><p>Descreva uma mudança ou pergunte sobre seu projeto. Escolha o modo antes de enviar.</p>
+              <a className="text-button" href="#/tasks/new"><ClipboardList size={14} aria-hidden="true" /> Preferir o formulário: Tarefa detalhada</a></>}
             </div>
           )}
           {chat.loading && <p className="chat-note">Carregando a conversa…</p>}
@@ -271,14 +346,14 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
               }
               submitOnShortcut(event);
             }}
-            onChange={(event) => { updateText(event.target.value); setMention(chatMention(event.target.value, event.target.selectionStart)); }}
-            onClick={(event) => setMention(chatMention(event.currentTarget.value, event.currentTarget.selectionStart))}
+            onChange={(event) => { updateText(event.target.value); if (!general) setMention(chatMention(event.target.value, event.target.selectionStart)); }}
+            onClick={(event) => { if (!general) setMention(chatMention(event.currentTarget.value, event.currentTarget.selectionStart)); }}
             onPaste={(event) => {
               const pasted = Array.from(event.clipboardData.files ?? []).filter((file) => file.type.startsWith("image/"));
               if (!pasted.length) pasted.push(...Array.from(event.clipboardData.items ?? []).filter((item) => item.kind === "file" && item.type.startsWith("image/")).flatMap((item) => item.getAsFile() ?? []));
               if (pasted.length) { event.preventDefault(); addFiles(pasted); }
             }}
-            placeholder={mode === "chat" ? "O que você quer entender sobre o projeto?" : "O que você quer mudar? Você também pode colar uma imagem."} />
+            placeholder={general ? "Escreva sua mensagem…" : mode === "chat" ? "O que você quer entender sobre o projeto?" : "O que você quer mudar? Você também pode colar uma imagem."} />
           {files.length > 0 && <ul className="chat-image-list" aria-label="Imagens para enviar">{files.map((file, index) =>
             <ChatImagePreview key={`${index}-${file.name}-${file.lastModified}`} file={file} disabled={sending} onRemove={() => {
               setDraftContext({ ...context, files: files.filter((_, i) => i !== index) });
@@ -289,33 +364,35 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
             onChange={(event) => { addFiles(Array.from(event.target.files ?? [])); event.target.value = ""; }} />
           {pinned && <ProjectBriefPicker key={pinned.id} client={client} projectId={pinned.id} selection={brief} onSelectionChange={setBrief} />}
           <div className="chat-composer-footer">
-            <ChatReferences key={key} client={client} project={pinned ?? null} value={context.references} onChange={(references) => setDraftContext({ ...context, references })} query={mention?.query ?? null}
-              onMentionDismiss={(selected) => {
-                if (mention && selected) {
-                  updateText(text.slice(0, mention.start) + text.slice(mention.end));
-                  textarea.current?.focus();
-                  requestAnimationFrame(() => textarea.current?.setSelectionRange(mention.start, mention.start));
-                }
-                setMention(null);
-              }} onAttachImage={() => fileInput.current?.click()} />
-            <ChatProjectChip client={client} projects={facts.projects} project={pinned ?? null} disabled={sending}
-              locked={Boolean(conversationId || projectId || chat.messages.length)} imagesHint={files.length > 0}
-              newConversationHref={conversationId && pinned ? `#/projects/${encodeURIComponent(pinned.id)}/chat` : null}
-              onChange={(next) => {
-                setBrief(null);
-                setDraftContext({ ...context, projectId: next, references: context.references.filter((item) => !("projectId" in item)) });
-              }} />
-            <div className="chat-mode-group" role="group" aria-label="Modo da mensagem">
-              <button type="button" className={`chat-mode ${mode === "coordinator" ? "on" : ""}`} aria-pressed={mode === "coordinator"} onClick={() => setMode("coordinator")}>Propor tarefas</button>
-              <button type="button" className={`chat-mode ${mode === "chat" ? "on" : ""}`} aria-pressed={mode === "chat"} onClick={() => setMode("chat")}>Perguntar sobre o projeto</button>
-            </div>
+            {general ? <button type="button" className="secondary" onClick={() => fileInput.current?.click()}>Anexar imagem</button> : <>
+              <ChatReferences key={key} client={client} project={pinned ?? null} value={context.references} onChange={(references) => setDraftContext({ ...context, references })} query={mention?.query ?? null}
+                onMentionDismiss={(selected) => {
+                  if (mention && selected) {
+                    updateText(text.slice(0, mention.start) + text.slice(mention.end));
+                    textarea.current?.focus();
+                    requestAnimationFrame(() => textarea.current?.setSelectionRange(mention.start, mention.start));
+                  }
+                  setMention(null);
+                }} onAttachImage={() => fileInput.current?.click()} />
+              <ChatProjectChip client={client} projects={facts.projects} project={pinned ?? null} disabled={sending}
+                locked={Boolean(conversationId || projectId || chat.messages.length)} imagesHint={files.length > 0}
+                newConversationHref={conversationId && pinned ? `#/projects/${encodeURIComponent(pinned.id)}/chat` : null}
+                onChange={(next) => {
+                  setBrief(null);
+                  setDraftContext({ ...context, projectId: next, references: context.references.filter((item) => !("projectId" in item)) });
+                }} />
+              <div className="chat-mode-group" role="group" aria-label="Modo da mensagem">
+                <button type="button" className={`chat-mode ${mode === "coordinator" ? "on" : ""}`} aria-pressed={mode === "coordinator"} onClick={() => setMode("coordinator")}>Propor tarefas</button>
+                <button type="button" className={`chat-mode ${mode === "chat" ? "on" : ""}`} aria-pressed={mode === "chat"} onClick={() => setMode("chat")}>Perguntar sobre o projeto</button>
+              </div>
+            </>}
             {chat.active && conversationId
               ? <button type="button" className="secondary chat-send" onClick={() => void act(() => client.cancelConversation(conversationId))}><Square size={14} aria-hidden="true" /> Parar</button>
-              : <button className="primary chat-send" aria-keyshortcuts="Control+Enter" title="Enviar (Ctrl+Enter)" disabled={sending || (!text.trim() && !files.length)}>
+              : <button className="primary chat-send" aria-keyshortcuts="Control+Enter" title="Enviar (Ctrl+Enter)" disabled={sending || savingSettings || chatBlocked || !knownSpace || (!text.trim() && !files.length)}>
                 <ArrowUp size={16} aria-hidden="true" /> {sending ? "Enviando…" : "Enviar"}<kbd className="chat-send-shortcut" aria-hidden="true">Ctrl ↵</kbd>
               </button>}
           </div>
-          <p className="chat-composer-hint">{composerHint({ mode, pinned: pinned ?? null, projects: facts.projects, extraContext: Boolean(files.length || context.references.length || brief) })}</p>
+          {!general && <p className="chat-composer-hint">{composerHint({ mode, pinned: pinned ?? null, projects: facts.projects, extraContext: Boolean(files.length || context.references.length || brief) })}</p>}
         </form>
       </div>
     </section>
@@ -391,17 +468,18 @@ function ChatMessage({ message, facts, busy, permissions, keptChatting, imageUrl
       </article>
     );
   }
-  const who = message.mode === "chat" ? "Assistente" : "Coordenador";
+  const who = message.mode === "coordinator" ? "Coordenador" : "Assistente";
   const sources = facts.tasks.filter((task) => message.briefSourceTaskIds?.includes(task.id));
   return (
     <article className={`chat-message from-agent mode-${message.mode}`} aria-label={`Resposta do ${who.toLocaleLowerCase()}`}>
       <span className="chat-author"><Bot size={14} aria-hidden="true" /> {who}</span>
       {message.content && <AgentMarkdown>{message.content}</AgentMarkdown>}
+      {message.model && <p className="chat-note">{message.model}{message.usage?.total !== undefined && ` · ${message.usage.total.toLocaleString("pt-BR")} tokens`}</p>}
       {sources.length > 0 && message.status === "done" && <details>
         <summary>Tarefas ligadas à memória usada</summary>
         <ul>{sources.map((task) => <li key={task.id}><a href={`#/tasks/${encodeURIComponent(task.id)}`}>{task.title}</a></li>)}</ul>
       </details>}
-      {message.status === "streaming" && <p className="chat-note" role="status">{message.mode === "chat" ? (message.content ? "Escrevendo…" : "Lendo e pensando…") : "Montando as propostas…"}</p>}
+      {message.status === "streaming" && <p className="chat-note" role="status">{message.mode === "coordinator" ? "Montando as propostas…" : message.mode === "chat" && !message.content ? "Lendo e pensando…" : "Escrevendo…"}</p>}
       {message.status === "failed" && <div className="task-failure" role="alert"><strong>A resposta não terminou</strong><p>{message.error ?? "O agente não respondeu."}</p></div>}
       {message.status === "cancelled" && <p className="chat-note">Resposta interrompida.</p>}
       {message.kind === "redirect" && !keptChatting && (

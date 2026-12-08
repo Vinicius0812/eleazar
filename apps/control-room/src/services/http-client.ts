@@ -22,6 +22,8 @@ export function createHttpControlRoomClient(baseUrl = apiBase): ControlRoomClien
   return {
     listConversations() { return request<import("./contracts.js").Conversation[]>("/conversations"); },
     createConversation(input = {}) { return request<import("./contracts.js").Conversation>("/conversations", { method: "POST", body: JSON.stringify(input) }); },
+    getConversationSpaceSettings(space, discover) { return request(`/conversation-spaces/settings?space=${space}&discover=${discover}`); },
+    saveConversationSpaceSettings(space, input) { return request(`/conversation-spaces/${space}/settings`, { method: "POST", body: JSON.stringify(input) }); },
     getConversation(id) { return request<import("./contracts.js").ConversationDetail>(conversation(id)); },
     sendConversationMessage(id, text, mode, context) {
       const pending = request<Awaited<ReturnType<ControlRoomClient["sendConversationMessage"]>>>(`${conversation(id)}/messages${context ? "/context" : ""}`, { method: "POST", body: JSON.stringify({ text, mode, ...context }) });

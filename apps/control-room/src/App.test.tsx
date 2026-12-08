@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "./App.js";
-import type { AcpProvider, ControlRoomClient, ControlRoomSnapshot, Conversation, ConversationMessage, ConversationMode, ExecutionDetail, ProviderStatus } from "./services/contracts.js";
+import type { AcpProvider, ControlRoomClient, ControlRoomSnapshot, Conversation, ConversationDetail, ConversationMessage, ConversationMode, ConversationSpace, ConversationSpaceSettings, ExecutionDetail, ProviderStatus } from "./services/contracts.js";
 import { chooseOption, openOptions, selectValue } from "./test-utils/chooseOption.js";
 
 afterEach(() => {
@@ -213,7 +213,7 @@ describe("Resume", () => {
 describe("Chat", () => {
   const proposal = (over: Partial<import("./services/contracts.js").TaskProposal> = {}) => ({ id: "p1", projectId: "project-1", targetDirectoryId: "directory-1", directoryIds: ["directory-1"], title: "Corrigir login", prompt: "Corrija o login.", agent: "claude", status: "proposed" as const, taskId: null, ...over });
   const answer = (over: Partial<ConversationMessage>): ConversationMessage => ({ id: "a1", conversationId: "c1", role: "assistant", mode: "coordinator", kind: "text", content: "", proposals: [], status: "done", error: null, createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z", ...over });
-  const detail = (messages: ConversationMessage[]) => ({ conversation: { id: "c1", title: "Login", projectId: null, createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" }, messages, active: false, lastEventId: "c1:4" });
+  const detail = (messages: ConversationMessage[]): ConversationDetail => ({ conversation: { id: "c1", title: "Login", space: "code", projectId: null, createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" }, messages, active: false, lastEventId: "c1:4" });
 
   it("sends to the coordinator by default and offers an explicit read-only mode", async () => {
     const controlled = client();
@@ -232,6 +232,35 @@ describe("Chat", () => {
     expect(screen.getByText(/^Só leitura/)).toBeInTheDocument();
     await user.type(screen.getByRole("textbox", { name: "Mensagem" }), "Onde fica o login?{Control>}{Enter}{/Control}");
     await waitFor(() => expect(send).toHaveBeenLastCalledWith("c1", "Onde fica o login?", "chat"));
+  });
+
+  it("switches spaces, keeps their drafts separate and sends general messages only in Chat", async () => {
+    const controlled = client();
+    const code = await controlled.createConversation({ title: "Conversa de código" });
+    const create = vi.spyOn(controlled, "createConversation");
+    const send = vi.spyOn(controlled, "sendConversationMessage");
+    const save = vi.spyOn(controlled, "saveConversationSpaceSettings");
+    const user = userEvent.setup();
+    render(<App client={controlled} />);
+    await user.type(await screen.findByRole("textbox", { name: "Mensagem" }), "Rascunho Code");
+    await user.click(screen.getByRole("button", { name: "Chat" }));
+    const picker = await screen.findByRole("combobox", { name: "Modelo do Chat" });
+    await waitFor(() => expect(picker).toHaveTextContent("Haiku"));
+    await chooseOption(user, picker, "Haiku 4.5");
+    expect(save).toHaveBeenCalledWith("chat", { model: "haiku-4-5" });
+    await waitFor(() => expect(picker).toHaveTextContent("Haiku 4.5"));
+    expect(screen.queryByRole("button", { name: "Propor tarefas" })).not.toBeInTheDocument();
+    expect(document.querySelector(`a[href="#/chat/${code.id}"]`)).toBeNull();
+    const textbox = screen.getByRole("textbox", { name: "Mensagem" });
+    expect(textbox).toHaveValue("");
+    await user.type(textbox, "Olá");
+    await user.click(screen.getByRole("button", { name: "Enviar" }));
+    await waitFor(() => expect(send).toHaveBeenCalledWith("c2", "Olá", "general"));
+    expect(create).toHaveBeenCalledWith({ space: "chat" });
+    expect(await screen.findByText("Resposta da conversa.")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Code" }));
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Mensagem" })).toHaveValue("Rascunho Code"));
+    expect(screen.getByRole("button", { name: "Propor tarefas" })).toBeInTheDocument();
   });
 
   it("pastes images locally, keeps the draft after an upload error, and retries without creating a second chat", async () => {
@@ -1410,19 +1439,27 @@ function client(): ControlRoomClient {
     searchProjectFiles: async (_project, _directory, query) => ({ root: explorerRoot, query, paths: [], truncated: false }) };
 }
 /** In-memory chat: a conversation whose stream stays open until the page closes it. */
-function conversationClient(): Pick<ControlRoomClient, "listConversations" | "createConversation" | "getConversation" | "sendConversationMessage" | "streamConversationEvents" | "cancelConversation" | "deleteConversation" | "redirectConversation" | "executeProposal" | "dismissProposal" | "linkProposal"> {
+function conversationClient(): Pick<ControlRoomClient, "listConversations" | "createConversation" | "getConversation" | "getConversationSpaceSettings" | "saveConversationSpaceSettings" | "sendConversationMessage" | "streamConversationEvents" | "cancelConversation" | "deleteConversation" | "redirectConversation" | "executeProposal" | "dismissProposal" | "linkProposal"> {
   const at = "2026-01-01T00:00:00.000Z";
   const conversations: Conversation[] = [];
+  const settings: Record<ConversationSpace, ConversationSpaceSettings> = {
+    code: { space: "code", defaultMode: "coordinator", model: null, activeModel: null, models: [] },
+    chat: { space: "chat", defaultMode: "general", model: null, activeModel: "haiku", models: [{ id: "haiku", name: "Haiku" }, { id: "haiku-4-5", name: "Haiku 4.5" }] }
+  };
   const messages: ConversationMessage[] = [];
   const message = (conversationId: string, role: "user" | "assistant", mode: ConversationMode, content: string): ConversationMessage =>
     ({ id: `m${messages.length + 1}`, conversationId, role, mode, kind: "text", content, proposals: [], status: "done", error: null, createdAt: at, updatedAt: at });
   return {
     listConversations: async () => [...conversations],
-    createConversation: async (input = {}) => { const created = { id: `c${conversations.length + 1}`, title: "Nova conversa", projectId: input.projectId ?? null, createdAt: at, updatedAt: at }; conversations.push(created); return created; },
-    getConversation: async (id) => ({ conversation: conversations.find((item) => item.id === id) ?? { id, title: "Conversa", projectId: null, createdAt: at, updatedAt: at }, messages: messages.filter((item) => item.conversationId === id), active: false, lastEventId: null }),
+    createConversation: async (input = {}) => { const created: Conversation = { id: `c${conversations.length + 1}`, title: input.title ?? "Nova conversa", space: input.space ?? "code", projectId: input.projectId ?? null, createdAt: at, updatedAt: at }; conversations.push(created); return created; },
+    getConversation: async (id) => ({ conversation: conversations.find((item) => item.id === id) ?? { id, title: "Conversa", space: "code", projectId: null, createdAt: at, updatedAt: at }, messages: messages.filter((item) => item.conversationId === id), active: false, lastEventId: null }),
+    getConversationSpaceSettings: async (space) => settings[space],
+    saveConversationSpaceSettings: async (space, input) => (settings[space] = {
+      ...settings[space], ...input, activeModel: input.model ?? settings[space].activeModel
+    }),
     sendConversationMessage: async (id, text, mode) => {
       const user = message(id, "user", mode, text); messages.push(user);
-      const assistant = message(id, "assistant", mode, mode === "chat" ? "Resposta da conversa." : "Sem propostas."); messages.push(assistant);
+      const assistant = message(id, "assistant", mode, mode === "coordinator" ? "Sem propostas." : "Resposta da conversa."); messages.push(assistant);
       return { user, assistant };
     },
     streamConversationEvents: (_id, options) => new Promise<void>((resolve) => options.signal.addEventListener("abort", () => resolve())),

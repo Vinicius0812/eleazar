@@ -9,6 +9,7 @@ import { CodexAcpClient } from "../src/adapters/codex-acp.js";
 import { ControlRoomTaskExecutor, type ControlRoomTaskRunner } from "../src/control-room/task-executor.js";
 import type { ControlRoomService } from "../src/core/control-room-service.js";
 import { acpRegistry } from "./helpers.js";
+import { isEconomicalConversationModel } from "../src/core/conversations.js";
 
 // Test seam: before the real process termination, optionally wait (bounded) for a report file that the fixture
 // writes after it receives the client's response to a permission request. That proves the late traffic was
@@ -43,6 +44,13 @@ function client(entry = entryPath) {
 }
 
 describe("Claude ACP stdio", () => {
+  it("sends the general instructions as a system override and confirms Haiku before prompting", async () => {
+    const request = { cwd: process.cwd(), prompt: "GENERAL_FIXTURE", systemPrompt: "Assistente geral", tools: "deny" as const, acceptModel: isEconomicalConversationModel };
+    const result = await client().run({ ...request, model: "haiku" });
+    expect(result).toMatchObject({ status: "success", response: "Modo geral" });
+    expect(await client().run({ ...request, model: "sonnet" })).toMatchObject({ status: "error", response: "", error: expect.stringContaining("fora da política") });
+  });
+
   it("transmits a synthetic PNG only when the runtime advertises vision, never falling back to text", async () => {
     const images = [{ mimeType: "image/png" as const, data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jZWQAAAAASUVORK5CYII=" }];
     const run = (entry?: string) => client(entry).run({ cwd: process.cwd(), prompt: "IMAGE_FIXTURE", tools: "deny", images });

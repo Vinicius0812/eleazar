@@ -6,14 +6,30 @@
 
 import type { AgentImage, ConversationAttachment, ConversationImage } from "./conversation-attachments.js";
 import type { ChatReference } from "./chat-reference-types.js";
+import type { TokenUsage } from "./contracts.js";
 
 /** "chat" only reads files and never creates tasks; "coordinator" proposes tasks and never runs them. */
-export type ConversationMode = "chat" | "coordinator";
-export const conversationModes: readonly ConversationMode[] = ["chat", "coordinator"];
+export type ConversationMode = "chat" | "coordinator" | "general";
+export const conversationModes: readonly ConversationMode[] = ["chat", "coordinator", "general"];
+export type ConversationSpace = "code" | "chat";
+export interface ConversationSpaceSettings {
+  space: ConversationSpace;
+  model: string | null;
+  defaultMode: ConversationMode;
+}
+
+export function modeInSpace(space: ConversationSpace, mode: unknown): mode is ConversationMode {
+  return space === "chat" ? mode === "general" : mode === "chat" || mode === "coordinator";
+}
+
+export function isEconomicalConversationModel({ id, name }: { id: string; name: string }): boolean {
+  return /\bhaiku\b/i.test(id) || /\bhaiku\b/i.test(name);
+}
 
 export interface Conversation {
   id: string;
   title: string;
+  space: ConversationSpace;
   /** Set for a chat opened from a project page: the project is pinned in the context. */
   projectId: string | null;
   createdAt: string;
@@ -60,6 +76,9 @@ export interface ConversationMessage {
   contextRequiresReview?: boolean;
   /** UI links for the explicitly included brief. Never forwarded to the external model. */
   briefSourceTaskIds?: string[];
+  model?: string;
+  provider?: string;
+  usage?: TokenUsage;
 }
 
 export type ConversationEventKind = "message" | "chunk" | "updated";
@@ -77,6 +96,8 @@ export interface ConversationStore {
   createConversation(conversation: Conversation): void;
   getConversation(id: string): Conversation | null;
   listConversations(): Conversation[];
+  getConversationSpaceSettings(space: ConversationSpace): ConversationSpaceSettings | null;
+  saveConversationSpaceSettings(settings: ConversationSpaceSettings, at: string): void;
   updateConversation(conversation: Conversation): void;
   deleteConversation(id: string): void;
   saveConversationMessage(message: ConversationMessage): void;
@@ -105,6 +126,8 @@ export interface ConversationWorkspace { cwd: string; additionalDirectories: str
 export interface ConversationTurn {
   mode: ConversationMode;
   prompt: string;
+  systemPrompt?: string;
+  model?: string;
   images?: readonly AgentImage[];
   workspace: ConversationWorkspace | null;
   signal: AbortSignal;
@@ -114,7 +137,15 @@ export interface ConversationTurn {
 
 /** The agent that answers the main chat. Implementations must never write files or run commands. */
 export interface ConversationAgent {
-  respond(turn: ConversationTurn): Promise<{ text: string; error?: string }>;
+  models?(space: ConversationSpace): Promise<Array<{ id: string; name: string }>>;
+  respond(turn: ConversationTurn): Promise<{ text: string; error?: string; model?: string; provider?: string; usage?: TokenUsage }>;
+}
+
+export function generalChatPrompt(text: string, previous: readonly ConversationMessage[]): { systemPrompt: string; prompt: string } {
+  return {
+    systemPrompt: "Você é um assistente de conversa geral. Responda em português do Brasil, em texto ou Markdown. Você não tem acesso a arquivos, comandos nem internet.",
+    prompt: ["Conversa até aqui:", history(previous), "", "Nova mensagem do usuário:", text].join("\n")
+  };
 }
 
 /** Marker the chat agent ends its answer with when the request needs the coordinator. */

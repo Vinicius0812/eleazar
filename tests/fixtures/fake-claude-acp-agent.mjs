@@ -13,8 +13,9 @@ let buffer = "";
 let permissionId = 100;
 let pending;
 let policyTurn;
+let generalSystemPrompt;
 const models = { id: "model", name: "Model", category: "model", type: "select", currentValue: "sonnet",
-  options: [{ value: "sonnet", name: "Sonnet" }, { value: "opus", name: "Opus" }] };
+  options: [{ value: "sonnet", name: "Sonnet" }, { value: "opus", name: "Opus" }, { value: "haiku", name: "Haiku" }] };
 const modes = { currentModeId: "auto", availableModes: [{ id: "auto", name: "Auto" }, { id: "default", name: "Manual" }] };
 function modeOption() { return { id: "mode", name: "Mode", category: "mode", type: "select", currentValue: modes.currentModeId,
   options: [{ value: "auto", name: "Auto" }, { value: "default", name: "Manual" }] }; }
@@ -59,7 +60,7 @@ function handle(message) {
   if (id === 900 && !method) { prePermission = message.result?.outcome?.outcome; return; }
   if (id === 901 && !method) { writeReport("late-report.json", message.result?.outcome?.outcome); return; }
   if (method === "initialize") return send({ id, result: { protocolVersion: params.protocolVersion, agentInfo: { name: "fake-claude" },
-    agentCapabilities: { loadSession: true, sessionCapabilities: { close: {}, additionalDirectories: {} }, ...(process.env.FAKE_CLAUDE_IMAGES === "1" ? { promptCapabilities: { image: true } } : {}) } } });
+    agentCapabilities: { loadSession: true, sessionCapabilities: { close: {}, additionalDirectories: {}, systemPrompt: { mode: { override: {} } } }, ...(process.env.FAKE_CLAUDE_IMAGES === "1" ? { promptCapabilities: { image: true } } : {}) } } });
   if (method === "session/new" || method === "session/load") {
     if (params.sessionId === "simulate-startup-error") return send({ id, error: { code: -32603,
       message: "Claude Code nao conseguiu iniciar.", data: { startupFailureReason: "sandbox_required_unavailable" } } });
@@ -75,6 +76,7 @@ function handle(message) {
       return send({ id, error: { code: -32602, message: "Unsafe Claude policy" } });
     }
     if (method === "session/load" && params.sessionId === "replay-session") replayHistory(params.sessionId);
+    generalSystemPrompt = params.systemPrompt;
     return send({ id, result: { sessionId: params.sessionId ?? "claude-session", modes, configOptions: [models, modeOption()] } });
   }
   if (method === "session/set_mode") {
@@ -86,6 +88,13 @@ function handle(message) {
   if (method === "session/set_config_option") { models.currentValue = params.value; return send({ id, result: { configOptions: [models, modeOption()] } }); }
   if (method === "session/close") return send({ id, result: {} });
   if (method === "session/prompt") {
+    if (params.prompt[0].text === "GENERAL_FIXTURE") {
+      if (generalSystemPrompt?.mode !== "override" || generalSystemPrompt.content?.[0]?.text !== "Assistente geral" || models.currentValue !== "haiku") {
+        return send({ id, error: { code: -32602, message: "General chat system prompt or model missing" } });
+      }
+      send({ method: "session/update", params: { sessionId: params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Modo geral" } } } });
+      return send({ id, result: { stopReason: "end_turn" } });
+    }
     if (params.prompt[0].text === "IMAGE_FIXTURE") {
       const image = params.prompt[1];
       if (params.prompt.length !== 2 || image?.type !== "image" || image.mimeType !== "image/png" || !image.data.startsWith("iVBORw0KGgo")) {

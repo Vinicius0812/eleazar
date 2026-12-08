@@ -3534,7 +3534,9 @@ body { font-size: 16px; line-height: 1.5; }
 .chat-composer-footer { gap: 10px; }
 .chat-composer-footer > button:last-child { min-height: var(--control-height); padding: 0 14px; border-radius: var(--control-radius); font-size: var(--type-support); font-weight: 700; }
 .chat-page:has(.chat-empty) { height: calc(100dvh - 115px); min-height: 0; }
-.chat-main:has(.chat-empty) { grid-template-rows: minmax(0, 1fr) auto; gap: 10px; }
+.chat-main:has(.chat-empty) { gap: 10px; }
+.chat-header { display: grid; gap: 12px; min-width: 0; }
+.chat-header details summary { cursor: pointer; }
 .chat-messages:has(.chat-empty) { align-content: safe center; padding-block: 0 4px; }
 @media (max-width: 500px) {
   /* Short screens: the mark and the brand line give way to the question and the composer. */

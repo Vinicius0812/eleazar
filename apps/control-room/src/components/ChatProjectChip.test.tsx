@@ -13,8 +13,9 @@ const projects = [projectOf("p1", "Eleazar"), projectOf("p2", "Portal do cliente
 const facts = (list: Project[] = projects): ChatFacts => ({ projects: list, providers: [], tasks: [], actions: [], pullRequests: [], runs: [] });
 const message: ConversationMessage = { id: "m1", conversationId: "c1", role: "user", mode: "coordinator", content: "Oi", status: "done", kind: "text",
   proposals: [], error: null, createdAt: at, updatedAt: at };
-const conversation: Conversation = { id: "c1", projectId: "p2", title: "Ajustes", createdAt: at, updatedAt: at };
+const conversation: Conversation = { id: "c1", space: "code", projectId: "p2", title: "Ajustes", createdAt: at, updatedAt: at };
 const client = {
+  getConversationSpaceSettings: async () => ({ space: "code", defaultMode: "coordinator", model: null, activeModel: null, models: [] }),
   listConversations: async () => [conversation],
   getConversation: async () => ({ conversation, messages: [message], lastEventId: null }),
   streamConversationEvents: () => new Promise<void>(() => undefined),

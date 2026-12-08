@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 
-import type { ControlRoomClient, ConversationEvent, ConversationMessage } from "../services/contracts.js";
+import type { ControlRoomClient, Conversation, ConversationEvent, ConversationMessage } from "../services/contracts.js";
 
 const reconnectMs = 1_500;
 
@@ -22,13 +22,14 @@ export function applyConversationEvent(messages: ConversationMessage[], event: C
  */
 export function useConversation(client: ControlRoomClient, conversationId: string | null) {
   const [messages, setMessages] = useState<ConversationMessage[]>([]);
+  const [conversation, setConversation] = useState<Conversation | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [version, setVersion] = useState(0);
 
   useEffect(() => {
     setMessages([]); setError("");
-    if (!conversationId) return;
+    if (!conversationId) { setLoading(false); return; }
     let alive = true;
     const controller = new AbortController();
     let lastId: string | undefined;
@@ -38,6 +39,7 @@ export function useConversation(client: ControlRoomClient, conversationId: strin
       try {
         const detail = await client.getConversation(conversationId);
         if (!alive) return;
+        setConversation(detail.conversation);
         setMessages(detail.messages);
         lastId = detail.lastEventId ?? undefined;
       } catch (reason) {
@@ -61,6 +63,8 @@ export function useConversation(client: ControlRoomClient, conversationId: strin
   }, [client, conversationId, version]);
 
   const reload = useCallback(() => setVersion((value) => value + 1), []);
-  const active = messages.some((message) => message.status === "streaming");
-  return { messages, loading, error, active, reload };
+  const opened = conversation?.id === conversationId ? conversation : null;
+  const visibleMessages = opened ? messages : [];
+  const active = visibleMessages.some((message) => message.status === "streaming");
+  return { conversation: opened, messages: visibleMessages, loading, error, active, reload };
 }

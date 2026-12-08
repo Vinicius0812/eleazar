@@ -68,7 +68,7 @@ import { TaskSidePanel } from "./components/TaskSidePanel.js";
 import { SkillsPage } from "./components/SkillsPage.js";
 import { SettingsPage } from "./components/SettingsPage.js";
 import { InterfaceWelcome, WorkspaceGuide, useInterfacePreference, type InterfacePreference } from "./components/InterfaceProfile.js";
-import { ChatPage, chatHash, chatRoute } from "./components/ChatPage.js";
+import { ChatPage, chatHash, chatRoute, preferredChatHash } from "./components/ChatPage.js";
 import { AgentsPage } from "./components/AgentsPage.js";
 import { CatalogImportDialog } from "./components/CatalogImportDialog.js";
 import { TaskFollowUp } from "./components/TaskFollowUp.js";
@@ -691,8 +691,13 @@ export function App({ client }: { client: ControlRoomClient }) {
   const pageTitle: Record<Exclude<PageRoute, "not-found">, [string, string]> = {
     chat: ["Chat", ""], settings: ["Configurações", "Agentes, perfis, skills e a própria interface."], overview: ["Chat", ""], inbox: ["Precisa de você", "Tudo o que espera uma decisão sua, em todos os projetos: permissões, pastas, entregas e erros."], skills: ["Skills", "Instruções reutilizáveis que qualquer agente pode seguir."], agents: ["Perfis", "Função, instruções e skills que acompanham o pedido, qualquer que seja o agente."], projects: ["Projetos", "Cadastre e acompanhe as pastas do workspace."], tasks: ["Fila de tarefas", "Priorize, execute e acompanhe o próximo trabalho."], executions: ["Histórico", "Cada rodada de um agente numa tarefa, com o resultado."], approvals: ["Precisa de você", ""], providers: ["Agentes", "Conecte a sua conta em cada agente e escolha quem participa do Automático."], logs: ["Histórico", "Registros recentes do núcleo local."]
   };
+  const newConversationHash = () => {
+    const space = projectView?.section === "chat" ? "code" : chatView?.space;
+    return space ? `#/chat?space=${space}` : preferredChatHash();
+  };
   const commandItems: CommandItem[] = [
-    { id: "action-new-conversation", group: "Ações", label: "Nova conversa", hint: "N", keywords: "chat coordenador pedido", icon: Plus, run: () => { window.location.hash = "/chat"; } },
+    { id: "action-new-conversation", group: "Ações", label: "Nova conversa", hint: "N", keywords: "chat coordenador pedido", icon: Plus, run: () => { window.location.hash = newConversationHash(); } },
+    { id: "action-new-general-chat", group: "Ações", label: "Nova conversa (Chat)", keywords: "chat geral", icon: Plus, run: () => { window.location.hash = "/chat?space=chat"; } },
     { id: "action-new-task", group: "Ações", label: "Tarefa detalhada", hint: "Formulário completo", keywords: "nova tarefa formulario", icon: ListTodo, run: () => { window.location.hash = "/tasks/new"; } },
     { id: "page-inbox", group: "Ir para", label: "Precisa de você", hint: inbox.length ? `${inbox.length} item(ns)` : undefined, keywords: "aprovacoes permissoes", icon: Inbox, run: () => navigate("inbox") },
     { id: "action-new-project", group: "Ações", label: "Cadastrar projeto", hint: "Adicionar pastas do workspace", icon: FolderGit2, run: () => open({ kind: "project" }) },
@@ -734,7 +739,7 @@ export function App({ client }: { client: ControlRoomClient }) {
     switch (action) {
       case "help": setShortcutsOpen(true); break;
       case "palette": setPaletteOpen(true); break;
-      case "new-task": window.location.hash = "/chat"; break;
+      case "new-task": window.location.hash = newConversationHash(); break;
       case "go-chat": navigate("chat"); break;
       case "go-settings": navigate("settings"); break;
       case "go-inbox": navigate("inbox"); break;
@@ -775,7 +780,7 @@ export function App({ client }: { client: ControlRoomClient }) {
           </a>
           <button className="sidebar-toggle" type="button" aria-label={collapsed ? "Expandir menu" : "Recolher menu"} aria-expanded={!collapsed} onClick={() => (narrow ? setNarrowCollapsed : setDesktopCollapsed)((value) => !value)}>{collapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}</button>
         </div>
-        <a className="sidebar-new" href="#/chat" aria-label="Nova conversa" aria-current={chatView && !chatView.conversationId ? "page" : undefined} title="Nova conversa">
+        <a className="sidebar-new" href={newConversationHash()} aria-label="Nova conversa" aria-current={chatView && !chatView.conversationId ? "page" : undefined} title="Nova conversa">
           <Plus size={19} aria-hidden="true" />
           <span>Nova conversa</span>
         </a>
@@ -881,7 +886,7 @@ export function App({ client }: { client: ControlRoomClient }) {
                {data && !chatView.conversationId && !interfacePreference && !projects.length && <InterfaceWelcome onSave={finishWelcome} onSkip={finishWelcome} />}
                {data && !chatView.conversationId && interfacePreference?.mode === "guided" && <WorkspaceGuide projects={projects} providers={providers}
                  providersLoading={providersLoading} providersError={providersError} onAddProject={() => open({ kind: "project" })} />}
-               <ChatPage client={client} conversationId={chatView.conversationId} busy={busy}
+               <ChatPage client={client} conversationId={chatView.conversationId} requestedSpace={chatView.space} busy={busy}
                  facts={{ projects, tasks, runs: data?.runs ?? [], actions: data?.actions ?? [], pullRequests: data?.pullRequests ?? [], providers }}
                  onExecute={executeProposal} onAdjust={adjustProposal} onError={setError} onMissingTasks={refreshSession} />
              </section>

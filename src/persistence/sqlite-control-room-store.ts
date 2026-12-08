@@ -25,7 +25,7 @@ import type {
 } from "../core/control-room.js";
 import type { ProviderPreferences } from "../core/contracts.js";
 import type { ProjectBrief } from "../core/project-brief.js";
-import type { Conversation, ConversationEvent, ConversationEventKind, ConversationMessage, ConversationStore, TaskProposal } from "../core/conversations.js";
+import type { Conversation, ConversationEvent, ConversationEventKind, ConversationMessage, ConversationSpace, ConversationSpaceSettings, ConversationStore, TaskProposal } from "../core/conversations.js";
 import type { ConversationImage, ImageMime } from "../core/conversation-attachments.js";
 import { prunePrivateImages, readPrivateImage, removePrivateImage, writePrivateImage } from "./private-image-files.js";
 
@@ -654,6 +654,12 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
       CREATE TABLE IF NOT EXISTS conversation_events (conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, sequence INTEGER NOT NULL,
         kind TEXT NOT NULL, payload_json TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY(conversation_id, sequence));
     `);
+    this.#db.exec(`CREATE TABLE IF NOT EXISTS conversation_space_settings (
+      space TEXT PRIMARY KEY, model TEXT, default_mode TEXT NOT NULL, updated_at TEXT NOT NULL)`);
+    this.#addColumnIfMissing("conversations", "space", "TEXT NOT NULL DEFAULT 'code'");
+    this.#addColumnIfMissing("conversation_messages", "model", "TEXT");
+    this.#addColumnIfMissing("conversation_messages", "provider", "TEXT");
+    this.#addColumnIfMissing("conversation_messages", "usage_json", "TEXT");
     this.#addColumnIfMissing("projects", "isolation", "TEXT NOT NULL DEFAULT 'worktree'");
     this.#addColumnIfMissing("conversation_messages", "context_json", "TEXT NOT NULL DEFAULT '{}'");
     this.#addColumnIfMissing("projects", "auto_delegate", "INTEGER NOT NULL DEFAULT 0");
@@ -746,7 +752,14 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
   }
 
   createConversation(conversation: Conversation): void {
-    this.#db.prepare("INSERT INTO conversations (id, title, project_id, created_at, updated_at) VALUES (@id, @title, @projectId, @createdAt, @updatedAt)").run(conversation);
+    this.#db.prepare("INSERT INTO conversations (id, title, project_id, space, created_at, updated_at) VALUES (@id, @title, @projectId, @space, @createdAt, @updatedAt)").run(conversation);
+  }
+  getConversationSpaceSettings(space: ConversationSpace): ConversationSpaceSettings | null {
+    return this.#db.prepare("SELECT space, model, default_mode AS defaultMode FROM conversation_space_settings WHERE space = ?").get(space) as ConversationSpaceSettings | undefined ?? null;
+  }
+  saveConversationSpaceSettings(settings: ConversationSpaceSettings, at: string): void {
+    this.#db.prepare(`INSERT INTO conversation_space_settings (space, model, default_mode, updated_at) VALUES (@space, @model, @defaultMode, @at)
+      ON CONFLICT(space) DO UPDATE SET model = excluded.model, default_mode = excluded.default_mode, updated_at = excluded.updated_at`).run({ ...settings, at });
   }
   getConversation(id: string): Conversation | null { return mapConversation(this.#db.prepare("SELECT * FROM conversations WHERE id = ?").get(id)); }
   listConversations(): Conversation[] {
@@ -769,11 +782,13 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
     }
   }
   saveConversationMessage(message: ConversationMessage): void {
-    this.#db.prepare(`INSERT INTO conversation_messages (id, conversation_id, role, mode, kind, content, proposals_json, status, error, created_at, updated_at, context_json)
-      VALUES (@id, @conversationId, @role, @mode, @kind, @content, @proposalsJson, @status, @error, @createdAt, @updatedAt, @contextJson)
+    this.#db.prepare(`INSERT INTO conversation_messages (id, conversation_id, role, mode, kind, content, proposals_json, status, error, created_at, updated_at, context_json, model, provider, usage_json)
+      VALUES (@id, @conversationId, @role, @mode, @kind, @content, @proposalsJson, @status, @error, @createdAt, @updatedAt, @contextJson, @model, @provider, @usageJson)
       ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, content = excluded.content, proposals_json = excluded.proposals_json,
-        status = excluded.status, error = excluded.error, updated_at = excluded.updated_at, context_json = excluded.context_json`)
+        status = excluded.status, error = excluded.error, updated_at = excluded.updated_at, context_json = excluded.context_json,
+        model = excluded.model, provider = excluded.provider, usage_json = excluded.usage_json`)
       .run({ id: message.id, conversationId: message.conversationId, role: message.role, mode: message.mode, kind: message.kind, content: message.content,
+        model: message.model ?? null, provider: message.provider ?? null, usageJson: message.usage ? JSON.stringify(message.usage) : null,
         proposalsJson: JSON.stringify(message.proposals), contextJson: JSON.stringify({ attachments: message.attachments, references: message.references, contextRequiresReview: message.contextRequiresReview, briefSourceTaskIds: message.briefSourceTaskIds }), status: message.status, error: message.error, createdAt: message.createdAt, updatedAt: message.updatedAt });
   }
   saveConversationMessageWithImages(message: ConversationMessage, images: ConversationImage[]): void {
@@ -835,7 +850,7 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
     return this.#db.prepare("UPDATE conversation_messages SET status = 'failed', error = ?, updated_at = ? WHERE status = 'streaming'").run(reason, at).changes;
   }
 
-  #addColumnIfMissing(table: "projects" | "tasks" | "executions" | "task_transitions" | "provider_settings" | "conversation_messages", column: string, definition: string): void {
+  #addColumnIfMissing(table: "projects" | "tasks" | "executions" | "task_transitions" | "provider_settings" | "conversations" | "conversation_messages", column: string, definition: string): void {
     const columns = this.#db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
     if (!columns.some((item) => item.name === column)) this.#db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
   }
@@ -850,6 +865,7 @@ function mapConversation(row: unknown): Conversation | null {
   if (!row) return null;
   const item = row as Row;
   return { id: stringValue(item, "id"), title: stringValue(item, "title"), projectId: nullableString(item, "project_id"),
+    space: stringValue(item, "space") as ConversationSpace,
     createdAt: stringValue(item, "created_at"), updatedAt: stringValue(item, "updated_at") };
 }
 function mapConversationMessage(row: unknown): ConversationMessage | null {
@@ -865,10 +881,13 @@ function mapConversationMessage(row: unknown): ConversationMessage | null {
     if (Array.isArray(parsed?.briefSourceTaskIds) && parsed.briefSourceTaskIds.length) context.briefSourceTaskIds = parsed.briefSourceTaskIds;
   } catch { /* older messages have no context */ }
   try { const parsed: unknown = JSON.parse(stringValue(item, "proposals_json")); if (Array.isArray(parsed)) proposals = parsed as TaskProposal[]; } catch { proposals = []; }
+  const usage = parseUsage(nullableString(item, "usage_json"));
   return { id: stringValue(item, "id"), conversationId: stringValue(item, "conversation_id"), role: stringValue(item, "role") as ConversationMessage["role"],
     mode: stringValue(item, "mode") as ConversationMessage["mode"], kind: stringValue(item, "kind") as ConversationMessage["kind"], content: stringValue(item, "content"),
     proposals, status: stringValue(item, "status") as ConversationMessage["status"], error: nullableString(item, "error"),
-    createdAt: stringValue(item, "created_at"), updatedAt: stringValue(item, "updated_at"), ...context };
+    createdAt: stringValue(item, "created_at"), updatedAt: stringValue(item, "updated_at"), ...context,
+    ...(typeof item.model === "string" ? { model: item.model } : {}),
+    ...(typeof item.provider === "string" ? { provider: item.provider } : {}), ...(usage ? { usage } : {}) };
 }
 function mapProject(row: unknown, directories: LocalProjectDirectory[]): LocalProject | null {
   if (!row) return null; const item = row as Row;

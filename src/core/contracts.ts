@@ -100,8 +100,11 @@ export interface AgentRunRequest {
    */
   tools?: "deny" | "read";
   prompt: string;
+  systemPrompt?: string;
   cwd: string;
   model?: string;
+  /** Optional policy for the model announced by the actual execution session. */
+  acceptModel?(model: { id: string; name: string }): boolean;
   sessionId?: string;
   additionalDirectories?: string[];
   taskKind?: TaskKind;
@@ -152,7 +155,7 @@ export interface AgentAdapter {
   /** Last verification still valid for the current executable. */
   lastVerification?(): AgentVerification | null;
   /** Models and settings announced for a folder. Only agents with selectable sessions implement it. */
-  catalog?(cwd: string): Promise<ProviderCatalog>;
+  catalog?(cwd: string, tools?: "deny"): Promise<ProviderCatalog>;
 }
 
 export interface ProviderCatalog {

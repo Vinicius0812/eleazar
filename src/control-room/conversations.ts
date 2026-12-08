@@ -15,6 +15,7 @@ import { resolveChatReferences } from "./chat-references.js";
 export function createConversationService(store: ConversationStore, service: ControlRoomService, registry: ProviderRegistry, agent: ConversationAgent, executor?: ControlRoomTaskExecutor): ConversationService {
   return new ConversationService(store, agent, {
     catalog: () => conversationCatalog(service, registry),
+    codeModel: () => registry.preferences("claude").defaultModel,
     workspace: (projectId) => conversationWorkspace(service, projectId),
     briefContext: (projectId, revision) => {
       const brief = readProjectBriefSelection(service.store, projectId, revision);

@@ -64,8 +64,8 @@ export class AcpAgentAdapter implements AgentAdapter {
     return this.#verifying;
   }
 
-  async catalog(cwd: string): Promise<ProviderCatalog> {
-    return toProviderCatalog(await this.deps.client.inspect(cwd), this.deps.catalogPolicy);
+  async catalog(cwd: string, tools?: "deny"): Promise<ProviderCatalog> {
+    return toProviderCatalog(await this.deps.client.inspect(cwd, undefined, undefined, tools), this.deps.catalogPolicy);
   }
 
   async #verify(force: boolean): Promise<AgentVerification> {

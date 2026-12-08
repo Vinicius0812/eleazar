@@ -126,8 +126,10 @@ export interface TerminalStreamOptions { afterId?: string | undefined; signal: A
 export type { CommitSuggestion } from "../../../../src/core/commit-message.js";
 
 /** Main chat (mirror of src/core/conversations.ts). "chat" only reads files; "coordinator" proposes tasks. */
-export type ConversationMode = "chat" | "coordinator";
-export interface Conversation { id: string; title: string; projectId: string | null; createdAt: string; updatedAt: string; }
+export type ConversationMode = "chat" | "coordinator" | "general";
+export type ConversationSpace = "code" | "chat";
+export interface ConversationSpaceSettings { space: ConversationSpace; model: string | null; defaultMode: ConversationMode; activeModel: string | null; models: Array<{ id: string; name: string }>; }
+export interface Conversation { id: string; title: string; space: ConversationSpace; projectId: string | null; createdAt: string; updatedAt: string; }
 export type ConversationImageType = "image/png" | "image/jpeg" | "image/webp";
 export interface ConversationAttachment { id: string; name: string; mimeType: ConversationImageType; size: number }
 export interface ConversationSendContext {
@@ -136,14 +138,16 @@ export interface ConversationSendContext {
   projectBriefRevision?: string;
 }
 export interface TaskProposal { id: string; projectId: string; targetDirectoryId: string; directoryIds: string[]; title: string; prompt: string; agent: string; status: "proposed" | "executed" | "dismissed"; taskId: string | null; attachments?: ConversationAttachment[]; references?: import("./chat-reference-types.js").ChatReference[]; }
-export interface ConversationMessage { id: string; conversationId: string; role: "user" | "assistant"; mode: ConversationMode; kind: "text" | "proposals" | "redirect"; content: string; proposals: TaskProposal[]; status: "streaming" | "done" | "failed" | "cancelled"; error: string | null; createdAt: string; updatedAt: string; attachments?: ConversationAttachment[]; references?: import("./chat-reference-types.js").ChatReference[]; briefSourceTaskIds?: string[]; }
+export interface ConversationMessage { id: string; conversationId: string; role: "user" | "assistant"; mode: ConversationMode; kind: "text" | "proposals" | "redirect"; content: string; proposals: TaskProposal[]; status: "streaming" | "done" | "failed" | "cancelled"; error: string | null; createdAt: string; updatedAt: string; attachments?: ConversationAttachment[]; references?: import("./chat-reference-types.js").ChatReference[]; briefSourceTaskIds?: string[]; model?: string; provider?: string; usage?: TokenUsage; }
 export interface ConversationDetail { conversation: Conversation; messages: ConversationMessage[]; active: boolean; lastEventId: string | null; }
 export interface ConversationEvent { conversationId: string; sequence: number; id: string; kind: "message" | "chunk" | "updated"; payload: { message?: ConversationMessage; messageId?: string; text?: string }; createdAt: string; }
 export interface ConversationStreamOptions { afterId?: string | undefined; signal: AbortSignal; onEvent(event: ConversationEvent): void; }
 export interface ProposalExecution { message: ConversationMessage; task: CreatedTask; executionError?: string; }
 export interface ControlRoomClient {
   listConversations(): Promise<Conversation[]>;
-  createConversation(input?: { title?: string; projectId?: string }): Promise<Conversation>;
+  createConversation(input?: { title?: string; projectId?: string; space?: ConversationSpace }): Promise<Conversation>;
+  getConversationSpaceSettings(space: ConversationSpace, discover: boolean): Promise<ConversationSpaceSettings>;
+  saveConversationSpaceSettings(space: ConversationSpace, input: Partial<Pick<ConversationSpaceSettings, "model" | "defaultMode">>): Promise<ConversationSpaceSettings>;
   getConversation(conversationId: string): Promise<ConversationDetail>;
   sendConversationMessage(conversationId: string, text: string, mode: ConversationMode, context?: ConversationSendContext): Promise<{ user: ConversationMessage; assistant: ConversationMessage }>;
   conversationImageUrl?(conversationId: string, imageId: string): string;

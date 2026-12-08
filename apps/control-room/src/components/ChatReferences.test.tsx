@@ -75,12 +75,13 @@ describe("chat reference picker", () => {
   it("pins the explicitly chosen project and submits @ selection as structured context", async () => {
     const user = userEvent.setup();
     window.location.hash = "#/chat";
-    const conversation: Conversation = { id: "c1", projectId: project.id, title: "Nova conversa", createdAt: at, updatedAt: at };
+    const conversation: Conversation = { id: "c1", space: "code", projectId: project.id, title: "Nova conversa", createdAt: at, updatedAt: at };
     const createConversation = vi.fn(async () => conversation);
     const message: ConversationMessage = { id: "m1", conversationId: "c1", role: "user", mode: "coordinator", content: "Veja", status: "done", kind: "text",
       proposals: [], error: null, createdAt: at, updatedAt: at };
     const sendConversationMessage = vi.fn(async () => ({ user: message, assistant: { ...message, role: "assistant" as const, id: "m2" } }));
-    const configured = { ...client, listConversations: async () => [], createConversation, sendConversationMessage } as unknown as ControlRoomClient;
+    const configured = { ...client, listConversations: async () => [], createConversation, sendConversationMessage,
+      getConversationSpaceSettings: async () => ({ space: "code", defaultMode: "coordinator", model: null, activeModel: null, models: [] }) } as unknown as ControlRoomClient;
     const onError = vi.fn();
     render(<ChatPage client={configured} conversationId={null} facts={{ projects: [project], providers: [], tasks: [], actions: [], pullRequests: [], runs: [] }}
       busy={false} onExecute={() => {}} onAdjust={() => {}} onError={onError} />);
