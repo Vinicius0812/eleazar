@@ -48,7 +48,7 @@ export interface ChatFacts {
  * The start screen: talk to the coordinator, which proposes tasks you confirm on cards, or switch on
  * "Conversa" to ask about the code without creating anything (the agent only reads files).
  */
-export function ChatPage({ client, conversationId, facts, busy, projectId = null, onExecute, onAdjust, onError }: {
+export function ChatPage({ client, conversationId, facts, busy, projectId = null, onExecute, onAdjust, onError, onMissingTasks }: {
   client: ControlRoomClient;
   conversationId: string | null;
   facts: ChatFacts;
@@ -56,6 +56,7 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
   /** A chat opened from a project page keeps that project in its context. */
   projectId?: string | null;
   onExecute(conversationId: string, proposal: TaskProposal, options?: ImageDelivery): void;
+  onMissingTasks?(): void;
   onAdjust(conversationId: string, proposal: TaskProposal): void;
   onError(message: string): void;
 }) {
@@ -110,6 +111,10 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
     ? previousMessage : null;
   // Cards follow their tasks; permissions of those tasks can be answered right on the card.
   const taskIds = new Set(chat.messages.flatMap((message) => message.proposals.map((proposal) => proposal.taskId)).filter((id): id is string => Boolean(id)));
+  const missingTaskIds = [...taskIds].filter((id) => !facts.tasks.some((task) => task.id === id)).sort().join(",");
+  useEffect(() => {
+    if (missingTaskIds) onMissingTasks?.();
+  }, [missingTaskIds, onMissingTasks]);
   const [permissionVersion, setPermissionVersion] = useState(0);
   const permissions = usePendingPermissions(client, facts.runs.filter((run) => taskIds.has(run.taskId)), facts.tasks, 3_000, permissionVersion);
 

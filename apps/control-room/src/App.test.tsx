@@ -308,6 +308,52 @@ describe("Chat", () => {
     expect(respond).toHaveBeenCalledWith("run-new", "perm-1", "ok");
   });
 
+  it("refreshes the task list when the chat links a task missing from the snapshot", async () => {
+    window.location.hash = "#/chat/c1";
+    const controlled = client();
+    const snapshot = await controlled.getSnapshot();
+    const task = { ...snapshot.tasks[0]!, id: "proposal-task", title: "Tarefa da proposta", status: "queued" as const };
+    const getSnapshot = vi.spyOn(controlled, "getSnapshot")
+      .mockResolvedValueOnce(snapshot)
+      .mockResolvedValue({ ...snapshot, tasks: [task, ...snapshot.tasks] });
+    vi.spyOn(controlled, "getConversation").mockResolvedValue(detail([answer({
+      kind: "proposals", proposals: [proposal({ status: "executed", taskId: task.id })],
+    })]));
+    const user = userEvent.setup();
+    render(<App client={controlled} />);
+    const sidebar = await screen.findByRole("navigation", { name: "Projetos e tarefas" });
+    expect(await within(sidebar).findByRole("link", { name: task.title })).toHaveAttribute("href", "#/tasks/proposal-task");
+    expect(getSnapshot).toHaveBeenCalledTimes(2);
+    await user.click(screen.getByRole("link", { name: /Abrir tarefa/ }));
+    expect(await screen.findByRole("heading", { name: task.title })).toBeInTheDocument();
+  });
+
+  it("rechecks a missing task route against the API before showing not found", async () => {
+    window.location.hash = "#/tasks/proposal-task";
+    const controlled = client();
+    const snapshot = await controlled.getSnapshot();
+    const task = { ...snapshot.tasks[0]!, id: "proposal-task", title: "Tarefa da proposta" };
+    vi.spyOn(controlled, "getSnapshot")
+      .mockResolvedValueOnce(snapshot)
+      .mockResolvedValue({ ...snapshot, tasks: [task, ...snapshot.tasks] });
+    render(<App client={controlled} />);
+    expect(await screen.findByRole("heading", { name: task.title })).toBeInTheDocument();
+  });
+
+  it("shows a creation error and keeps the proposal available", async () => {
+    window.location.hash = "#/chat/c1";
+    const controlled = client();
+    vi.spyOn(controlled, "getConversation").mockResolvedValue(detail([answer({ kind: "proposals", proposals: [proposal()] })]));
+    vi.spyOn(controlled, "executeProposal").mockRejectedValue(new Error("Pasta inválida."));
+    const user = userEvent.setup();
+    render(<App client={controlled} />);
+    const card = within(await screen.findByRole("group", { name: "Proposta: Corrigir login" }));
+    await user.click(card.getByRole("button", { name: "Executar" }));
+    expect(await screen.findByText("Pasta inválida.")).toBeInTheDocument();
+    expect(card.getByRole("button", { name: "Executar" })).toBeEnabled();
+    expect(card.queryByRole("link", { name: /Abrir tarefa/ })).toBeNull();
+  });
+
   it("opens Ajustar in the detailed form and ties the task it creates to the card", async () => {
     window.location.hash = "#/chat/c1";
     const controlled = client();

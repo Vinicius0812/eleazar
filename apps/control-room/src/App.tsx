@@ -622,6 +622,22 @@ export function App({ client }: { client: ControlRoomClient }) {
   const tasks = data?.tasks ?? [];
   const approvals = data?.approvals ?? [];
   const selectedTask = tasks.find((task) => task.id === taskRoute);
+  const missingTaskRoute = data && !selectedTask && taskRoute !== "new" ? taskRoute : null;
+  const [checkedTaskRoute, setCheckedTaskRoute] = useState<string | null>(null);
+  useEffect(() => {
+    setCheckedTaskRoute(null);
+    if (!missingTaskRoute) return;
+    let alive = true;
+    setError("");
+    client.getSnapshot().then((snapshot) => {
+      if (alive) setData(snapshot);
+    }).catch((reason) => {
+      if (alive) setError(message(reason));
+    }).finally(() => {
+      if (alive) setCheckedTaskRoute(missingTaskRoute);
+    });
+    return () => { alive = false; };
+  }, [client, missingTaskRoute]);
   const showTaskResult = selectedTask?.status === "completed" && !publishRoute && !conversationRoute;
   const selectedApproval = approvals.find((approval) => approval.taskId === selectedTask?.id);
   const taskViewHeading = useRef<HTMLHeadingElement>(null);
@@ -872,7 +888,7 @@ export function App({ client }: { client: ControlRoomClient }) {
                  providersLoading={providersLoading} providersError={providersError} onAddProject={() => open({ kind: "project" })} />}
                <ChatPage client={client} conversationId={chatView.conversationId} busy={busy}
                  facts={{ projects, tasks, runs: data?.runs ?? [], actions: data?.actions ?? [], pullRequests: data?.pullRequests ?? [], providers }}
-                 onExecute={executeProposal} onAdjust={adjustProposal} onError={setError} />
+                 onExecute={executeProposal} onAdjust={adjustProposal} onError={setError} onMissingTasks={refreshSession} />
              </section>
            ) : projectView ? (
              <section className="task-workspace project-workspace">
@@ -906,7 +922,7 @@ export function App({ client }: { client: ControlRoomClient }) {
                      terminal={<ProjectTerminal key={viewedProject.id} client={client} project={viewedProject} />}
                      chat={<ChatPage client={client} conversationId={projectView.conversationId ?? null} busy={busy} projectId={viewedProject.id}
                        facts={{ projects, tasks, runs: data?.runs ?? [], actions: data?.actions ?? [], pullRequests: data?.pullRequests ?? [], providers }}
-                       onExecute={executeProposal} onAdjust={adjustProposal} onError={setError} />} />
+                       onExecute={executeProposal} onAdjust={adjustProposal} onError={setError} onMissingTasks={refreshSession} />} />
                  : <div className="empty">Projeto não encontrado. <a className="text-button" href="#/projects">Voltar aos projetos</a></div>}
              </section>
            ) : comparisonId ? (
@@ -988,7 +1004,9 @@ export function App({ client }: { client: ControlRoomClient }) {
                    </>}
                  />
                ) : (
-                 <div className="empty">Tarefa não encontrada. <a className="text-button" href="#/tasks">Voltar à fila</a></div>
+                 !error && (checkedTaskRoute === taskRoute
+                   ? <div className="empty">Tarefa não encontrada. <a className="text-button" href="#/tasks">Voltar à fila</a></div>
+                   : <div className="loading-area page"><LoadingOverlay label="Carregando tarefa…" /></div>)
                )}
                {formError && !dialog && taskRoute !== "new" && <div className="error" role="alert">{formError}</div>}
                </div>

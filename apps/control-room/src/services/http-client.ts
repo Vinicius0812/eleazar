@@ -69,7 +69,7 @@ export function createHttpControlRoomClient(baseUrl = apiBase): ControlRoomClien
       }
     },
     async getSnapshot() {
-      const snapshot = await request<ApiSnapshot>("/snapshot");
+      const snapshot = await request<ApiSnapshot>("/snapshot", { cache: "no-store" });
       const approvals = snapshot.tasks.filter((task) => task.status === "waiting_approval" && !snapshot.executions.some((run) => isLiveExecution(task, run))).map((task): Approval => ({
         id: task.id, taskId: task.id, title: task.title,
         description: "A tarefa esta aguardando uma decisao do operador no nucleo local.",

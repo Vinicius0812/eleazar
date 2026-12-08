@@ -208,6 +208,9 @@ describe("Conversation API", () => {
       expect(body.task.directoryIds).toEqual([first!.id, second!.id]);
       expect(body.task.status).not.toBe("waiting_approval");
       expect(body.message.proposals[0]).toMatchObject({ status: "executed", taskId: body.task.id });
+      expect(db.getTask(body.task.id)).toMatchObject({ projectId: project.id, targetDirectoryId: first!.id });
+      const snapshot = await (await fetch(base.replace(/\/conversations$/, "/snapshot"))).json() as { tasks: unknown[] };
+      expect(snapshot.tasks).toContainEqual(expect.objectContaining({ id: body.task.id, projectId: project.id, targetDirectoryId: first!.id }));
       expect((await post(`/${conversation.id}/proposals/${proposalId}/execute`, {})).status).toBe(409);
       await vi.waitFor(() => expect(db.getTask(body.task.id)?.status).toBe("completed"), { timeout: 10_000 });
     } finally {
