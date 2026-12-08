@@ -81,8 +81,8 @@ export function TaskWorkspace({ client, onSessionChanged, task, statusLabel, pro
           {showProvider && run?.provider && <span className="provider-tag">{run.provider}</span>}
         </div>
         <div className="task-progress" role="status" aria-label="Status da tarefa" aria-atomic="true">
-          <span className={`status ${task.status}`}>{statusLabel}</span>
-          <p>{awaitsAcpDecision ? "O agente espera a sua decisão sobre uma permissão." : statusCopy[task.status]}</p>
+          <span className={`status ${task.status}`}>{task.waitingForSlot ? "Na fila de execução" : statusLabel}</span>
+          <p>{awaitsAcpDecision ? "O agente espera a sua decisão sobre uma permissão." : task.waitingForSlot ? "A rodada começa automaticamente quando houver vaga." : statusCopy[task.status]}</p>
         </div>
         {failure && <div className="task-failure"><strong>Por que parou</strong><p>{failure}</p></div>}
         {showLog && latestLog && (

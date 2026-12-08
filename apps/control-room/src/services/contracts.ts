@@ -15,7 +15,8 @@ export interface Project { id: string; name: string; path: string; directories: 
 export interface ProjectBriefContent { objective: string; decisions: string; nextSteps: string; sourceTaskIds: string[]; }
 export interface ProjectBrief extends ProjectBriefContent { projectId: string; revision: string; updatedAt: string; }
 export interface ProjectBriefInput extends ProjectBriefContent { expectedRevision: string | null; }
-export interface Task { id: string; projectId: string; targetDirectoryId: string | null; directoryIds: string[]; usesWorktree: boolean; title: string; prompt: string; priority: Priority; status: TaskStatus; kind: string; worktreePath: string | null; branch?: string | null; dispatchLease?: string | null; comparisonId?: string | null; pinnedAt?: string | null; agentProfileId?: string | null; skillIds?: string[]; createdAt: string; updatedAt: string; }
+export interface ExecutionLimits { global: number; providers: Record<string, number>; }
+export interface Task { waitingForSlot?: true; id: string; projectId: string; targetDirectoryId: string | null; directoryIds: string[]; usesWorktree: boolean; title: string; prompt: string; priority: Priority; status: TaskStatus; kind: string; worktreePath: string | null; branch?: string | null; dispatchLease?: string | null; comparisonId?: string | null; pinnedAt?: string | null; agentProfileId?: string | null; skillIds?: string[]; createdAt: string; updatedAt: string; }
 export type SkillSource = "eleazar" | "claude" | "codex";
 /** Instructions in the SKILL.md format; they travel in the prompt, so any provider can follow them. */
 export interface Skill { id: string; slug: string; name: string; description: string; content: string; source: SkillSource; sourcePath: string | null; supportFiles: string[]; importedHash: string | null; createdAt: string; updatedAt: string; }
@@ -162,6 +163,8 @@ export interface ControlRoomClient {
   getProviderStatuses(refresh?: boolean): Promise<ProviderStatus[]>;
   /** Opens and closes one session, without a prompt, to confirm connection and login. */
   verifyProvider(provider: string): Promise<ProviderStatus[]>;
+  getExecutionLimits(): Promise<ExecutionLimits>;
+  saveExecutionLimits(limits: ExecutionLimits): Promise<ExecutionLimits>;
   updateProvider(provider: string, patch: ProviderPreferencesPatch): Promise<ProviderStatus[]>;
   registerProject(input: RegisterProjectInput): Promise<Project>;
   updateProjectIsolation(projectId: string, isolation: ProjectIsolation): Promise<Project>;

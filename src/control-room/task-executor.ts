@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import type { Orchestrator, OrchestratorRun } from "../core/orchestrator.js";
 import type { ProviderRegistry } from "../core/provider-registry.js";
 import { ControlRoomService } from "../core/control-room-service.js";
-import type { ControlRoomTask, DelegationCandidate, LocalProjectDirectory, NewTask } from "../core/control-room.js";
+import { defaultProviderExecutionLimit, type ControlRoomTask, type DelegationCandidate, type ExecutionLimits, type LocalProjectDirectory, type NewTask, type TaskImageInput } from "../core/control-room.js";
 import type { AgentImage } from "../core/conversation-attachments.js";
 
 export interface ComparisonStart {
@@ -33,12 +33,20 @@ import { SkillCatalog } from "../core/skill-catalog.js";
 
 /** Minimal boundary for the live provider runner; tests can use a deterministic substitute. */
 export interface ControlRoomTaskRunner {
-  readonly router: Pick<Orchestrator["router"], "route">;
+  readonly router: Pick<Orchestrator["router"], "route"> & Partial<Pick<Orchestrator["router"], "quotaExhausted">>;
   run(request: AgentRunRequest, preferredProvider?: ProviderName): Promise<OrchestratorRun>;
 }
 
 /** Starts only user-requested tasks and persists their final provider outcome. */
 export class ControlRoomTaskExecutor {
+  private readonly slots = new Map<ProviderName, number>();
+  private readonly queue = new Map<string, {
+    task: ControlRoomTask;
+    provider: ProviderName;
+    admit: () => void;
+    reject: (error: Error) => void;
+  }>();
+  private directoryRetry?: ReturnType<typeof setTimeout>;
   private readonly active = new Map<string, AbortController>();
   private readonly pendingPermissions = new Map<string, { executionId: string; resolve: (optionId: string | null) => void }>();
   private readonly configCache = new Map<string, { expires: number; value: ProviderConfig }>();
@@ -51,6 +59,67 @@ export class ControlRoomTaskExecutor {
     private readonly registry: ProviderRegistry,
     private readonly changes = new GitChangeCollector()
   ) { this.catalog = new SkillCatalog(service.store); }
+
+  executionLimits(): ExecutionLimits { return this.service.store.getExecutionLimits(); }
+
+  setExecutionLimits(global: unknown, providers: unknown): ExecutionLimits {
+    if (!validLimit(global) || !providers || typeof providers !== "object" || Array.isArray(providers)) {
+      throw new Error("Informe limites inteiros entre 1 e 100.");
+    }
+    const entries = Object.entries(providers);
+    const saved = this.executionLimits().providers;
+    if (entries.some(([provider, limit]) => (!this.registry.get(provider) && !Object.hasOwn(saved, provider)) || !validLimit(limit))) {
+      throw new Error("Informe provedores registrados e limites inteiros entre 1 e 100.");
+    }
+    const limits: ExecutionLimits = { global, providers: Object.fromEntries(entries) };
+    this.service.store.saveExecutionLimits(limits);
+    this.drain();
+    return limits;
+  }
+
+  private hasSlot(provider: ProviderName, limits = this.executionLimits()): boolean {
+    const total = [...this.slots.values()].reduce((sum, count) => sum + count, 0);
+    const providerLimit = Object.hasOwn(limits.providers, provider) ? limits.providers[provider]! : defaultProviderExecutionLimit;
+    return total < limits.global && (this.slots.get(provider) ?? 0) < providerLimit;
+  }
+
+  private occupy(provider: ProviderName): void {
+    this.slots.set(provider, (this.slots.get(provider) ?? 0) + 1);
+  }
+
+  private releaseSlot(provider: ProviderName): void {
+    const count = this.slots.get(provider)!;
+    if (count === 1) this.slots.delete(provider);
+    else this.slots.set(provider, count - 1);
+    this.drain();
+  }
+
+  private drain(): void {
+    clearTimeout(this.directoryRetry);
+    if (!this.queue.size) return;
+    const limits = this.executionLimits();
+    for (const [id, entry] of this.queue) {
+      if (!this.hasSlot(entry.provider, limits)) return;
+      if (this.runner.router.quotaExhausted?.(entry.provider)) {
+        this.queue.delete(id);
+        entry.reject(conflict(this.quotaMessage(entry.provider)));
+        continue;
+      }
+      if (!this.service.store.admitDispatch(entry.task.id, entry.task.dispatchLease!)) {
+        // A direct folder can also be held by a publication outside the executor.
+        this.directoryRetry = setTimeout(() => this.drain(), 500);
+        this.directoryRetry.unref();
+        return;
+      }
+      this.queue.delete(id);
+      this.occupy(entry.provider);
+      entry.admit();
+    }
+  }
+
+  private quotaMessage(provider: ProviderName): string {
+    return this.registry.label(provider) + ": cota esgotada. Aguarde a renovacao da cota ou revise o orcamento em Configuracoes.";
+  }
 
   async providerConfig(provider: ProviderName, directoryId: string): Promise<ProviderConfig> {
     const directory = this.service.store.listProjects().flatMap((project) => project.directories).find((item) => item.id === directoryId);
@@ -111,7 +180,7 @@ export class ControlRoomTaskExecutor {
    * in the queue. A task whose scope still needs approval is created and not started.
    */
   async createAndStart(input: NewTask, options: CreateAndStartOptions = {}): Promise<CreateAndStartResult> {
-    let imageInput: import("../core/control-room.js").TaskImageInput | undefined;
+    let imageInput: TaskImageInput | undefined;
     if (options.images?.length) {
       if (!options.provider || !this.usesAcp(options.provider)) {
         throw conflict("Para enviar imagens à tarefa, escolha explicitamente um provedor ACP com suporte a imagens.");
@@ -226,13 +295,45 @@ export class ControlRoomTaskExecutor {
     }
     if (sessionId && !(await this.providerConfig(route.selected, directory.id)).capabilities?.loadSession) throw new Error("Agente ACP nao anuncia retomada de sessao.");
 
-    const dispatched = await this.service.dispatch(task.id, {
+    const provider = route.selected;
+    if (this.runner.router.quotaExhausted?.(provider)) throw conflict(this.quotaMessage(provider));
+    const queued = this.queue.size > 0 || !this.hasSlot(provider);
+    let occupied = !queued;
+    if (occupied) this.occupy(provider);
+    let waiting: ControlRoomTask | undefined;
+    const preparation = this.service.dispatch(task.id, {
       selectedProvider: route.selected,
       reason: routeReason(route),
       candidates: route.candidates.map(toDelegationCandidate),
       requestedActions: this.service.isolatesTask(task.id) ? ["read_project", "create_worktree"] : ["read_project"],
       ...(followUp !== undefined ? { fromStatus: task.status as "completed" | "failed", prompt: followUp } : {})
+    }, queued ? (planned, executionId, signal) => new Promise<void>((resolve, reject) => {
+      waiting = planned;
+      this.queue.set(executionId, { task: planned, provider, reject, admit: () => { occupied = true; resolve(); } });
+      signal.addEventListener("abort", () => {
+        if (this.queue.delete(executionId)) {
+          reject(conflict("A execucao foi cancelada na fila."));
+          this.drain();
+        }
+      }, { once: true });
+    }) : undefined);
+    const launch = preparation.then((dispatched) =>
+      this.launch(dispatched, task, provider, directory, request, briefing, isAcp, editPolicy, imageInput, model, sessionId, followUp)
+    ).catch((error: unknown) => {
+      if (occupied) this.releaseSlot(provider);
+      throw error;
     });
+    if (waiting) {
+      // Dispatch records preparation failures before this background promise settles.
+      void launch.catch(() => undefined);
+      return waiting;
+    }
+    return launch;
+  }
+
+  private launch(dispatched: ControlRoomTask, task: ControlRoomTask, provider: ProviderName, directory: LocalProjectDirectory,
+    request: AgentRunRequest, briefing: string, isAcp: boolean, editPolicy: EditPolicy,
+    imageInput: TaskImageInput | null | undefined, model?: string, sessionId?: string, followUp?: string): ControlRoomTask {
     if (dispatched.status !== "running" || !dispatched.dispatchLease) {
       if (dispatched.status === "cancelled") throw conflict("A execucao foi cancelada durante a preparacao.");
       const reason = dispatched.status === "failed" ? this.service.store.listExecutions(task.id)[0]?.summary : null;
@@ -264,10 +365,10 @@ export class ControlRoomTaskExecutor {
           if (!permission) return null;
           return new Promise<string | null>((resolve) => this.pendingPermissions.set(permission.id, { executionId: execution.id, resolve }));
         } } : {}) };
-    if (this.registry.get(route.selected)?.descriptor.editPolicies?.includes(editPolicy)) this.service.recordAgentUpdate(execution.id, dispatched.dispatchLease, {
+    if (this.registry.get(provider)?.descriptor.editPolicies?.includes(editPolicy)) this.service.recordAgentUpdate(execution.id, dispatched.dispatchLease, {
       sessionId: sessionId ?? "", kind: "edit_policy", payload: { mode: editPolicy, roots: directories.map((item) => canonicalRoot(item.path)), scopeExpansion: false }
     });
-    void this.runAndPersist(dispatched, runRequest, route.selected, directories, execution.id);
+    void this.runAndPersist(dispatched, runRequest, provider, directories, execution.id).finally(() => this.releaseSlot(provider));
     return dispatched;
   }
 
@@ -281,6 +382,8 @@ export class ControlRoomTaskExecutor {
     };
     try {
       snapshot = directories ? await this.changes.capture(directories) : null;
+      request.signal?.throwIfAborted();
+      if (this.runner.router.quotaExhausted?.(selectedProvider)) throw conflict(this.quotaMessage(selectedProvider));
       const outcome = await this.runner.run(request, selectedProvider);
       const collected = await collect();
       this.service.finishProviderRun(task.id, task.dispatchLease!, outcome.result, collected.files, collected.warnings);
@@ -312,6 +415,11 @@ export class ControlRoomTaskExecutor {
   }
 
   private unavailableReason(route: RouteDecision, preferredProvider?: ProviderName): string {
+    const exhausted = route.candidates.filter((candidate) => this.runner.router.quotaExhausted?.(candidate.provider));
+    if (preferredProvider && exhausted.length) return this.quotaMessage(preferredProvider);
+    if (exhausted.length && route.candidates.every((candidate) => exhausted.includes(candidate) || !candidate.health.available || candidate.health.authenticated !== true)) {
+      return exhausted.map(({ provider }) => this.quotaMessage(provider)).join(" ");
+    }
     if (preferredProvider) {
       const health = route.candidates.find((candidate) => candidate.provider === preferredProvider)?.health;
       const detail = health ? (health.available && health.authenticated === false ? `sem autenticacao. ${health.detail}` : health.detail) : "provedor nao registrado neste host.";
@@ -375,6 +483,8 @@ export class ControlRoomTaskExecutor {
 
 function normalizedRoot(path: string): string { const root = resolve(path); return process.platform === "win32" ? root.toLowerCase() : root; }
 function canonicalRoot(path: string): string { try { return normalizedRoot(realpathSync.native(path)); } catch { return normalizedRoot(path); } }
+
+function validLimit(value: unknown): value is number { return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 100; }
 
 function conflict(message: string): Error { return Object.assign(new Error(message), { statusCode: 409 }); }
 

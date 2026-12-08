@@ -1,8 +1,12 @@
+import { useEffect, useState, type FormEvent } from "react";
+import type { ControlRoomClient, ExecutionLimits, ProviderStatus } from "../services/contracts.js";
 import { ArrowRight, Bell, BellOff, BookOpen, Bot, Keyboard, Moon, PlugZap, Sun } from "lucide-react";
 import { InterfaceQuestionnaire, type InterfacePreference } from "./InterfaceProfile.js";
 
 /** Everything that is set up once: agents and accounts, profiles, skills and the interface itself. */
-export function SettingsPage({ notificationsOn, theme, onToggleNotifications, onShortcuts, onToggleTheme, providersSummary, interfacePreference, onInterfacePreference }: {
+export function SettingsPage({ client, providers, notificationsOn, theme, onToggleNotifications, onShortcuts, onToggleTheme, providersSummary, interfacePreference, onInterfacePreference }: {
+  client: ControlRoomClient;
+  providers: ProviderStatus[];
   notificationsOn: boolean;
   theme: "light" | "dark";
   onToggleNotifications(): void;
@@ -29,6 +33,7 @@ export function SettingsPage({ notificationsOn, theme, onToggleNotifications, on
           </a>
         ))}
       </div>
+      <ExecutionLimitSettings client={client} providers={providers} />
       <div className="settings-interface" role="group" aria-label="Interface">
         <h2>Interface</h2>
         <details className="interface-settings">
@@ -50,4 +55,44 @@ export function SettingsPage({ notificationsOn, theme, onToggleNotifications, on
       </div>
     </section>
   );
+}
+
+function ExecutionLimitSettings({ client, providers }: { client: ControlRoomClient; providers: ProviderStatus[] }) {
+  const [limits, setLimits] = useState<ExecutionLimits>();
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState("");
+  useEffect(() => {
+    let current = true;
+    client.getExecutionLimits().then((value) => { if (current) setLimits(value); },
+      (error: Error) => { if (current) setMessage(error.message); });
+    return () => { current = false; };
+  }, [client]);
+
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!limits || saving) return;
+    const fields = new FormData(event.currentTarget);
+    const next = { global: Number(fields.get("global")), providers: { ...limits.providers } };
+    for (const provider of providers) next.providers[provider.provider] = Number(fields.get("provider-" + provider.provider));
+    setSaving(true);
+    setMessage("");
+    try {
+      setLimits(await client.saveExecutionLimits(next));
+      setMessage("Limites salvos.");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Falha ao salvar os limites.");
+    } finally { setSaving(false); }
+  }
+
+  return <section className="settings-interface" aria-label="Limites de execução">
+    <h2>Limites de execução</h2>
+    {limits && <form className="provider-settings" onSubmit={(event) => void save(event)}>
+      <label>Execuções simultâneas no total<input name="global" type="number" min={1} max={100} required defaultValue={limits.global} /></label>
+      {providers.map((provider) => <label key={provider.provider}>Limite de {provider.label}
+        <input name={"provider-" + provider.provider} type="number" min={1} max={100} required defaultValue={Object.hasOwn(limits.providers, provider.provider) ? limits.providers[provider.provider] : 2} />
+      </label>)}
+      <button className="secondary" disabled={saving}>Salvar limites</button>
+    </form>}
+    {message && <p role="status">{message}</p>}
+  </section>;
 }

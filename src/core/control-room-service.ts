@@ -291,6 +291,11 @@ export class ControlRoomService {
 
   transitionTask(taskId: string, toStatus: TaskStatus, actor = "control-room", reason?: string): ControlRoomTask {
     const task = this.requireTask(taskId);
+    if (task.waitingForSlot) {
+      if (toStatus !== "cancelled") throw conflict("A tarefa aguarda vaga para executar.");
+      this.cancelExecution(this.requireExecutionId(taskId, task.dispatchLease!));
+      return this.requireTask(taskId);
+    }
     if (task.status === "waiting_approval" && task.dispatchLease) throw new Error("Permissao ACP ativa exige resposta pela rota da execucao.");
     assertValidTransition(task.status, toStatus);
     const updated = {
@@ -311,7 +316,7 @@ export class ControlRoomService {
     return transitioned;
   }
 
-  async dispatch(taskId: string, request: DispatchRequest): Promise<ControlRoomTask> {
+  async dispatch(taskId: string, request: DispatchRequest, waitForSlot?: (task: ControlRoomTask, executionId: string, signal: AbortSignal) => Promise<void>): Promise<ControlRoomTask> {
     assertSafeTaskActions(request.requestedActions);
     if (!this.useWorktrees && request.requestedActions.includes("create_worktree")) {
       throw new Error("O modo sem worktrees nao permite criar worktree.");
@@ -321,6 +326,7 @@ export class ControlRoomService {
     const execution = { id: randomUUID(), taskId, leaseId, provider: request.selectedProvider, status: "planned" as const, startedAt: null, finishedAt: null, summary: null, prompt: request.prompt?.trim() || null };
     const decision: DelegationDecision = { id: randomUUID(), taskId, selectedProvider: request.selectedProvider, reason: request.reason.trim(), candidates: request.candidates, requestedActions: request.requestedActions, createdAt: claimedAt };
     const attempt: DispatchAttempt = {
+      ...(waitForSlot ? { waitingForSlot: true } : {}),
       leaseId,
       usesWorktree: this.useWorktrees && request.requestedActions.includes("create_worktree"),
       transition: { id: randomUUID(), taskId, fromStatus: request.fromStatus ?? "queued", fromDispatchLease: null, toStatus: "planning", actor: "dispatcher",
@@ -337,6 +343,8 @@ export class ControlRoomService {
     const preparation = new AbortController();
     this.preparing.set(execution.id, preparation);
     try {
+      if (waitForSlot) await waitForSlot(task, execution.id, preparation.signal);
+      if (preparation.signal.aborted) return this.requireTask(taskId);
       let worktrees: TaskWorktree[] | null = null;
       if (this.useWorktrees && request.requestedActions.includes("create_worktree")) {
         // The worktree belongs to the task, not to the attempt: later turns keep working in it.

@@ -4,12 +4,13 @@ import { join } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { ProviderName, RouteDecision } from "../src/core/contracts.js";
+import type { ProviderName } from "../src/core/contracts.js";
 import { ControlRoomService, type WorktreeProvisioner } from "../src/core/control-room-service.js";
 import type { ControlRoomTask, LocalProject, TaskWorktree } from "../src/core/control-room.js";
 import { ControlRoomTaskExecutor, type ControlRoomTaskRunner } from "../src/control-room/task-executor.js";
 import { GitChangeCollector } from "../src/control-room/git-change-collector.js";
 import { SqliteControlRoomStore } from "../src/persistence/sqlite-control-room-store.js";
+import { Router } from "../src/core/router.js";
 import { acpRegistry } from "./helpers.js";
 
 const temporaryDirectories: string[] = [];
@@ -21,17 +22,12 @@ class FakeWorktrees implements WorktreeProvisioner {
   }
 }
 
-/** Routes to whichever provider was asked for, like an explicit choice in the launch dialog. */
-function echoRunner(): ControlRoomTaskRunner {
-  const decision = (provider: ProviderName): RouteDecision => ({ taskKind: "implementation", selected: provider,
-    candidates: [{ provider, score: 100, reasons: ["teste"], health: { provider, available: true, authenticated: true, detail: "ok" } }] });
-  return {
-    router: { route: async (request) => decision(request.preferredProvider ?? "codex") },
-    run: async (_request, provider = "codex") => ({ route: decision(provider), result: { provider, status: "success", response: `feito por ${provider}`, durationMs: 1 } })
-  };
-}
+const echoRun: ControlRoomTaskRunner["run"] = async (_request, provider = "codex") => ({
+  route: { taskKind: "implementation", selected: provider, candidates: [] },
+  result: { provider, status: "success", response: `feito por ${provider}`, durationMs: 1 }
+});
 
-async function fixture(isolation: "worktree" | "direct" = "worktree") {
+async function fixture(isolation: "worktree" | "direct" = "worktree", exhausted?: ProviderName) {
   const home = await mkdtemp(join(tmpdir(), "eleazar-comparison-")); temporaryDirectories.push(home);
   const repository = join(home, "repo");
   await import("node:fs/promises").then(({ mkdir }) => mkdir(repository));
@@ -41,7 +37,10 @@ async function fixture(isolation: "worktree" | "direct" = "worktree") {
   const project = service.registerProject({ name: "Repo", path: repository, isolation });
   const changes = new GitChangeCollector();
   vi.spyOn(changes, "capture").mockResolvedValue({ collect: async () => ({ files: [], warnings: [] }) } as unknown as Awaited<ReturnType<GitChangeCollector["capture"]>>);
-  const executor = new ControlRoomTaskExecutor(service, echoRunner(), acpRegistry(), changes);
+  const registry = acpRegistry();
+  const router = new Router(registry);
+  router.useQuota((provider) => provider === exhausted ? { usedPercent: 100, source: "budget" } : null);
+  const executor = new ControlRoomTaskExecutor(service, { router, run: echoRun }, registry, changes);
   return { store, service, project, executor };
 }
 
@@ -62,6 +61,18 @@ describe("Comparacao entre agentes", () => {
       service.chooseComparisonAttempt(first!.id);
       expect(store.getTask(first!.id)?.status).toBe("completed");
       expect(store.getTask(second!.id)?.status).toBe("cancelled");
+    } finally { store.close(); }
+  });
+
+  it("recusa a tentativa com cota esgotada e executa o outro provedor", async () => {
+    const { store, project, executor } = await fixture("worktree", "codex");
+    try {
+      const { tasks, errors } = await executor.startComparison(
+        { projectId: project.id, title: "Revisar", prompt: "Revise o projeto" }, ["codex", "claude"]
+      );
+      expect(errors).toEqual([{ taskId: tasks[0]!.id, provider: "codex", error: expect.stringContaining("cota esgotada") }]);
+      expect(store.listExecutions(tasks[0]!.id)).toEqual([]);
+      await vi.waitFor(() => expect(store.getTask(tasks[1]!.id)?.status).toBe("completed"));
     } finally { store.close(); }
   });
 

@@ -42,7 +42,7 @@ export class Router {
 
   constructor(private readonly registry: ProviderRegistry) {}
 
-  /** Lets Automatico steer away from providers whose allowance is nearly or fully spent. */
+  /** Uses the host allowance for routing and dispatch admission. */
   useQuota(reader: ProviderQuotaReader): void { this.#quota = reader; }
 
   async route(request: RouteRequest): Promise<RouteDecision> {
@@ -59,12 +59,12 @@ export class Router {
     const selected = candidates.find((candidate) => {
       const adapter = this.registry.get(candidate.provider)!.adapter;
       return candidate.health.available && adapter.supportedTasks.has(taskKind) && loginAccepted(candidate.health, adapter, explicit)
-        && (explicit || !this.#exhausted(candidate.provider));
+        && !this.quotaExhausted(candidate.provider);
     });
     return { taskKind, selected: selected?.provider ?? null, candidates };
   }
 
-  #exhausted(provider: string): boolean { return (this.#quota(provider)?.usedPercent ?? 0) >= 100; }
+  quotaExhausted(provider: string): boolean { return (this.#quota(provider)?.usedPercent ?? 0) >= 100; }
 
   async #health({ descriptor, adapter }: ProviderRegistration): Promise<AgentHealth> {
     if (!this.registry.preferences(descriptor.id).enabled) {
@@ -92,11 +92,10 @@ export class Router {
       reasons.push("preferencia explicita: +100");
     }
 
-    // An explicit choice is honoured even with the allowance spent; the operator decided.
-    const quota = explicit ? null : this.#quota(descriptor.id);
+    const quota = this.#quota(descriptor.id);
     if (quota && quota.usedPercent >= 100) {
       score -= 200;
-      reasons.push(`cota esgotada (${Math.round(quota.usedPercent)}% ${quota.source === "account" ? "do limite da conta" : "do orcamento diario"}): fora do Automatico`);
+      reasons.push(`cota esgotada (${Math.round(quota.usedPercent)}% ${quota.source === "account" ? "do limite da conta" : "do orcamento diario"})`);
     } else if (quota && quota.usedPercent >= quotaWarningPercent) {
       score -= 40;
       reasons.push(`cota em ${Math.round(quota.usedPercent)}%: -40`);

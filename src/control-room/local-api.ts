@@ -51,6 +51,12 @@ async function route(service: ControlRoomService, executor: ControlRoomTaskExecu
   }
   if (method !== "GET" && method !== "HEAD") assertJsonMutation(request);
   if (method === "GET" && url.pathname === "/api/control-room/snapshot") return json(response, 200, service.snapshot());
+  if (url.pathname === "/api/control-room/execution-limits" && (method === "GET" || method === "POST")) {
+    if (!executor) throw new Error("Executor nao configurado.");
+    if (method === "GET") return json(response, 200, executor.executionLimits());
+    const body = await readBody(request);
+    return json(response, 200, executor.setExecutionLimits(body.global, body.providers));
+  }
   if (method === "GET" && url.pathname === "/api/control-room/providers/status") {
     if (!providers) return json(response, 200, []);
     return json(response, 200, await providers.list(url.searchParams.get("refresh") === "true"));

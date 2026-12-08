@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -7,7 +7,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentRunRequest, ProviderName, RouteDecision } from "../src/core/contracts.js";
 import type { AgentImage } from "../src/core/conversation-attachments.js";
 import type { OrchestratorRun } from "../src/core/orchestrator.js";
-import { GitChangeCollector } from "../src/control-room/git-change-collector.js";
+import { Orchestrator } from "../src/core/orchestrator.js";
+import { ProviderStatusService } from "../src/control-room/provider-status.js";
+import { GitChangeCollector, GitChangeSnapshot } from "../src/control-room/git-change-collector.js";
 import { createControlRoomServer } from "../src/control-room/local-api.js";
 import { ControlRoomTaskExecutor, type ControlRoomTaskRunner } from "../src/control-room/task-executor.js";
 import { createLocalControlRoomService } from "../src/control-room/local-service.js";
@@ -86,6 +88,91 @@ describe("Control Room task executor", () => {
       expect(run).not.toHaveBeenCalled();
     } finally { store.close(); }
   });
+  it("aplica os tetos global e por provedor, inicia em ordem e remove da fila ao cancelar", async () => {
+    const { service, store, directory } = await fixture();
+    try {
+      const registry = acpRegistry();
+      const { router } = new Orchestrator(registry);
+      const completions: Array<() => void> = [];
+      const started: ProviderName[] = [];
+      const runner: ControlRoomTaskRunner = { router, run: async (_request, provider = "codex") => {
+        started.push(provider);
+        await new Promise<void>((resolve) => completions.push(resolve));
+        return { route: { taskKind: "planning", selected: provider, candidates: [] },
+          result: { provider, status: "success", response: "ok", durationMs: 1 } };
+      } };
+      const changes = new GitChangeCollector();
+      vi.spyOn(changes, "capture").mockResolvedValue(new GitChangeSnapshot([]));
+      const executor = new ControlRoomTaskExecutor(service, runner, registry, changes);
+      expect(executor.executionLimits()).toEqual({ global: 3, providers: {} });
+      expect(() => executor.setExecutionLimits(0, {})).toThrow("limites inteiros");
+      executor.setExecutionLimits(2, { codex: 1 });
+      const reopened = new SqliteControlRoomStore(join(directory, ".eleazar", "control-room.sqlite"));
+      try { expect(reopened.getExecutionLimits()).toEqual({ global: 2, providers: { codex: 1 } }); }
+      finally { reopened.close(); }
+      const tasks = await Promise.all(Array.from({ length: 5 }, async (_, index) => {
+        const folder = join(directory, String(index));
+        await mkdir(folder);
+        const project = service.registerProject({ name: "Projeto " + index, path: folder });
+        return service.createTask({ projectId: project.id, title: "Rodada " + index, prompt: "Planeje a etapa" });
+      }));
+      const [first, second, third, cancelled, last] = [tasks[0]!, tasks[1]!, tasks[2]!, tasks[3]!, tasks[4]!];
+      await executor.start(first.id, "codex");
+      expect(await executor.start(second.id, "codex")).toMatchObject({ status: "planning", waitingForSlot: true });
+      expect(await executor.start(third.id, "claude")).toMatchObject({ waitingForSlot: true });
+      const cancelledRun = await executor.start(cancelled.id, "claude");
+      const executionId = store.listExecutions(cancelledRun.id)[0]!.id;
+      expect(store.listLogs(executionId)).toMatchObject([{ message: expect.stringContaining("Aguardando vaga") }]);
+      executor.cancel(executionId);
+      expect(store.getExecution(executionId)?.status).toBe("cancelled");
+      expect(await executor.start(last.id, "antigravity")).toMatchObject({ waitingForSlot: true });
+      expect(started).toEqual(["codex"]);
+
+      completions.shift()!();
+      await vi.waitFor(() => expect(started).toEqual(["codex", "codex", "claude"]));
+      expect(store.getTask(last.id)).toMatchObject({ waitingForSlot: true });
+      completions.shift()!();
+      await vi.waitFor(() => expect(started).toEqual(["codex", "codex", "claude", "antigravity"]));
+      completions.splice(0).forEach((finish) => finish());
+      await Promise.all([first, second, third, last].map((task) => settle(store, task.id)));
+      expect(store.getTask(cancelled.id)?.status).toBe("cancelled");
+    } finally { store.close(); }
+  });
+
+  it("contabiliza o consumo reportado e bloqueia a fila e pedidos explicitos ao esgotar a cota", async () => {
+    const { service, store, directory } = await fixture();
+    try {
+      const registry = acpRegistry({}, (id) => store.getProviderPreferences(id));
+      store.saveProviderPreferences("codex", { ...registry.preferences("codex"), dailyTokenBudget: 100 }, new Date().toISOString());
+      const orchestrator = new Orchestrator(registry);
+      const providers = new ProviderStatusService(orchestrator, service, { read: async () => null });
+      orchestrator.router.useQuota((id) => providers.quotaSignal(id));
+      let finish!: () => void;
+      const done = new Promise<void>((resolve) => { finish = resolve; });
+      const run = vi.fn(async () => {
+        await done;
+        return { route: { taskKind: "planning" as const, selected: "codex", candidates: [] },
+          result: { provider: "codex", status: "success" as const, response: "ok", durationMs: 1, usage: { total: 100 } } };
+      });
+      const changes = new GitChangeCollector();
+      vi.spyOn(changes, "capture").mockResolvedValue(new GitChangeSnapshot([]));
+      const executor = new ControlRoomTaskExecutor(service, { router: orchestrator.router, run }, registry, changes);
+      executor.setExecutionLimits(1, {});
+      const project = service.registerProject({ name: "Core", path: directory });
+      const makeTask = () => service.createTask({ projectId: project.id, title: "Rodada", prompt: "Planeje a etapa" });
+      const first = makeTask(), waiting = makeTask(), next = makeTask();
+      await executor.start(first.id, "codex");
+      expect(await executor.start(waiting.id, "codex")).toMatchObject({ waitingForSlot: true });
+      finish();
+      await settle(store, waiting.id);
+      expect(store.listExecutions(waiting.id)[0]).toMatchObject({ status: "failed", summary: expect.stringContaining("cota esgotada") });
+      expect(providers.quotaSignal("codex")).toEqual({ usedPercent: 100, source: "budget" });
+      await expect(executor.start(next.id, "codex")).rejects.toThrow("cota esgotada");
+      expect(store.listExecutions(next.id)).toEqual([]);
+      expect(run).toHaveBeenCalledTimes(1);
+    } finally { store.close(); }
+  });
+
   it("inicia somente uma tarefa na fila e persiste o resultado do provedor", async () => {
     const { service, store } = await fixture();
     const project = service.registerProject({ name: "Core", path: process.cwd() });

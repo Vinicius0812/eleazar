@@ -47,6 +47,7 @@ export function placeTask(task: Task, runs: readonly Run[], actions: readonly Ta
     return run && isLiveExecution(task, run) ? card("needs_you", "Agente aguarda uma permissão") : card("needs_you", "Pastas aguardando aprovação", task.updatedAt);
   }
   if (task.status === "failed") return card("needs_you", "Parou com erro");
+  if (task.waitingForSlot) return card("queued", "Na fila de execução", task.updatedAt);
   if (task.status === "planning") return card("working", "Preparando", task.updatedAt);
   if (task.status === "running") return card("working", "Trabalhando");
   if (task.status === "completed") {

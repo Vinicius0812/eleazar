@@ -21,6 +21,20 @@ function detail(over: Partial<ExecutionDetail> & { status?: "running" | "complet
 }
 
 describe("preparation", () => {
+  it("shows a queued round with its cancellation action", async () => {
+    const planned = detail({ task: { ...task, status: "planning", waitingForSlot: true, usesWorktree: true } });
+    planned.execution = { ...planned.execution, status: "planned", startedAt: null };
+    const cancel = vi.fn(async () => { planned.execution = { ...planned.execution, status: "cancelled", finishedAt: at }; });
+    render(<ExecutionSession executionId="run-1" client={fakeClient({
+      getExecutionDetail: async () => planned,
+      cancelExecution: cancel,
+      streamExecutionEvents: async () => new Promise<boolean>(() => undefined)
+    })} />);
+    expect(await screen.findByText("Na fila")).toBeInTheDocument();
+    expect(screen.getByText("Aguardando uma vaga para executar.")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Cancelar rodada" }));
+    expect(cancel).toHaveBeenCalledWith("run-1");
+  });
   it("says the worktree is being prepared, then shows the failure that ended it", async () => {
     let emit: (e: ExecutionEvent) => void = () => undefined; let finish: (terminal: boolean) => void = () => undefined;
     const planned = detail({ task: { ...task, status: "planning", usesWorktree: true } });

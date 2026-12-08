@@ -63,6 +63,7 @@ export interface ControlRoomTask {
   /** Branch dedicated to this task; null while it runs directly in a plain folder. */
   branch?: string | null;
   dispatchLease: string | null;
+  waitingForSlot?: true;
   /** Shared by the tasks that run the same request with different agents, to compare their changes. */
   comparisonId?: string | null;
   /** When the operator pinned the task to the top of its project; absent when not pinned. */
@@ -322,7 +323,15 @@ export interface TaskTransition {
   createdAt: string;
 }
 
+export interface ExecutionLimits {
+  global: number;
+  providers: Record<string, number>;
+}
+
+export const defaultProviderExecutionLimit = 2;
+
 export interface DispatchAttempt {
+  waitingForSlot?: true;
   leaseId: string;
   /** A worktree isolates writes, so only direct-directory dispatches need a directory lock. */
   usesWorktree: boolean;
@@ -470,6 +479,9 @@ export interface ControlRoomStore {
   listTasks(projectId?: string): ControlRoomTask[];
   updateTask(task: ControlRoomTask): void;
   transitionTask(task: ControlRoomTask, transition: TaskTransition): ControlRoomTask | null;
+  getExecutionLimits(): ExecutionLimits;
+  saveExecutionLimits(limits: ExecutionLimits): void;
+  admitDispatch(taskId: string, leaseId: string): boolean;
   claimDispatch(taskId: string, attempt: DispatchAttempt): ControlRoomTask | null;
   completeDispatchPreparation(taskId: string, leaseId: string, worktrees: readonly TaskWorktree[] | null, transition: TaskTransition, startedAt: string): ControlRoomTask | null;
   failDispatchAttempt(taskId: string, leaseId: string, transition: TaskTransition, executionSummary: string, log: ExecutionLog): ControlRoomTask | null;

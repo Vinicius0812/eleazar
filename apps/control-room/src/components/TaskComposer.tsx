@@ -113,6 +113,7 @@ export function TaskComposer({ projects, initialProjectId, busy, error, onSubmit
   const [runModel, setRunModel] = useState("");
   const [models, setModels] = useState<{ key: string; items: Array<{ id: string; name: string }> } | null>(null);
   const chosenProvider = runnable.find((item) => item.provider === runProvider);
+  const exhausted = providers.filter((item) => item.usage?.quota?.state === "exhausted" && (comparing ? rivals.includes(item.provider) : item.provider === (runProvider === "auto" ? chosenAgent?.provider : runProvider)));
   const modelKey = chosenProvider?.transport === "acp" && target ? `${chosenProvider.provider}:${target.id}` : "";
   useEffect(() => {
     if (!modelKey || !loadModels || !chosenProvider || !target) return;
@@ -274,7 +275,7 @@ export function TaskComposer({ projects, initialProjectId, busy, error, onSubmit
                 </label>
               ))}
             </div>}
-            <small>Cada agente trabalha na própria cópia separada, com branch própria. Os dois começam assim que a tarefa é criada, e você escolhe qual versão manter.</small>
+            <small>Cada agente trabalha na própria cópia separada, com branch própria. Você escolhe qual versão manter depois das execuções.</small>
             {compare && rivals[0] === rivals[1] && <small className="error-text">Escolha dois agentes diferentes.</small>}
           </fieldset>
         )}
@@ -301,7 +302,8 @@ export function TaskComposer({ projects, initialProjectId, busy, error, onSubmit
         </button>
       ))}
       <div className="composer-footer">
-        <small>{comparing ? "Os dois agentes começam a trabalhar assim que você criar." : "O agente começa assim que você criar."} <kbd>Ctrl</kbd> + <kbd>Enter</kbd> {comparing ? "cria" : "cria e executa"}.</small>
+        {exhausted.length > 0 && <small role="alert">{exhausted.map((item) => item.label).join(", ")}: cota esgotada. A execução será recusada enquanto a cota estiver esgotada.</small>}
+        <small><kbd>Ctrl</kbd> + <kbd>Enter</kbd> {comparing ? "cria" : "cria e executa"}.</small>
         {!comparing && <div className="composer-run" role="group" aria-label="Quem executa">
           <Select aria-label="Agente que executa" size="compact" value={runProvider} disabled={busy} onChange={(value) => { setRunProvider(value); setRunModel(""); }}
             options={[{ value: "auto", label: "Automático" }, ...runnable.map((item) => ({ value: item.provider, label: `${item.label}${!item.available ? " (não encontrado)" : item.authenticated === false ? " (falta entrar)" : ""}`, disabled: !item.available || item.authenticated === false }))]} />

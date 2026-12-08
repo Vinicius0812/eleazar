@@ -145,7 +145,7 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
     const exclusion = excludingTaskId ? "AND t.id <> ?" : "";
     const row = this.#db.prepare(`SELECT 1 FROM tasks t JOIN task_directory_scopes scope ON scope.task_id = t.id
       WHERE scope.directory_id IN (${placeholders}) AND t.uses_worktree = 0
-      AND (t.status IN ('planning', 'running') OR (t.status = 'waiting_approval' AND t.dispatch_lease IS NOT NULL)) ${exclusion} LIMIT 1`)
+      AND ((t.status = 'running' OR (t.status = 'planning' AND t.waiting_for_slot = 0)) OR (t.status = 'waiting_approval' AND t.dispatch_lease IS NOT NULL)) ${exclusion} LIMIT 1`)
       .get(...directoryIds, ...(excludingTaskId ? [excludingTaskId] : []));
     return Boolean(row);
   }
@@ -231,21 +231,40 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
       return task;
     })();
   }
+  getExecutionLimits(): import("../core/control-room.js").ExecutionLimits {
+    const row = this.#db.prepare("SELECT limits_json FROM execution_settings WHERE id = 1").get() as Row | undefined;
+    return row ? JSON.parse(stringValue(row, "limits_json")) as import("../core/control-room.js").ExecutionLimits : { global: 3, providers: {} };
+  }
+  saveExecutionLimits(limits: import("../core/control-room.js").ExecutionLimits): void {
+    this.#db.prepare("INSERT INTO execution_settings VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET limits_json = excluded.limits_json").run(JSON.stringify(limits));
+  }
+  admitDispatch(taskId: string, leaseId: string): boolean {
+    return this.#db.transaction(() => {
+      const task = this.getTask(taskId);
+      if (!task?.waitingForSlot || task.dispatchLease !== leaseId) return false;
+      if (!task.usesWorktree && (this.hasActiveDispatchForDirectories(task.directoryIds, taskId) ||
+        this.hasActivePublicationForDirectories(task.directoryIds))) return false;
+      return this.#db.prepare("UPDATE tasks SET waiting_for_slot = 0 WHERE id = ?").run(taskId).changes === 1;
+    })();
+  }
   claimDispatch(taskId: string, attempt: import("../core/control-room.js").DispatchAttempt): ControlRoomTask | null {
     return this.#db.transaction(() => {
       const current = this.getTask(taskId);
       // A new turn starts from the queue or, for a follow-up message, from a finished turn.
       const fromStatus = attempt.transition.fromStatus;
       if (!current || current.status !== fromStatus || !["queued", "completed", "failed"].includes(fromStatus)) return null;
-      if (!attempt.usesWorktree && this.hasActiveDispatchForDirectories(current.directoryIds, taskId)) return null;
+      if (!attempt.waitingForSlot && !attempt.usesWorktree && this.hasActiveDispatchForDirectories(current.directoryIds, taskId)) return null;
       if (!attempt.usesWorktree && this.hasActivePublicationForDirectories(current.directoryIds)) return null;
-      const claimed = { ...current, status: "planning" as const, usesWorktree: attempt.usesWorktree, dispatchLease: attempt.leaseId, updatedAt: attempt.transition.createdAt };
-      const result = this.#db.prepare(`UPDATE tasks SET status = @status, uses_worktree = @usesWorktree, dispatch_lease = @dispatchLease, updated_at = @updatedAt
-        WHERE id = @id AND status = @fromStatus AND dispatch_lease IS NULL`).run({ ...claimed, fromStatus, usesWorktree: claimed.usesWorktree ? 1 : 0 });
+      const claimed = { ...current, ...(attempt.waitingForSlot ? { waitingForSlot: true as const } : {}), status: "planning" as const, usesWorktree: attempt.usesWorktree, dispatchLease: attempt.leaseId, updatedAt: attempt.transition.createdAt };
+      const result = this.#db.prepare(`UPDATE tasks SET status = @status, uses_worktree = @usesWorktree, dispatch_lease = @dispatchLease, updated_at = @updatedAt, waiting_for_slot = @waitingForSlot
+        WHERE id = @id AND status = @fromStatus AND dispatch_lease IS NULL`).run({ ...claimed, fromStatus, waitingForSlot: attempt.waitingForSlot ? 1 : 0, usesWorktree: claimed.usesWorktree ? 1 : 0 });
       if (result.changes !== 1) return null;
       this.recordTransition(attempt.transition);
       this.recordDelegation(attempt.decision);
       this.createExecution(attempt.execution);
+      if (attempt.waitingForSlot) {
+        this.appendLog({ id: randomUUID(), executionId: attempt.execution.id, level: "info", message: "Aguardando vaga na fila de execucoes.", createdAt: attempt.transition.createdAt });
+      }
       return claimed;
     })();
   }
@@ -620,6 +639,7 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
         skill_ids_json TEXT NOT NULL DEFAULT '[]', provider TEXT, model TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS task_templates (id TEXT PRIMARY KEY, name TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', prompt TEXT NOT NULL,
         kind TEXT, priority TEXT NOT NULL, project_id TEXT REFERENCES projects(id), created_at TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS execution_settings (id INTEGER PRIMARY KEY CHECK (id = 1), limits_json TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS provider_settings (provider_id TEXT PRIMARY KEY, enabled INTEGER NOT NULL, automatic INTEGER NOT NULL,
         executable_path TEXT, default_model TEXT, updated_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS conversations (id TEXT PRIMARY KEY, title TEXT NOT NULL, project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
@@ -638,6 +658,7 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
     this.#addColumnIfMissing("conversation_messages", "context_json", "TEXT NOT NULL DEFAULT '{}'");
     this.#addColumnIfMissing("projects", "auto_delegate", "INTEGER NOT NULL DEFAULT 0");
     this.#addColumnIfMissing("provider_settings", "daily_token_budget", "INTEGER");
+    this.#addColumnIfMissing("tasks", "waiting_for_slot", "INTEGER NOT NULL DEFAULT 0");
     this.#addColumnIfMissing("executions", "prompt", "TEXT");
     this.#addColumnIfMissing("tasks", "dispatch_lease", "TEXT");
     this.#addColumnIfMissing("tasks", "target_directory_id", "TEXT");
@@ -862,6 +883,7 @@ function mapTask(row: unknown, directoryIds: string[], branch: string | null): C
   return { id: stringValue(item, "id"), projectId: stringValue(item, "project_id"), targetDirectoryId: nullableString(item, "target_directory_id"), directoryIds, usesWorktree: Boolean(item.uses_worktree), title: stringValue(item, "title"), prompt: stringValue(item, "prompt"),
     priority: stringValue(item, "priority") as ControlRoomTask["priority"], status: stringValue(item, "status") as ControlRoomTask["status"],
     kind: stringValue(item, "kind") as ControlRoomTask["kind"], worktreePath: nullableString(item, "worktree_path"), branch, dispatchLease: nullableString(item, "dispatch_lease"),
+    ...(item.status === "planning" && item.waiting_for_slot === 1 ? { waitingForSlot: true as const } : {}),
     ...(item.comparison_id ? { comparisonId: stringValue(item, "comparison_id") } : {}),
     ...(item.pinned_at ? { pinnedAt: stringValue(item, "pinned_at") } : {}),
     ...(item.agent_profile_id ? { agentProfileId: stringValue(item, "agent_profile_id") } : {}),

@@ -47,6 +47,7 @@ export function ExecutionSession({ client, executionId, showRequest = true, show
   const pending = permissions.filter((permission) => permission.status === "pending");
   const decided = permissions.filter((permission) => permission.status !== "pending");
   const preparing = active && execution.status === "planned" && !session.events.some((event) => event.kind === "started");
+  const queued = preparing && task.waitingForSlot;
   const editPolicy = session.events.filter((event) => event.kind === "edit_policy").at(-1)?.payload;
   const hasEvents = session.events.some((event) => event.kind !== "started");
   // Persisted fallback for runs without streamed text (legacy history or a reload). For a failed or
@@ -56,7 +57,7 @@ export function ExecutionSession({ client, executionId, showRequest = true, show
     ? (persisted && !repeatsReason(persisted, outcome.message) ? persisted : "")
     : persisted || execution.summary?.trim() || "";
   const body = !active && !items.some((item) => item.kind === "message") ? persistedBody : "";
-  const waiting = !active ? null : preparing
+  const waiting = !active ? null : queued ? "Aguardando uma vaga para executar." : preparing
     ? task.usesWorktree ? "Criando a cópia separada da tarefa. Em repositórios grandes isso pode levar alguns minutos." : "Preparando a rodada…"
     : pending.length ? "O agente aguarda a sua decisão para continuar."
     : hasEvents ? "O agente está trabalhando…" : "Aguardando a primeira resposta do agente…";
@@ -70,7 +71,7 @@ export function ExecutionSession({ client, executionId, showRequest = true, show
         </article>
       )}
       <div className="session-status" role="status" aria-live="polite">
-        <span className={`connection-pill ${connection}`}>{preparing && (connection === "connecting" || connection === "live") ? "Preparando…" : connectionCopy[connection]}</span>
+        <span className={`connection-pill ${connection}`}>{queued ? "Na fila" : preparing && (connection === "connecting" || connection === "live") ? "Preparando…" : connectionCopy[connection]}</span>
         {execution.model && <span className="provider-tag">{execution.model}</span>}
         {execution.transport === "legacy" && <span className="provider-tag">Legado</span>}
         {active && (

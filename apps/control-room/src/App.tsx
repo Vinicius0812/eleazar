@@ -478,7 +478,7 @@ export function App({ client }: { client: ControlRoomClient }) {
    */
   function tryAgain(task: Task, run: Run | undefined) {
     void mutate(() => untilPreparing(task.id, run?.provider ? client.resumeTask(task.id) : client.retryTask(task.id).then(() => client.executeTask(task.id, "auto"))),
-      run?.provider ? "Rodada retomada de onde parou." : "Tarefa executada de novo.");
+      "Nova rodada solicitada. Acompanhe o andamento da tarefa.");
   }
   /** What a confirmed delivery step did, in the operator's words. */
   function deliveryNotice(done: TaskOutboundAction): string {
@@ -581,7 +581,7 @@ export function App({ client }: { client: ControlRoomClient }) {
     window.location.hash = "/tasks/new";
   }
   function executeProposal(conversationId: string, proposal: TaskProposal, options?: { imageIds: string[]; provider: string }) {
-    void mutate(() => options ? client.executeProposal(conversationId, proposal.id, options) : client.executeProposal(conversationId, proposal.id), (result) => result.executionError ? "Tarefa criada e salva na fila." : `"${proposal.title}": o agente já começou.`,
+    void mutate(() => options ? client.executeProposal(conversationId, proposal.id, options) : client.executeProposal(conversationId, proposal.id), (result) => result.executionError ? "Tarefa criada e salva na fila." : result.task.waitingForSlot ? "Tarefa na fila de execução." : `"${proposal.title}": o agente já começou.`,
       (result) => { if (result.executionError) setError(`A tarefa foi criada, mas o agente não começou: ${result.executionError}`); });
   }
   function submitTask(input: CreateTaskInput, execute: TaskExecuteRequest | null) {
@@ -593,7 +593,7 @@ export function App({ client }: { client: ControlRoomClient }) {
       return created;
     }, (task) => !execute ? "Tarefa salva na fila."
       : task.status === "waiting_approval" ? "Tarefa criada. Ela usa mais de uma pasta: aprove o escopo para o agente começar."
-      : task.executionError ? "Tarefa criada e salva na fila." : "Tarefa criada. O agente já começou.", (task) => {
+      : task.executionError ? "Tarefa criada e salva na fila." : task.waitingForSlot ? "Tarefa na fila de execução." : "Tarefa criada. O agente já começou.", (task) => {
       setProjectFilter(task.projectId);
       setQuery("");
       openTask(task.id);
@@ -601,7 +601,7 @@ export function App({ client }: { client: ControlRoomClient }) {
     });
   }
   function submitComparison(input: CreateTaskInput, rivals: string[]) {
-    void mutate(() => client.startComparison(input, rivals), "Os agentes estão trabalhando, cada um na própria cópia separada. Acompanhe a comparação aqui.", (started) => {
+    void mutate(() => client.startComparison(input, rivals), "Comparação criada. Acompanhe o andamento de cada agente aqui.", (started) => {
       setProjectFilter(input.projectId);
       window.location.hash = `/comparisons/${encodeURIComponent(started.comparisonId)}`;
       if (started.errors[0]) setError(`Uma das versões não começou e ficou na fila: ${started.errors[0].error}`);
@@ -898,7 +898,7 @@ export function App({ client }: { client: ControlRoomClient }) {
                {!data ? <div className="loading-area page"><LoadingOverlay label="Carregando projeto…" /></div>
                  : viewedProject ? <ProjectPage client={client} project={viewedProject} section={projectView.section}
                      location={{ ...(projectView.directoryId ? { directoryId: projectView.directoryId } : {}), ...(projectView.path ? { path: projectView.path } : {}) }}
-                     cards={tasks.filter((task) => task.projectId === viewedProject.id).map(placed)} statusLabel={(card) => statuses[card.task.status]}
+                     cards={tasks.filter((task) => task.projectId === viewedProject.id).map(placed)} statusLabel={(card) => card.task.waitingForSlot ? "Na fila" : statuses[card.task.status]}
                      actions={<>
                        <button type="button" className="secondary" disabled={busy} onClick={() => open({ kind: "edit-project", project: viewedProject })}><Pencil size={15} aria-hidden="true" /> Editar projeto</button>
                        <a className="primary" href="#/tasks/new" onClick={() => setProjectFilter(viewedProject.id)}><Plus size={16} aria-hidden="true" /> Nova tarefa</a>
@@ -935,7 +935,7 @@ export function App({ client }: { client: ControlRoomClient }) {
                {error && <div className="error" role="alert">{error}</div>}
                {formError && <div className="error" role="alert">{formError}</div>}
                {!data ? <div className="loading-area page"><LoadingOverlay label="Carregando comparação…" /></div>
-                 : <ComparisonPage client={client} comparisonId={comparisonId} tasks={tasks} runs={data.runs} busy={busy} statusLabel={(task) => statuses[task.status]}
+                 : <ComparisonPage client={client} comparisonId={comparisonId} tasks={tasks} runs={data.runs} busy={busy} statusLabel={(task) => task.waitingForSlot ? "Na fila" : statuses[task.status]}
                      onChoose={(taskId) => void mutate(() => client.chooseComparisonAttempt(comparisonId, taskId), "Versão escolhida. As outras foram deixadas de lado, com as branches preservadas.", () => openTask(taskId))} />}
              </section>
            ) : taskRoute ? (
@@ -981,7 +981,7 @@ export function App({ client }: { client: ControlRoomClient }) {
                      supportsScope={Boolean(providers.find((item) => item.provider === selectedRun.provider)?.editPolicies?.includes("scope"))}
                      roots={(data?.projects.find((item) => item.id === selectedTask.projectId)?.directories ?? []).filter((item) => selectedTask.directoryIds.includes(item.id))} worktree={selectedTask.usesWorktree}
                      primary={selectedTask.status !== "failed"}
-                     onSend={(prompt, editPolicy) => void mutate(() => editPolicy ? client.sendTaskMessage(selectedTask.id, prompt, editPolicy) : client.sendTaskMessage(selectedTask.id, prompt), "Mensagem enviada ao agente.")} /> : undefined}
+                     onSend={(prompt, editPolicy) => void mutate(() => editPolicy ? client.sendTaskMessage(selectedTask.id, prompt, editPolicy) : client.sendTaskMessage(selectedTask.id, prompt), "Nova rodada solicitada.")} /> : undefined}
                     publishing={selectedTask.branch ? <TaskPublishing task={selectedTask} actions={selectedActions} busy={busy} pullRequests={selectedPullRequests}
                      onSuggest={() => client.suggestCommit(selectedTask.id)}
                      onRefreshPullRequests={() => void mutate(async () => { const result = await client.refreshPullRequests(selectedTask.id); if (result.warnings[0]) throw new Error(result.warnings[0]); return result; }, "Pull request atualizado.")} locked={!selectedTaskFinished}
@@ -1048,7 +1048,7 @@ export function App({ client }: { client: ControlRoomClient }) {
               : <div className="loading-area page"><LoadingOverlay label="Carregando sala de controle…" /></div>
           ) : (
             <>
-              {active === "settings" ? <SettingsPage notificationsOn={notificationsOn} theme={theme} onToggleNotifications={() => void toggleNotifications()} onShortcuts={() => setShortcutsOpen(true)}
+              {active === "settings" ? <SettingsPage client={client} providers={providers} notificationsOn={notificationsOn} theme={theme} onToggleNotifications={() => void toggleNotifications()} onShortcuts={() => setShortcutsOpen(true)}
                 interfacePreference={interfacePreference} onInterfacePreference={setInterfacePreference}
                 onToggleTheme={() => setTheme((value) => value === "dark" ? "light" : "dark")}
                 providersSummary={providers.length ? `${providers.filter((item) => item.available && item.authenticated !== false).length} de ${providers.length} prontos.` : ""} />
@@ -1454,7 +1454,7 @@ export function App({ client }: { client: ControlRoomClient }) {
               <span className="task-id">{dialog.task.id} · {projectName(dialog.task.projectId)}</span>
               <h3>{dialog.task.title}</h3>
               <p className="form-intro">
-                O agente começa assim que você confirmar. O resultado fica no histórico desta tarefa.
+                A rodada começa assim que houver vaga. O resultado fica no histórico da tarefa.
               </p>
               {providersError && <div className="error" role="alert">Não foi possível consultar os agentes: {providersError}</div>}
               <ExecutionLaunchFields launch={launch} busy={busy} roots={(data?.projects.find((item) => item.id === dialog.task.projectId)?.directories ?? []).filter((item) => dialog.task.directoryIds.includes(item.id))} worktree={dialog.task.usesWorktree} />
@@ -1463,7 +1463,7 @@ export function App({ client }: { client: ControlRoomClient }) {
                 <button className="primary" disabled={busy} onClick={() => void mutate(() => {
                   const options = launch.options();
                   return untilPreparing(dialog.task.id, Object.keys(options).length ? client.executeTask(dialog.task.id, launch.provider, options) : client.executeTask(dialog.task.id, launch.provider));
-                }, "O agente começou. Esta tela se atualiza enquanto ele trabalha.")}>
+                }, "Execução solicitada. Acompanhe o andamento da tarefa.")}>
                   <Play size={16} /> {busy ? "Iniciando…" : "Executar agora"}
                 </button>
               </div>

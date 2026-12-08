@@ -154,7 +154,7 @@ function healthy(provider: ProviderName): FakeAdapter {
 }
 
 describe("Router com cota", () => {
-  it("o Automatico evita um provedor com a cota quase esgotada e pula o esgotado; a escolha explicita continua valendo", async () => {
+  it("o Automatico evita um provedor com a cota quase esgotada e pula o esgotado; a escolha explicita tambem bloqueia cota esgotada", async () => {
     const router = new Router(registryOf([healthyCodex, healthyAntigravity], () => preferences()));
     const baseline = await router.route({ prompt: "Implemente a API", taskKind: "implementation" });
     const favourite = baseline.selected!;
@@ -169,8 +169,9 @@ describe("Router com cota", () => {
     const low = await router.route({ prompt: "Implemente a API", taskKind: "implementation" });
     expect(low.candidates.find((item) => item.provider === favourite)?.reasons).toContain("cota em 85%: -40");
 
+    expect((await router.route({ prompt: "Implemente a API", taskKind: "implementation", preferredProvider: favourite })).selected).toBe(favourite);
     router.useQuota(() => ({ usedPercent: 120, source: "budget" }));
     expect((await router.route({ prompt: "Implemente a API", taskKind: "implementation" })).selected).toBeNull();
-    expect((await router.route({ prompt: "Implemente a API", taskKind: "implementation", preferredProvider: favourite })).selected).toBe(favourite);
+    expect((await router.route({ prompt: "Implemente a API", taskKind: "implementation", preferredProvider: favourite })).selected).toBeNull();
   });
 });

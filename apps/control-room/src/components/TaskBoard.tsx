@@ -48,7 +48,7 @@ export function TaskBoard({ cards, busy, location, onOpen, onExecute }: {
                   )}
                   <footer>
                     <span className="board-card-fact">{fact}</span>
-                    {lane.id === "queued"
+                    {task.status === "queued"
                       ? <button className="text-button" aria-label={`Executar ${task.title}`} disabled={busy} onClick={() => onExecute(task)}><Play size={13} aria-hidden="true" /> Executar</button>
                       : <time dateTime={at} title={new Date(at).toLocaleString("pt-BR")}>{relativeTime(at)}</time>}
                   </footer>
