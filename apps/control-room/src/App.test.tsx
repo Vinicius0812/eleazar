@@ -215,6 +215,46 @@ describe("Chat", () => {
   const answer = (over: Partial<ConversationMessage>): ConversationMessage => ({ id: "a1", conversationId: "c1", role: "assistant", mode: "coordinator", kind: "text", content: "", proposals: [], status: "done", error: null, createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z", ...over });
   const detail = (messages: ConversationMessage[]): ConversationDetail => ({ conversation: { id: "c1", title: "Login", space: "code", projectId: null, createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" }, messages, active: false, lastEventId: "c1:4" });
 
+  it("keeps one model picker and one Code mode control in the composer", async () => {
+    const controlled = client();
+    vi.spyOn(controlled, "getConversationSpaceSettings").mockResolvedValue({
+      space: "code", defaultMode: "coordinator", model: null, activeModel: null,
+      models: [{ id: "sonnet", name: "Sonnet" }, { id: "sonnet", name: "Sonnet" }],
+    });
+    const save = vi.spyOn(controlled, "saveConversationSpaceSettings");
+    const user = userEvent.setup();
+    render(<App client={controlled} />);
+    const picker = await screen.findByRole("combobox", { name: "Modelo do Code" });
+    const composer = screen.getByRole("textbox", { name: "Mensagem" }).closest("form");
+    expect(composer).toContainElement(picker);
+    expect(composer).toContainElement(screen.getByRole("group", { name: "Modo da mensagem" }));
+    expect(screen.queryByLabelText("Modo padrão do Code")).not.toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Propor tarefas" })).toHaveLength(1);
+    const ask = screen.getByRole("button", { name: "Perguntar sobre o projeto" });
+    await user.click(ask);
+    expect(ask).toHaveAttribute("aria-pressed", "true");
+    expect(save).not.toHaveBeenCalled();
+    await chooseOption(user, picker, "Sonnet");
+    expect(save).toHaveBeenCalledWith("code", { model: "sonnet" });
+    expect(ask).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("restores the saved read-only mode while the model catalog is loading", async () => {
+    const controlled = client();
+    vi.spyOn(controlled, "getConversationSpaceSettings").mockImplementation(async (_space, discover) =>
+      discover ? new Promise<ConversationSpaceSettings>(() => undefined)
+        : { space: "code", defaultMode: "chat", model: null, activeModel: null, models: [] });
+    const send = vi.spyOn(controlled, "sendConversationMessage");
+    const user = userEvent.setup();
+    render(<App client={controlled} />);
+    const message = await screen.findByRole("textbox", { name: "Mensagem" });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Perguntar sobre o projeto" })).toHaveAttribute("aria-pressed", "true"));
+    expect(screen.getByRole("combobox", { name: "Modelo do Code" })).toBeDisabled();
+    await user.type(message, "Onde fica o login?");
+    await user.click(screen.getByRole("button", { name: "Enviar" }));
+    await waitFor(() => expect(send).toHaveBeenCalledWith("c1", "Onde fica o login?", "chat"));
+  });
+
   it("sends to the coordinator by default and offers an explicit read-only mode", async () => {
     const controlled = client();
     const send = vi.spyOn(controlled, "sendConversationMessage");
@@ -245,6 +285,7 @@ describe("Chat", () => {
     await user.type(await screen.findByRole("textbox", { name: "Mensagem" }), "Rascunho Code");
     await user.click(screen.getByRole("button", { name: "Chat" }));
     const picker = await screen.findByRole("combobox", { name: "Modelo do Chat" });
+    expect(screen.getByRole("textbox", { name: "Mensagem" }).closest("form")).toContainElement(picker);
     await waitFor(() => expect(picker).toHaveTextContent("Haiku"));
     await chooseOption(user, picker, "Haiku 4.5");
     expect(save).toHaveBeenCalledWith("chat", { model: "haiku-4-5" });

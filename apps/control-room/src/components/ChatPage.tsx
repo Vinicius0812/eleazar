@@ -94,11 +94,12 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
   const [codeMode, setMode] = useState<ConversationMode | null>(null);
   const [settings, setSettings] = useState<ConversationSpaceSettings | null>(null);
   const [settingsError, setSettingsError] = useState("");
-  const [showSettings, setShowSettings] = useState(false);
+  const [loadingModels, setLoadingModels] = useState(true);
   const [savingSettings, setSavingSettings] = useState(false);
   const activeSettings = settings?.space === space ? settings : null;
   const mode = general ? "general" : codeMode ?? activeSettings?.defaultMode ?? "coordinator";
   const settingsReady = Boolean(activeSettings);
+  const modelOptions = [...new Map((activeSettings?.models ?? []).filter(({ id }) => id).map(({ id, name }) => [id, { value: id, label: name }])).values()];
   const [sending, setSending] = useState(false);
   const [recovering, setRecovering] = useState(false);
   const [keptChatting, setKeptChatting] = useState<string[]>([]);
@@ -114,12 +115,25 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
     if (!knownSpace) return;
     let alive = true;
     setSettingsError("");
-    client.getConversationSpaceSettings(space, general || showSettings).then(
-      (value) => { if (alive) setSettings(value); },
-      (error: unknown) => { if (alive) setSettingsError(error instanceof Error ? error.message : "Não foi possível carregar os modelos."); }
-    );
+    setLoadingModels(true);
+    void (async () => {
+      try {
+        // Restore Code's saved mode before starting provider discovery.
+        if (space === "code") {
+          const saved = await client.getConversationSpaceSettings(space, false);
+          if (!alive) return;
+          setSettings(saved);
+        }
+        const discovered = await client.getConversationSpaceSettings(space, true);
+        if (alive) setSettings(discovered);
+      } catch (error) {
+        if (alive) setSettingsError(error instanceof Error ? error.message : "Não foi possível carregar os modelos.");
+      } finally {
+        if (alive) setLoadingModels(false);
+      }
+    })();
     return () => { alive = false; };
-  }, [client, space, general, showSettings, knownSpace]);
+  }, [client, space, knownSpace]);
 
   useEffect(() => {
     let alive = true;
@@ -140,7 +154,7 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
   const selectedProjectId = general ? null : projectId ?? (conversationId ? current?.projectId ?? null : context.projectId);
   const pinned = facts.projects.find((project) => project.id === selectedProjectId);
   const visible = conversations.filter((item) => (item.space ?? "code") === space && (!projectId || item.projectId === projectId));
-  const chatBlocked = general && (!activeSettings?.activeModel || Boolean(settingsError));
+  const chatBlocked = general ? !activeSettings?.activeModel || Boolean(settingsError) : !settingsReady && codeMode === null;
   const newHref = projectId ? `#/projects/${encodeURIComponent(projectId)}/chat` : general ? "#/chat?space=chat" : "#/chat";
   const lastAnswer = chat.messages.at(-1);
   const previousMessage = chat.messages.at(-2);
@@ -251,13 +265,11 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
     listToggle.current?.focus();
   }
 
-  function saveSettings(input: Partial<Pick<ConversationSpaceSettings, "model" | "defaultMode">>) {
+  function saveModel(model: string | null) {
     setSavingSettings(true);
     void act(async () => {
       try {
-        const saved = await client.saveConversationSpaceSettings(space, input);
-        setSettings((current) => input.model === undefined && current?.space === space ? { ...saved, models: current.models } : saved);
-        if (input.defaultMode) setMode(null);
+        setSettings(await client.saveConversationSpaceSettings(space, { model }));
       } finally { setSavingSettings(false); }
     });
   }
@@ -286,24 +298,6 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
               <button type="button" className={`chat-mode ${!general ? "on" : ""}`} aria-pressed={!general} disabled={sending || savingSettings} onClick={() => { if (general) window.location.hash = "/chat?space=code"; }}>Code</button>
               <button type="button" className={`chat-mode ${general ? "on" : ""}`} aria-pressed={general} disabled={sending || savingSettings} onClick={() => { if (!general) window.location.hash = "/chat?space=chat"; }}>Chat</button>
             </div>}
-            {general && <Select aria-label="Modelo do Chat" size="compact"
-              value={activeSettings?.activeModel ?? ""} disabled={savingSettings || !activeSettings?.models.length}
-              placeholder={settingsReady ? "Modelo econômico indisponível" : "Consultando modelos…"}
-              options={(activeSettings?.models ?? []).map(({ id, name }) => ({ value: id, label: name }))}
-              onChange={(model) => saveSettings({ model })} />}
-            {general && !settingsError && settingsReady && chatBlocked && <p className="chat-note">Selecione um Haiku anunciado pelo Claude Code para conversar.</p>}
-            {!general && <details open={showSettings} onToggle={(event) => setShowSettings(event.currentTarget.open)}>
-              <summary>Modelo do Code · {activeSettings?.activeModel ?? "Padrão do Claude Code"}</summary>
-              {showSettings && <>
-                <Select aria-label="Modelo do Code" size="compact" value={activeSettings?.model ?? ""} disabled={savingSettings || !settingsReady}
-                  options={[{ value: "", label: "Padrão do provedor" }, ...(activeSettings?.models ?? []).map(({ id, name }) => ({ value: id, label: name }))]}
-                  onChange={(model) => saveSettings({ model: model || null })} />
-                <Select aria-label="Modo padrão do Code" size="compact" value={activeSettings?.defaultMode ?? "coordinator"} disabled={savingSettings || !settingsReady}
-                  options={[{ value: "coordinator", label: "Propor tarefas" }, { value: "chat", label: "Perguntar sobre o projeto" }]}
-                  onChange={(defaultMode) => saveSettings({ defaultMode })} />
-              </>}
-            </details>}
-            {settingsError && (general || showSettings) && <p role="alert" className="chat-note">{settingsError}</p>}
           </div>
           {conversationId && <div className="chat-heading">
             <h1 id="chat-title" tabIndex={-1}>{current?.title ?? "Conversa"}</h1>
@@ -381,17 +375,27 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
                   setBrief(null);
                   setDraftContext({ ...context, projectId: next, references: context.references.filter((item) => !("projectId" in item)) });
                 }} />
-              <div className="chat-mode-group" role="group" aria-label="Modo da mensagem">
-                <button type="button" className={`chat-mode ${mode === "coordinator" ? "on" : ""}`} aria-pressed={mode === "coordinator"} onClick={() => setMode("coordinator")}>Propor tarefas</button>
-                <button type="button" className={`chat-mode ${mode === "chat" ? "on" : ""}`} aria-pressed={mode === "chat"} onClick={() => setMode("chat")}>Perguntar sobre o projeto</button>
-              </div>
             </>}
+            <Select key={space} aria-label={general ? "Modelo do Chat" : "Modelo do Code"} className="chat-model-picker"
+              size="compact" variant="chip" value={(general ? activeSettings?.activeModel : activeSettings?.model) ?? ""}
+              disabled={sending || savingSettings || loadingModels || !settingsReady || (general && !modelOptions.length)}
+              placeholder={loadingModels ? "Consultando modelos…" : "Modelo indisponível"}
+              options={general || !settingsReady ? modelOptions : [{
+                value: "", label: "Padrão do provedor", description: activeSettings?.model == null ? activeSettings?.activeModel ?? undefined : undefined
+              }, ...modelOptions]}
+              onChange={(model) => saveModel(model || null)} />
+            {!general && <div className="chat-mode-group" role="group" aria-label="Modo da mensagem">
+              <button type="button" className={`chat-mode ${mode === "coordinator" ? "on" : ""}`} aria-pressed={mode === "coordinator"} onClick={() => setMode("coordinator")}>Propor tarefas</button>
+              <button type="button" className={`chat-mode ${mode === "chat" ? "on" : ""}`} aria-pressed={mode === "chat"} onClick={() => setMode("chat")}>Perguntar sobre o projeto</button>
+            </div>}
             {chat.active && conversationId
               ? <button type="button" className="secondary chat-send" onClick={() => void act(() => client.cancelConversation(conversationId))}><Square size={14} aria-hidden="true" /> Parar</button>
               : <button className="primary chat-send" aria-keyshortcuts="Control+Enter" title="Enviar (Ctrl+Enter)" disabled={sending || savingSettings || chatBlocked || !knownSpace || (!text.trim() && !files.length)}>
                 <ArrowUp size={16} aria-hidden="true" /> {sending ? "Enviando…" : "Enviar"}<kbd className="chat-send-shortcut" aria-hidden="true">Ctrl ↵</kbd>
               </button>}
           </div>
+          {settingsError && <p role="alert" className="chat-composer-hint">{settingsError}</p>}
+          {general && !settingsError && settingsReady && chatBlocked && <p className="chat-composer-hint">Selecione um Haiku anunciado pelo Claude Code para conversar.</p>}
           {!general && <p className="chat-composer-hint">{composerHint({ mode, pinned: pinned ?? null, projects: facts.projects, extraContext: Boolean(files.length || context.references.length || brief) })}</p>}
         </form>
       </div>

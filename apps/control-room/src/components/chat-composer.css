@@ -52,6 +52,11 @@
   border: 1px solid var(--border-strong); border-radius: var(--control-radius); background: var(--surface); font-size: var(--type-support);
 }
 .chat-composer-footer .chat-project-chip .select-trigger:hover:not(:disabled) { background: var(--surface-hover); }
+.chat-composer-footer .chat-model-picker { max-width: min(100%, 180px); }
+.chat-composer-footer .chat-model-picker .select-trigger {
+  min-height: var(--control-height); border-color: var(--border-strong); border-radius: var(--control-radius);
+  background: var(--surface); padding-inline: 10px;
+}
 .chat-composer-footer .chat-project-chip.is-locked { min-height: var(--control-height); border-radius: var(--control-radius); font-size: var(--type-support); }
 .chat-composer-footer .chat-mode-group {
   flex-wrap: nowrap; gap: 2px; height: var(--control-height); padding: 3px;
