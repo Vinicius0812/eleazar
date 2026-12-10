@@ -31,3 +31,16 @@ O Claude ACP com Haiku passou nos dois cenários em Windows nativo: pasta comum 
 4. Se for necessário adicionar uma pasta, pedir aprovação explícita apenas para aquela tarefa. Não misturar o histórico de uma sessão com escopo mais amplo em uma mais estreita.
 
 MCP, Áreas aninhadas e controles separados de leitura e escrita ficam fora do piloto. Não expor seletor de Áreas até o primeiro critério passar.
+
+## Piloto de consulta no backend
+
+O piloto usa a API local do Control Room e não aparece na interface. Registre duas subpastas irmãs de um projeto descartável; o teste de integração já faz isso sem tocar nos projetos reais.
+
+1. Em `POST /api/control-room/projects/:projectId/areas`, envie `{ "name": "...", "directoryId": "...", "path": "subpasta" }`. A pasta é relativa a um diretório já cadastrado. O vínculo é fixo e Áreas sobrepostas são recusadas.
+2. `GET /api/control-room/projects/:projectId/areas/:areaId/files` lista a Área. `path` seleciona uma pasta relativa e `q` busca por nome ou caminho. A listagem já devolve `kind`, `path` e `revision` para referências.
+3. Crie uma conversa em `POST /api/control-room/conversations` com `projectId` e `areaId`. Para listar apenas suas conversas, use ambos como parâmetros na listagem. Conversas anteriores não ganham uma Área retroativamente.
+4. Em `POST /api/control-room/conversations/:id/messages`, cada referência usa `projectId`, `directoryId`, `areaId`, `kind`, `path` e `revision`. Por padrão, só os caminhos são enviados ao agente. Com `includeReferenceContents: true`, o backend também inclui texto UTF-8 dos arquivos selecionados e revisados, até 32 KiB no total. Referenciar uma pasta não envia seu conteúdo.
+
+O agente roda sem ferramentas nesse fluxo: a busca e a leitura selecionada são feitas no servidor. A conversa é retomada apenas pelo mesmo ID e não reutiliza sessão de provedor nem o conteúdo de referências de turnos anteriores como contexto invisível. Se a pasta for movida, substituída ou não puder mais ser verificada, o fluxo para em vez de usar o projeto inteiro. Links, junctions e caminhos protegidos ficam de fora.
+
+Propostas, execução de tarefas, memória global, anexos e concessões temporárias ainda não fazem parte desse piloto. Antes do seletor, ligar e testar essas operações quando precisarem de escopo de Área; não redirecionar automaticamente ao fluxo que usa o projeto inteiro.

@@ -396,7 +396,7 @@ function identity(info: Stats): string { return `${info.dev}:${info.ino}:${info.
 function fileIdentity(info: Stats): string { return `${identity(info)}:${info.size}:${info.mtimeMs}:${info.ctimeMs}:${info.mode}`; }
 
 /** Check every component, including parents of a registered root, to refuse links and junctions. */
-function checkedPath(rootPath: string, segments: string[]): { absolute: string; rootIdentity: string } {
+export function checkedPath(rootPath: string, segments: string[]): { absolute: string; rootIdentity: string } {
   const root = resolve(rootPath);
   const drive = parse(root).root;
   const rootParts = root.slice(drive.length).split(sep).filter(Boolean);
@@ -424,15 +424,15 @@ function checkedPath(rootPath: string, segments: string[]): { absolute: string; 
 function decodeUtf8(bytes: Uint8Array): string { return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes); }
 function mixedEndings(content: string): boolean { return /\r(?!\n)/.test(content) || content.includes("\r\n") && /(?<!\r)\n/.test(content); }
 
-function readEditable(rootPath: string, segments: string[]): { absolute: string; content: string; revision: string; mode: number } {
+export function readEditable(rootPath: string, segments: string[], limits = { maxBytes: maxPreviewBytes, singleLink: false }): { absolute: string; content: string; revision: string; mode: number } {
   const checked = checkedPath(rootPath, segments);
   const before = lstatSync(checked.absolute);
-  if (!before.isFile() || before.size > maxPreviewBytes) throw new Error("Somente arquivos de texto existentes de até 512 KB podem ser editados.");
+  if (!before.isFile() || before.size > limits.maxBytes || (limits.singleLink && before.nlink !== 1)) throw new Error("Somente arquivos de texto existentes de até 512 KB podem ser editados.");
   const handle = openSync(checked.absolute, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
   try {
     const info = fstatSync(handle);
     if (!info.isFile() || fileIdentity(info) !== fileIdentity(before)) throw conflict("O arquivo mudou durante a leitura. Recarregue-o.");
-    const buffer = Buffer.alloc(maxPreviewBytes + 1);
+    const buffer = Buffer.alloc(limits.maxBytes + 1);
     let length = 0;
     while (length < buffer.length) {
       const bytesRead = readSync(handle, buffer, length, buffer.length - length, length);
@@ -441,7 +441,7 @@ function readEditable(rootPath: string, segments: string[]): { absolute: string;
     }
     const after = fstatSync(handle);
     const rechecked = checkedPath(rootPath, segments);
-    if (length > maxPreviewBytes || length !== info.size || fileIdentity(info) !== fileIdentity(after) || fileIdentity(info) !== fileIdentity(lstatSync(checked.absolute)) || checked.rootIdentity !== rechecked.rootIdentity) throw conflict("O arquivo ou a pasta mudou durante a leitura. Recarregue-o.");
+    if (length > limits.maxBytes || length !== info.size || (limits.singleLink && after.nlink !== 1) || fileIdentity(info) !== fileIdentity(after) || fileIdentity(info) !== fileIdentity(lstatSync(checked.absolute)) || checked.rootIdentity !== rechecked.rootIdentity) throw conflict("O arquivo ou a pasta mudou durante a leitura. Recarregue-o.");
     const bytes = buffer.subarray(0, length);
     if (bytes.includes(0)) throw new Error("Arquivos binários não podem ser editados.");
     const content = decodeUtf8(bytes);

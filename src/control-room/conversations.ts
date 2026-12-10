@@ -7,6 +7,7 @@ import { projectBriefContext, readProjectBriefSelection } from "../core/project-
 import { SkillCatalog } from "../core/skill-catalog.js";
 import { TaskFileExplorer } from "./file-explorer.js";
 import { resolveChatReferences } from "./chat-references.js";
+import { ProjectAreas } from "./project-areas.js";
 
 /**
  * Host wiring of the main chat: the catalog the coordinator may choose from (registered projects and
@@ -17,6 +18,7 @@ export function createConversationService(store: ConversationStore, service: Con
     catalog: () => conversationCatalog(service, registry),
     codeModel: () => registry.preferences("claude").defaultModel,
     workspace: (projectId) => conversationWorkspace(service, projectId),
+    areas: new ProjectAreas(service),
     briefContext: (projectId, revision) => {
       const brief = readProjectBriefSelection(service.store, projectId, revision);
       return { context: projectBriefContext(brief), sourceTaskIds: brief.sourceTaskIds };

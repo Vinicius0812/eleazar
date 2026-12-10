@@ -20,7 +20,8 @@ export async function resolveChatReferences(input: unknown, pinnedProjectId: str
   const profiles = input.some((row) => row?.kind === "profile") ? deps.catalog.listAgents() : [];
   for (const item of input) {
     if (!item || typeof item !== "object" || Array.isArray(item)) throw new Error("Referência inválida.");
-    const { kind, projectId, directoryId, path, id, revision } = item as Record<string, unknown>;
+    const { kind, projectId, directoryId, path, id, revision, areaId } = item as Record<string, unknown>;
+    if (areaId !== undefined) throw new Error("Referências de Área só podem ser usadas na própria Área.");
     if (kind === "file" || kind === "folder") {
       if (!pinnedProjectId || projectId !== pinnedProjectId || typeof directoryId !== "string" || typeof path !== "string") {
         throw new Error("A referência precisa pertencer ao projeto desta conversa.");

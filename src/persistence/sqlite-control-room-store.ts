@@ -25,6 +25,7 @@ import type {
 } from "../core/control-room.js";
 import type { ProviderPreferences } from "../core/contracts.js";
 import type { ProjectBrief } from "../core/project-brief.js";
+import type { StoredProjectArea } from "../core/project-area.js";
 import type { Conversation, ConversationEvent, ConversationEventKind, ConversationMessage, ConversationSpace, ConversationSpaceSettings, ConversationStore, TaskProposal } from "../core/conversations.js";
 import type { ConversationImage, ImageMime } from "../core/conversation-attachments.js";
 import { prunePrivateImages, readPrivateImage, removePrivateImage, writePrivateImage } from "./private-image-files.js";
@@ -657,6 +658,12 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
     this.#db.exec(`CREATE TABLE IF NOT EXISTS conversation_space_settings (
       space TEXT PRIMARY KEY, model TEXT, default_mode TEXT NOT NULL, updated_at TEXT NOT NULL)`);
     this.#addColumnIfMissing("conversations", "space", "TEXT NOT NULL DEFAULT 'code'");
+    this.#db.exec(`CREATE TABLE IF NOT EXISTS project_areas (
+      id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id),
+      directory_id TEXT NOT NULL, name TEXT NOT NULL, path TEXT NOT NULL, root_identity TEXT NOT NULL,
+      UNIQUE (project_id, directory_id, path))`);
+    // Never clear the area on a conversation; a missing binding must fail closed.
+    this.#addColumnIfMissing("conversations", "area_id", "TEXT");
     this.#addColumnIfMissing("conversation_messages", "model", "TEXT");
     this.#addColumnIfMissing("conversation_messages", "provider", "TEXT");
     this.#addColumnIfMissing("conversation_messages", "usage_json", "TEXT");
@@ -751,8 +758,17 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
         AND NOT EXISTS (SELECT 1 FROM task_directory_scopes scope WHERE scope.task_id = tasks.id)`);
   }
 
+  createArea(area: StoredProjectArea): void {
+    this.#db.prepare("INSERT INTO project_areas (id, project_id, directory_id, name, path, root_identity) VALUES (@id, @projectId, @directoryId, @name, @path, @rootIdentity)").run(area);
+  }
+  listAreas(projectId: string): StoredProjectArea[] {
+    return this.#db.prepare("SELECT id, project_id AS projectId, directory_id AS directoryId, name, path, root_identity AS rootIdentity FROM project_areas WHERE project_id = ? ORDER BY name, id").all(projectId) as StoredProjectArea[];
+  }
+  getArea(id: string): StoredProjectArea | null {
+    return this.#db.prepare("SELECT id, project_id AS projectId, directory_id AS directoryId, name, path, root_identity AS rootIdentity FROM project_areas WHERE id = ?").get(id) as StoredProjectArea | undefined ?? null;
+  }
   createConversation(conversation: Conversation): void {
-    this.#db.prepare("INSERT INTO conversations (id, title, project_id, space, created_at, updated_at) VALUES (@id, @title, @projectId, @space, @createdAt, @updatedAt)").run(conversation);
+    this.#db.prepare("INSERT INTO conversations (id, title, project_id, space, area_id, created_at, updated_at) VALUES (@id, @title, @projectId, @space, @areaId, @createdAt, @updatedAt)").run({ ...conversation, areaId: conversation.areaId ?? null });
   }
   getConversationSpaceSettings(space: ConversationSpace): ConversationSpaceSettings | null {
     return this.#db.prepare("SELECT space, model, default_mode AS defaultMode FROM conversation_space_settings WHERE space = ?").get(space) as ConversationSpaceSettings | undefined ?? null;
@@ -766,7 +782,7 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
     return this.#db.prepare("SELECT * FROM conversations ORDER BY updated_at DESC").all().map(mapConversation).filter(isPresent);
   }
   updateConversation(conversation: Conversation): void {
-    this.#db.prepare("UPDATE conversations SET title = @title, project_id = @projectId, updated_at = @updatedAt WHERE id = @id").run(conversation);
+    this.#db.prepare("UPDATE conversations SET title = @title, project_id = CASE WHEN area_id IS NULL THEN @projectId ELSE project_id END, updated_at = @updatedAt WHERE id = @id").run(conversation);
   }
   deleteConversation(id: string): void {
     const imageIds = this.#db.transaction(() => {
@@ -865,6 +881,7 @@ function mapConversation(row: unknown): Conversation | null {
   if (!row) return null;
   const item = row as Row;
   return { id: stringValue(item, "id"), title: stringValue(item, "title"), projectId: nullableString(item, "project_id"),
+    ...(typeof item.area_id === "string" ? { areaId: item.area_id } : {}),
     space: stringValue(item, "space") as ConversationSpace,
     createdAt: stringValue(item, "created_at"), updatedAt: stringValue(item, "updated_at") };
 }

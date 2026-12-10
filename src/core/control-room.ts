@@ -463,6 +463,9 @@ export interface TaskImageInput {
 }
 
 export interface ControlRoomStore {
+  createArea(area: import("./project-area.js").StoredProjectArea): void;
+  listAreas(projectId: string): import("./project-area.js").StoredProjectArea[];
+  getArea(id: string): import("./project-area.js").StoredProjectArea | null;
   createProject(project: LocalProject): void;
   getProject(id: string): LocalProject | null;
   getProjectBrief(projectId: string): import("./project-brief.js").ProjectBrief | null;

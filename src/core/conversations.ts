@@ -32,6 +32,8 @@ export interface Conversation {
   space: ConversationSpace;
   /** Set for a chat opened from a project page: the project is pinned in the context. */
   projectId: string | null;
+  /** Fixed at creation. Area turns cannot fall back to the project-wide workspace. */
+  areaId?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -163,6 +165,16 @@ function history(messages: readonly ConversationMessage[]): string {
     const text = message.content.length > historyChars ? `${message.content.slice(0, historyChars)}…` : message.content;
     return `${who}: ${text}${proposals}`;
   }).join("\n");
+}
+
+export function areaChatPrompt(name: string, text: string, previous: readonly ConversationMessage[]): string {
+  return [
+    "Você é o assistente do Eleazar nesta Área. Responda em português do Brasil.",
+    "Você não tem ferramentas de arquivos, comandos ou rede. Use somente o texto desta conversa e os trechos selecionados pelo usuário.",
+    "Não proponha nem execute tarefas. Se precisar de um arquivo, peça ao usuário para selecionar um da Área.",
+    `Área: ${JSON.stringify(name)}`,
+    "Conversa nesta Área:", history(previous), "Nova mensagem:", text
+  ].join("\n");
 }
 
 function catalogText(catalog: CoordinatorCatalog, pinnedProjectId: string | null): string {

@@ -19,6 +19,7 @@ import { maxMessageBodyBytes } from "../core/conversation-attachments.js";
 import { resolveProposalChatReferences } from "./chat-references.js";
 import { getProjectBrief, saveProjectBrief } from "../core/project-brief.js";
 import { conversationModes, type ConversationEvent, type ConversationMode, type ConversationSpace } from "../core/conversations.js";
+import { ProjectAreas } from "./project-areas.js";
 
 const uiOrigins = new Set([
   "http://127.0.0.1:5173", "http://localhost:5173",
@@ -50,6 +51,19 @@ async function route(service: ControlRoomService, executor: ControlRoomTaskExecu
     return;
   }
   if (method !== "GET" && method !== "HEAD") assertJsonMutation(request);
+  const projectAreas = /^\/api\/control-room\/projects\/([^/]+)\/areas(?:\/([^/]+)\/files)?$/.exec(url.pathname);
+  if (projectAreas && projectAreas[1]) {
+    const projectId = decodeURIComponent(projectAreas[1]);
+    const areas = new ProjectAreas(service);
+    if (method === "GET") return json(response, 200, projectAreas[2] ? await areas.files(projectId,
+      decodeURIComponent(projectAreas[2]), url.searchParams.get("path") ?? "", url.searchParams.get("q") ?? undefined) : areas.list(projectId));
+    if (method === "POST" && !projectAreas[2]) {
+      const body = await readBody(request);
+      return json(response, 201, areas.create(projectId, stringField(body, "directoryId"),
+        typeof body.path === "string" ? body.path : "", stringField(body, "name")));
+    }
+  }
+  if (url.searchParams.has("areaId")) throw new Error("Use a rota de arquivos ou conversas da Área.");
   if (method === "GET" && url.pathname === "/api/control-room/snapshot") return json(response, 200, service.snapshot());
   if (url.pathname === "/api/control-room/execution-limits" && (method === "GET" || method === "POST")) {
     if (!executor) throw new Error("Executor nao configurado.");
@@ -281,6 +295,7 @@ async function route(service: ControlRoomService, executor: ControlRoomTaskExecu
   }
   if (method === "POST" && url.pathname === "/api/control-room/tasks") {
     const body = await readBody(request); const priority = optionalString(body, "priority"); const kind = optionalString(body, "kind");
+    rejectAreaTask(body);
     if (priority && !isTaskPriority(priority)) throw new Error("Prioridade invalida.");
     if (kind && !taskKinds.includes(kind as typeof taskKinds[number])) throw new Error("Tipo de tarefa invalido.");
     const targetDirectoryId = optionalString(body, "targetDirectoryId");
@@ -304,6 +319,7 @@ async function route(service: ControlRoomService, executor: ControlRoomTaskExecu
   const dispatchMatch = /^\/api\/control-room\/tasks\/([^/]+)\/dispatch$/.exec(url.pathname);
   if (method === "POST" && dispatchMatch?.[1]) {
     const body = await readBody(request);
+    rejectAreaTask(body);
     // Naming a provider here would skip the login confirmation that execute does.
     if (optionalString(body, "selectedProvider")) throw new Error("Escolha o provedor em execute, que confirma a autenticacao.");
     const actions = arrayOfStrings(body.requestedActions, "requestedActions") as TaskAction[];
@@ -331,6 +347,7 @@ async function route(service: ControlRoomService, executor: ControlRoomTaskExecu
   if (method === "POST" && url.pathname === "/api/control-room/comparisons") {
     if (!executor) throw new Error("Executor de provedores nao configurado neste host local.");
     const body = await readBody(request); const priority = optionalString(body, "priority"); const kind = optionalString(body, "kind");
+    rejectAreaTask(body);
     if (priority && !isTaskPriority(priority)) throw new Error("Prioridade invalida.");
     if (kind && !taskKinds.includes(kind as typeof taskKinds[number])) throw new Error("Tipo de tarefa invalido.");
     const providers = arrayOfStrings(body.providers, "providers");
@@ -470,13 +487,17 @@ async function routeConversations(conversations: ConversationService | undefined
   if (url.pathname === "/api/control-room/conversations") {
     if (method === "GET") {
       const space = url.searchParams.get("space");
-      json(response, 200, conversations.list(space === null ? undefined : conversationSpace(space)));
+      const areaId = url.searchParams.get("areaId");
+      if (areaId !== null) new ProjectAreas(service).require(url.searchParams.get("projectId") ?? "", areaId);
+      json(response, 200, conversations.list(space === null ? undefined : conversationSpace(space), areaId ?? undefined));
       return true;
     }
     if (method === "POST") {
       const body = await readBody(request);
       const title = optionalString(body, "title"); const projectId = optionalString(body, "projectId");
+      const areaId = body.areaId === undefined ? undefined : stringField(body, "areaId");
       json(response, 201, conversations.create({ ...(title ? { title } : {}), ...(projectId ? { projectId } : {}),
+        ...(areaId === undefined ? {} : { areaId }),
         ...(body.space === undefined ? {} : { space: conversationSpace(body.space) }) }));
       return true;
     }
@@ -657,7 +678,11 @@ async function readBody(request: IncomingMessage, limit = 1_000_000): Promise<Re
   try { const parsed: unknown = JSON.parse(text || "{}"); if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error(); return parsed as Record<string, unknown>; }
   catch { throw new Error("Corpo JSON invalido."); }
 }
+function rejectAreaTask(body: Record<string, unknown>): void {
+  if (Object.hasOwn(body, "areaId")) throw new Error("A Área piloto não está disponível para tarefas.");
+}
 function turnEditPolicy(body: Record<string, unknown>): EditPolicy {
+  rejectAreaTask(body);
   if (["additionalDirectories", "additionalRoots", "extraDirectories", "scopeRoots", "scopePath", "scope", "expandedScope", "roots", "directoryIds", "managedWorktreeRoots"].some((key) => Object.hasOwn(body, key))) throw new Error("Ampliação de escopo por turno indisponível: os locks e a atribuição de arquivos só cobrem os diretórios já aprovados na tarefa.");
   if (body.editPolicy === undefined) return "scope";
   if (body.editPolicy !== "scope" && body.editPolicy !== "review") throw new Error("Política de edição inválida.");
