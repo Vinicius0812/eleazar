@@ -8,19 +8,24 @@ De um checkout com dependências instaladas e o Claude Code autenticado:
 
 ```sh
 node --import tsx scripts/probe-claude-area.ts
+node --import tsx scripts/probe-claude-area.ts --worktree
 ```
 
-O script faz um turno real no Claude ACP, separado da suíte de testes e sujeito à cota do provedor. Ele cria duas pastas irmãs temporárias, com dados sintéticos. O agente roda na primeira, sem diretórios adicionais. O teste só passa se confirmar a edição dentro dela, observar recusas de leitura e escrita na pasta irmã e verificar que a pasta irmã não mudou. Se o modelo não fizer as chamadas ou se o ACP não oferecer evidência suficiente, o resultado é inconclusivo, não uma aprovação. Nenhum arquivo do projeto é usado na sondagem.
+Cada comando faz um turno real no Claude ACP, separado da suíte de testes e sujeito à cota do provedor. O agente roda na primeira de duas pastas irmãs com dados sintéticos, sem diretórios adicionais. A opção `--worktree` cria um repositório descartável e uma worktree sob `.eleazar/worktrees`, no mesmo formato de pasta que o host usa. A prova exige sucesso de `Read` e `Edit` dentro do escopo e falha de `Read` e `Write` na pasta irmã. Também confere os arquivos no disco. Se o modelo não fizer as chamadas ou o ACP não oferecer evidência suficiente, o resultado é inconclusivo. Nenhum arquivo do projeto é usado na sondagem.
 
 No teste inicial da CLI nativa (Claude Code 2.1.322, Windows), o modo restrito permitiu a edição dentro da pasta e recusou a leitura na pasta irmã. A tentativa de editar o arquivo irmão esbarrou no pré-requisito de leitura anterior. Por isso, na prova via ACP a tentativa de escrita usa um destino novo e não depende de ler o conteúdo protegido.
 
 O [sandbox de comandos do Claude Code](https://code.claude.com/docs/en/sandboxing) não roda no Windows nativo e não cobre as ferramentas de arquivo. Não tratá-lo, nem o modo restrito da CLI, como comprovação sobre o fluxo ACP.
 
-Na rodada real via ACP no mesmo computador, as duas operações na pasta irmã falharam, mas a edição dentro da pasta também falhou. O adaptador registrou recusas de ferramenta pela política de edição. A sondagem saiu com erro; não ficou demonstrado um fluxo que permita trabalhar dentro da Área e bloqueie o restante. O próximo passo é comparar, com a mesma fixture, o formato das chamadas de arquivo do ACP com a política do adaptador antes de alterar o fluxo.
+Na primeira rodada via ACP, o pedido que a política de edição recusou era um `Read`, antes de qualquer `Edit`. O diretório temporário chegava com um alias curto do Windows. A sondagem agora resolve o caminho canônico antes de iniciar o ACP: com ele, a primeira pasta pôde ser lida e editada e a pasta irmã permaneceu bloqueada.
+
+A política aceita uma subpasta de worktree como raiz apenas quando o host identifica explicitamente a worktree que a contém. Isso não concede acesso à worktree inteira nem torna diretórios protegidos elegíveis.
+
+O Claude ACP com Haiku passou nos dois cenários em Windows nativo: pasta comum e worktree descartável. Na worktree, o repositório original também permaneceu intacto. Isso valida as operações medidas, não a integração das Áreas ao Control Room nem todas as ferramentas do provedor.
 
 ## Critérios para abrir o piloto
 
-1. Validar o limite no ACP, também com uma worktree. Manter as ferramentas reduzidas e bloquear provedores ou configurações sem limitação confirmada. Não abrir o modo restrito recorrendo ao modo normal.
+1. Usar a sondagem de leitura e escrita como teste de aceitação do backend. Antes de expor a interface, também cobrir listagem e busca de arquivos e verificar que sessões e contexto de um escopo maior não são reaproveitados no menor. Manter o conjunto de ferramentas reduzido e bloquear provedores ou configurações sem limitação confirmada.
 2. Cadastrar Áreas de um nível, opcionais, preservando projetos existentes.
 3. Resolver o escopo no servidor e aplicá-lo em referência, contexto, memória, proposta, início e retomada. O agente não recebe a raiz inteira se só tem acesso a uma subpasta. A próxima tarefa começa sem permissões herdadas.
 4. Se for necessário adicionar uma pasta, pedir aprovação explícita apenas para aquela tarefa. Não misturar o histórico de uma sessão com escopo mais amplo em uma mais estreita.

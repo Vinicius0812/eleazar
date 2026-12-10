@@ -52,7 +52,14 @@ export function claudeEditDecision(tool: EditTool, roots: readonly string[], pol
   try {
     const allowed = roots.map((root) => canonical(root, false));
     const managed = managedRoots.map((root) => canonical(root, false));
-    if (allowed.some((root) => !lstatSync(root).isDirectory() || checkedParts(root).some((part) => protectedPart(part) && !(part.toLowerCase() === ".eleazar" && managed.includes(root))))) return deny("Raiz protegida não autorizada pelo host.");
+    if (allowed.some((root) => {
+      if (!lstatSync(root).isDirectory()) return true;
+      // The host can bind a narrower scope inside a provisioned worktree without
+      // granting that whole worktree or accepting protected descendants as roots.
+      const worktree = managed.find((candidate) => contained(candidate, root) &&
+        !relative(candidate, root).split(sep).some(protectedPart));
+      return checkedParts(root).some((part) => protectedPart(part) && !(part.toLowerCase() === ".eleazar" && worktree));
+    })) return deny("Raiz protegida não autorizada pelo host.");
     const target = canonical(path, tool.name === "Write");
     const root = allowed.find((root) => contained(root, target) && !relative(root, target).split(sep).some(protectedPart));
     if (!root || tool.locations.some((location) => canonical(location.path, tool.name === "Write") !== target)) return deny("Localizações divergentes, protegidas ou fora do escopo.");

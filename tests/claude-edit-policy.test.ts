@@ -72,6 +72,20 @@ describe("Claude scoped edit policy", () => {
     expect(claudeEditDecision(writeTool(join(worktree, ".git")), [worktree], "scope", [worktree]).decision).toBe("deny");
   });
 
+  it("keeps a scoped folder narrower than its host-provisioned worktree", async () => {
+    const { root } = await fixture();
+    const worktree = join(root, ".eleazar", "worktrees", "task", "0-app");
+    const area = join(worktree, "area-a");
+    const sibling = join(worktree, "area-b");
+    const protectedArea = join(area, ".eleazar");
+    for (const folder of [protectedArea, sibling]) await mkdir(folder, { recursive: true });
+    const internal = join(area, "app.ts");
+    expect(claudeEditDecision(writeTool(internal), [area], "scope", [worktree]).decision).toBe("approve");
+    expect(claudeEditDecision(writeTool(internal), [area], "scope").decision).toBe("deny");
+    expect(claudeEditDecision(writeTool(join(sibling, "app.ts")), [area], "scope", [worktree]).decision).toBe("deny");
+    expect(claudeEditDecision(writeTool(join(protectedArea, "state.sqlite")), [protectedArea], "scope", [worktree]).decision).toBe("deny");
+  });
+
   it("answers each repeated ACP edit with allow_once and records automatic decisions", async () => {
     const { root, path } = await fixture(); const onPermission = vi.fn(() => "always"); const updates: AgentUpdate[] = [];
     const result = await client().run({ cwd: root, editPolicy: "scope", prompt: "POLICY_REQUESTS\n" + JSON.stringify({ spoof: true, requests: [{ tool: writeTool(path) }, { tool: writeTool(path) }] }), onPermission, onUpdate: (event) => updates.push(event) });
