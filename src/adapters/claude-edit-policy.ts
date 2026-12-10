@@ -11,6 +11,8 @@ function checkedParts(path: string): string[] {
   if (parts.some((part) => !part || part === "." || part === ".." || /[:<>"|?*]/.test(part) || /[. ]$/.test(part) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part))) throw new Error("Caminho ambíguo ou reservado.");
   return parts;
 }
+const areaExcluded = new Set(["node_modules", "dist", "build", "target"]);
+const areaPart = (part: string) => !part || part.startsWith(".") || areaExcluded.has(part.toLowerCase()) || protectedPart(part);
 function protectedPart(part: string): boolean { return protectedNames.has(part.toLowerCase()) || /^\.env(?:\.|$)/i.test(part) || /\.(?:key|pem|p12|pfx)$/i.test(part); }
 
 /** Native canonical paths also expose Win32 short-name aliases before testing protected names. */
@@ -32,8 +34,26 @@ function canonical(path: string, allowMissing: boolean): string {
   return current;
 }
 
+/** Area reads are individually approved by the host, not just by the provider's working directory. */
+export function claudeAreaReadDecision(tool: EditTool, root: string): ScopedEditDecision {
+  const deny = (): ScopedEditDecision => ({ decision: "deny", reason: "Leitura sem arquivo local verificável na Área.", locations: [] });
+  if (tool.name !== "Read" || tool.kind !== "read" || tool._meta && (typeof tool._meta !== "object" || Object.keys(tool._meta).length) ||
+    !tool.rawInput || typeof tool.rawInput !== "object" || Array.isArray(tool.rawInput)) return deny();
+  const { file_path: path, offset, limit, ...rest } = tool.rawInput as Record<string, unknown>;
+  if (typeof path !== "string" || Object.keys(rest).length || [offset, limit].some((field) =>
+    field !== undefined && (typeof field !== "number" || !Number.isSafeInteger(field) || field < 0)) ||
+    !tool.locations?.length || tool.locations.length > 20) return deny();
+  try {
+    const target = canonical(path, false);
+    const base = canonical(root, false);
+    if (!contained(base, target) || relative(base, target).split(sep).some(areaPart) ||
+      !lstatSync(target).isFile() || tool.locations.some((location) => canonical(location.path, false) !== target)) return deny();
+    return { decision: "approve", reason: "Leitura verificada na Área.", locations: [target] };
+  } catch { return deny(); }
+}
+
 /** Only the pinned Claude Edit/Write shapes are eligible, never a title that happens to say Edit. */
-export function claudeEditDecision(tool: EditTool, roots: readonly string[], policy: EditPolicy, managedRoots: readonly string[] = []): ScopedEditDecision {
+export function claudeEditDecision(tool: EditTool, roots: readonly string[], policy: EditPolicy, managedRoots: readonly string[] = [], area = false): ScopedEditDecision {
   const deny = (reason: string): ScopedEditDecision => ({ decision: "deny", reason, locations: [] });
   if (policy !== "scope" && policy !== "review") return deny("Política de edição inválida.");
   if (tool._meta && (typeof tool._meta !== "object" || Array.isArray(tool._meta) || Object.keys(tool._meta).length)) return deny("Metadados externos ou de elevação não são elegíveis.");
@@ -61,7 +81,7 @@ export function claudeEditDecision(tool: EditTool, roots: readonly string[], pol
       return checkedParts(root).some((part) => protectedPart(part) && !(part.toLowerCase() === ".eleazar" && worktree));
     })) return deny("Raiz protegida não autorizada pelo host.");
     const target = canonical(path, tool.name === "Write");
-    const root = allowed.find((root) => contained(root, target) && !relative(root, target).split(sep).some(protectedPart));
+    const root = allowed.find((root) => contained(root, target) && !relative(root, target).split(sep).some(area ? areaPart : protectedPart));
     if (!root || tool.locations.some((location) => canonical(location.path, tool.name === "Write") !== target)) return deny("Localizações divergentes, protegidas ou fora do escopo.");
     if (lstatSync(target, { throwIfNoEntry: false })?.isDirectory()) return deny("O destino não é um arquivo.");
     const removal = tool.name === "Edit" && fields.new_string === "" || tool.name === "Write" && texts[0] === "" && lstatSync(target, { throwIfNoEntry: false }) !== undefined;

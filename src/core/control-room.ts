@@ -49,6 +49,8 @@ export interface LocalProjectDirectory {
 export interface ControlRoomTask {
   id: string;
   projectId: string;
+  /** Immutable, server-resolved folder scope. */
+  areaId?: string;
   title: string;
   prompt: string;
   priority: TaskPriority;
@@ -376,6 +378,7 @@ export interface ProjectUpdate {
 
 export interface NewTask {
   projectId: string;
+  areaId?: string;
   title: string;
   prompt: string;
   priority?: TaskPriority;

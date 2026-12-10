@@ -46,6 +46,7 @@ export type ConversationMessageStatus = "streaming" | "done" | "failed" | "cance
 export interface TaskProposal {
   id: string;
   projectId: string;
+  areaId?: string;
   targetDirectoryId: string;
   /** Every folder of the task, the target first. */
   directoryIds: string[];

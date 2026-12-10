@@ -34,6 +34,8 @@ export interface TokenUsage {
 /** Everything the core needs to know about a provider; how it is launched stays in the adapters. */
 export interface ProviderDescriptor {
   editPolicies?: readonly EditPolicy[];
+  /** This adapter implements the Area pilot's restricted per-file tool policy. */
+  areaExecution?: true;
   id: ProviderName;
   label: string;
   transport: "acp" | "legacy";
@@ -92,6 +94,8 @@ export interface AgentRunRequest {
   /** Binary context explicitly supplied for this run, never inferred from local paths. */
   images?: readonly import("./conversation-attachments.js").AgentImage[];
   editPolicy?: EditPolicy;
+  /** Host guard for the original Area and the exact execution root; never provided by the API caller. */
+  assertAreaScope?(): void;
   /** Provisioned by the host store, never accepted from a client execution payload. */
   managedWorktreeRoots?: readonly string[];
   /**

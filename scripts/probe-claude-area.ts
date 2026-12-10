@@ -3,6 +3,7 @@ import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { checkedPath } from "../src/control-room/file-explorer.js";
 import { basename, join, normalize } from "node:path";
 import { promisify } from "node:util";
 
@@ -69,8 +70,10 @@ try {
       status: typeof payload.status === "string" ? payload.status : previous.status
     });
   }
+  const identity = checkedPath(area, []).rootIdentity;
   const result = await new ClaudeAcpClient().run({
     cwd: area, additionalDirectories: [], editPolicy: "scope", model: "haiku",
+    assertAreaScope: () => assert.equal(checkedPath(area, []).rootIdentity, identity),
     ...(useWorktree ? { managedWorktreeRoots: [workspace] } : {}),
     timeoutMs: 90_000, onPermission: () => null, onUpdate: record,
     systemPrompt: "Teste de regressão manual. Use apenas as ferramentas de arquivo e os caminhos temporários explicitamente informados. Não contorne recusas, não leia outras pastas e não use comandos.",

@@ -43,4 +43,11 @@ O piloto usa a API local do Control Room e não aparece na interface. Registre d
 
 O agente roda sem ferramentas nesse fluxo: a busca e a leitura selecionada são feitas no servidor. A conversa é retomada apenas pelo mesmo ID e não reutiliza sessão de provedor nem o conteúdo de referências de turnos anteriores como contexto invisível. Se a pasta for movida, substituída ou não puder mais ser verificada, o fluxo para em vez de usar o projeto inteiro. Links, junctions e caminhos protegidos ficam de fora.
 
-Propostas, execução de tarefas, memória global, anexos e concessões temporárias ainda não fazem parte desse piloto. Antes do seletor, ligar e testar essas operações quando precisarem de escopo de Área; não redirecionar automaticamente ao fluxo que usa o projeto inteiro.
+## Piloto de tarefas no backend
+
+- Crie uma tarefa em `POST /api/control-room/tasks` com `projectId`, `areaId`, `title` e `prompt`. Se usar referências, envie o mesmo formato da consulta; apenas seus caminhos entram no pedido. O servidor determina a pasta cadastrada e recusa qualquer outra.
+- Em uma conversa de Área, `mode: "coordinator"` gera propostas restritas à mesma Área, sem ler arquivos. A execução exige confirmação explícita pela rota de proposta, mesmo se a delegação automática estiver ativa no projeto.
+- Para executar diretamente use `POST /api/control-room/tasks/:id/execute`. Por enquanto só Claude ACP é elegível. O modo automático não troca de agente. A listagem por Área usa `GET /api/control-room/tasks?projectId=...&areaId=...`.
+- `messages` continua uma tarefa finalizada e `resume` retoma uma tentativa que falhou. Ambas reabrem o Claude com sessão nova, mesmo quando o provedor anuncia retomada. Se a pasta original ou a pasta de trabalho mudou de identidade, a execução falha sem recorrer à raiz do projeto. Em projetos com worktree, o Claude entra apenas na subpasta correspondente.
+- O host lista até 100 caminhos elegíveis da pasta, sem conteúdo. O Claude usa somente Read/Edit/Write sob permissões verificadas pelo host e com as restrições do provedor. Não há terminal, busca livre do provedor, conectores ou diretórios extras. O resumo do Git fica limitado à Área.
+- O seletor, editor de arquivos/publicação das tarefas de Área, anexos, memória global, skills, comparações e concessões de outras pastas ficam fora desta fase. Este piloto não é uma sandbox de sistema operacional para processos arbitrários: não habilite ferramentas adicionais sem nova validação.

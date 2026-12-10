@@ -34,6 +34,9 @@ export class Orchestrator {
       throw new Error("Nenhum provedor apto para esta tarefa. Consulte `eleazar doctor` e `eleazar plan`.");
     }
 
+    if (request.assertAreaScope && this.registry.get(route.selected)?.descriptor.areaExecution !== true) {
+      throw new Error("O provedor não oferece o escopo exigido pela Área.");
+    }
     return {
       route,
       result: await this.registry.get(route.selected)!.adapter.run({ ...request, taskKind: route.taskKind })

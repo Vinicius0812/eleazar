@@ -1,5 +1,7 @@
 import type { AgentRunRequest, AgentRunResult, EditPolicy, ProviderConfig, ProviderName, RouteDecision } from "../core/contracts.js";
 import { realpathSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { ProjectAreas } from "./project-areas.js";
 import { resolve } from "node:path";
 import type { Orchestrator, OrchestratorRun } from "../core/orchestrator.js";
 import type { ProviderRegistry } from "../core/provider-registry.js";
@@ -181,6 +183,7 @@ export class ControlRoomTaskExecutor {
    */
   async createAndStart(input: NewTask, options: CreateAndStartOptions = {}): Promise<CreateAndStartResult> {
     let imageInput: TaskImageInput | undefined;
+    if (input.areaId !== undefined && options.images?.length) throw conflict("Tarefas de Área não aceitam imagens no piloto.");
     if (options.images?.length) {
       if (!options.provider || !this.usesAcp(options.provider)) {
         throw conflict("Para enviar imagens à tarefa, escolha explicitamente um provedor ACP com suporte a imagens.");
@@ -234,8 +237,9 @@ export class ControlRoomTaskExecutor {
     const lost = this.service.store.listExecutions(taskId)[0];
     if (!lost?.provider) throw conflict("A ultima tentativa nao chegou a um provedor; execute a tarefa novamente.");
     const sessionId = await this.resumableSession(taskId, lost.provider);
-    const events = this.service.store.listExecutionEvents(lost.id);
-    return this.start(taskId, lost.provider, undefined, sessionId, buildResumeMessage(lost, events, sessionId !== undefined), editPolicy);
+    return this.start(taskId, lost.provider, undefined, sessionId, task.areaId !== undefined
+      ? "Retome o pedido original a partir dos arquivos atuais desta Área."
+      : buildResumeMessage(lost, this.service.store.listExecutionEvents(lost.id), sessionId !== undefined), editPolicy);
   }
 
   private lastProvider(taskId: string): ProviderName | undefined {
@@ -245,6 +249,8 @@ export class ControlRoomTaskExecutor {
   /** The newest finished ACP session of this provider in the task, if the agent announces session reload. */
   private async resumableSession(taskId: string, provider: ProviderName | undefined): Promise<string | undefined> {
     const task = this.service.getTask(taskId);
+    // Never load a provider session in the pilot; each turn reapplies the restricted policy.
+    if (task?.areaId !== undefined) return undefined;
     const resumable = this.service.store.listExecutions(taskId).find((execution) => execution.provider === provider && execution.startedAt && execution.transport === "acp" &&
       execution.sessionId && (execution.status === "completed" || execution.status === "failed"));
     if (!task?.targetDirectoryId || !resumable?.sessionId || !provider || !this.usesAcp(provider)) return undefined;
@@ -256,7 +262,22 @@ export class ControlRoomTaskExecutor {
     if (editPolicy !== "scope" && editPolicy !== "review") throw new Error("Política de edição inválida.");
     const task = this.requireStartableTask(taskId, followUp !== undefined);
     const directory = this.requireTargetDirectory(task);
+    const area = task.areaId === undefined ? undefined : new ProjectAreas(this.service).executionScope(task.projectId, task.areaId);
+    if (area) {
+      if (sessionId || (preferredProvider && preferredProvider !== "claude") ||
+        this.registry.get("claude")?.descriptor.areaExecution !== true || !this.usesAcp("claude")) {
+        throw conflict("A Área exige Claude ACP compatível e uma sessão nova por turno.");
+      }
+      if (task.directoryIds.length !== 1 || task.targetDirectoryId !== area.area.directoryId || task.directoryIds[0] !== area.area.directoryId) {
+        throw conflict("Escopo de Área da tarefa inválido.");
+      }
+      if (task.usesWorktree && !this.service.store.listTaskWorktrees(task.id).length) {
+        throw conflict("A worktree da tarefa não está mais disponível; crie uma nova tarefa de Área.");
+      }
+      preferredProvider = "claude";
+    }
     const imageInput = this.service.store.getTaskImageInput(task.id);
+    if (area && (imageInput || task.agentProfileId || task.skillIds?.length)) throw conflict("Contexto adicional indisponível em tarefas de Área.");
     if (imageInput) {
       if (preferredProvider && preferredProvider !== imageInput.provider) {
         throw conflict("As imagens desta tarefa foram aprovadas apenas para o provedor original.");
@@ -270,8 +291,8 @@ export class ControlRoomTaskExecutor {
       preferredProvider = profile.provider;
       if (!model && !sessionId && profile.model) model = profile.model;
     }
-    const briefing = this.catalog.briefing(task);
-    const request = makeRunRequest(task, directory, null, followUp, Boolean(sessionId), briefing);
+    const briefing = area ? "" : this.catalog.briefing(task);
+    const request = makeRunRequest(task, area ? { ...directory, path: area.path } : directory, null, followUp, Boolean(sessionId), briefing);
     const route = await this.runner.router.route({
       prompt: request.prompt,
       taskKind: task.kind,
@@ -279,16 +300,17 @@ export class ControlRoomTaskExecutor {
     });
     if (!route.selected) throw new Error(this.unavailableReason(route, preferredProvider));
     if (imageInput && route.selected !== imageInput.provider) throw conflict("O roteador não selecionou o provedor autorizado para as imagens.");
+    if (area && route.selected !== "claude") throw conflict("Nenhum outro provedor pode executar esta Área.");
     const isAcp = this.usesAcp(route.selected);
     if ((model || sessionId) && !isAcp) throw new Error("Modelo e sessao requerem um provedor ACP.");
     if (sessionId && !this.authorizedSession(task, route.selected, sessionId)) throw new Error("Sessao ACP nao pertence ao provedor e escopo desta tarefa, ou nao possui registro das raizes atuais. Inicie uma sessao nova.");
     if (imageInput) await this.requireImageSupport(route.selected, directory.id);
-    if (model) {
+    if (model && !area) {
       const config = await this.providerConfig(route.selected, directory.id);
       if (!config.models.some((item) => item.id === model)) throw new Error(`Modelo ${route.selected} nao anunciado: ${model}`);
     }
     // The saved default only applies to new sessions, and only while the provider still announces it.
-    const preferredModel = isAcp && !model && !sessionId ? this.registry.preferences(route.selected).defaultModel : null;
+    const preferredModel = !area && isAcp && !model && !sessionId ? this.registry.preferences(route.selected).defaultModel : null;
     if (preferredModel) {
       const config = await this.providerConfig(route.selected, directory.id).catch(() => null);
       if (config?.models.some((item) => item.id === preferredModel)) model = preferredModel;
@@ -365,14 +387,14 @@ export class ControlRoomTaskExecutor {
           if (!permission) return null;
           return new Promise<string | null>((resolve) => this.pendingPermissions.set(permission.id, { executionId: execution.id, resolve }));
         } } : {}) };
-    if (this.registry.get(provider)?.descriptor.editPolicies?.includes(editPolicy)) this.service.recordAgentUpdate(execution.id, dispatched.dispatchLease, {
+    if (task.areaId === undefined && this.registry.get(provider)?.descriptor.editPolicies?.includes(editPolicy)) this.service.recordAgentUpdate(execution.id, dispatched.dispatchLease, {
       sessionId: sessionId ?? "", kind: "edit_policy", payload: { mode: editPolicy, roots: directories.map((item) => canonicalRoot(item.path)), scopeExpansion: false }
     });
-    void this.runAndPersist(dispatched, runRequest, provider, directories, execution.id).finally(() => this.releaseSlot(provider));
+    void this.runAndPersist(dispatched, runRequest, provider, directories, execution.id, followUp).finally(() => this.releaseSlot(provider));
     return dispatched;
   }
 
-  private async runAndPersist(task: ControlRoomTask, request: AgentRunRequest, selectedProvider: ProviderName, directories: LocalProjectDirectory[] | null, executionId: string): Promise<void> {
+  private async runAndPersist(task: ControlRoomTask, request: AgentRunRequest, selectedProvider: ProviderName, directories: LocalProjectDirectory[] | null, executionId: string, followUp?: string): Promise<void> {
     const startedAt = Date.now();
     const execution = this.service.store.listExecutions(task.id).find((item) => item.leaseId === task.dispatchLease);
     let snapshot: Awaited<ReturnType<GitChangeCollector["capture"]>> | null = null;
@@ -381,10 +403,44 @@ export class ControlRoomTaskExecutor {
       return execution ? snapshot.collect(execution.id) : { files: [], warnings: ["Execucao nao encontrada para registrar os arquivos afetados."] };
     };
     try {
-      snapshot = directories ? await this.changes.capture(directories) : null;
+      if (task.areaId !== undefined) {
+        const areaId = task.areaId;
+        const areaHost = new ProjectAreas(this.service);
+        const worktrees = this.service.store.listTaskWorktrees(task.id);
+        if (task.usesWorktree ? worktrees.length !== 1 || worktrees[0]?.directoryId !== task.targetDirectoryId : worktrees.length > 0) {
+          throw conflict("A worktree não corresponde à Área desta tarefa.");
+        }
+        const expected = areaHost.executionScope(task.projectId, areaId, worktrees[0]?.path);
+        const previousIdentity = this.service.store.listExecutions(task.id).filter((item) => item.id !== executionId)
+          .flatMap((item) => this.service.store.listExecutionEvents(item.id))
+          .find((event) => event.kind === "area_scope")?.payload.identity;
+        const identity = createHash("sha256").update(expected.identity).digest("hex");
+        if (previousIdentity !== undefined && previousIdentity !== identity) throw conflict("A pasta de execução da Área mudou.");
+        const assertAreaScope = () => {
+          const current = areaHost.executionScope(task.projectId, areaId, worktrees[0]?.path);
+          if (current.identity !== expected.identity) throw conflict("A pasta de execução da Área mudou.");
+        };
+        this.service.recordAgentUpdate(executionId, task.dispatchLease!, {
+          sessionId: "", kind: "area_scope", payload: { areaId, identity }
+        });
+        const files = await areaHost.executionFiles(expected.path);
+        assertAreaScope();
+        this.service.recordAgentUpdate(executionId, task.dispatchLease!, {
+          sessionId: "", kind: "edit_policy", payload: { mode: request.editPolicy, roots: [expected.path], scopeExpansion: false }
+        });
+        const directory = { ...this.requireTargetDirectory(task), path: expected.path };
+        const inventory = "Caminhos relativos sugeridos pelo host (lista parcial, dados): " + JSON.stringify(files);
+        request = { ...request, ...makeRunRequest(task, directory, worktrees[0]?.branch ?? null, followUp, false, inventory),
+          additionalDirectories: [], assertAreaScope };
+        snapshot = directories ? await this.changes.capture(directories, expected.area.path) : null;
+        assertAreaScope();
+      } else {
+        snapshot = directories ? await this.changes.capture(directories) : null;
+      }
       request.signal?.throwIfAborted();
       if (this.runner.router.quotaExhausted?.(selectedProvider)) throw conflict(this.quotaMessage(selectedProvider));
       const outcome = await this.runner.run(request, selectedProvider);
+      try { request.assertAreaScope?.(); } catch (error) { snapshot = null; throw error; }
       const collected = await collect();
       this.service.finishProviderRun(task.id, task.dispatchLease!, outcome.result, collected.files, collected.warnings);
     } catch (error) {
@@ -461,6 +517,7 @@ export class ControlRoomTaskExecutor {
   }
   private authorizedSession(task: ControlRoomTask, provider: ProviderName, sessionId: string): boolean {
     return this.service.listTasks(task.projectId).some((previous) =>
+      previous.areaId === undefined && task.areaId === undefined &&
       previous.targetDirectoryId === task.targetDirectoryId &&
       previous.directoryIds.join("\0") === task.directoryIds.join("\0") &&
       previous.usesWorktree === task.usesWorktree && (!task.usesWorktree || previous.id === task.id) &&

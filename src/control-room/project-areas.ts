@@ -54,6 +54,34 @@ export class ProjectAreas {
     return view(this.#scope(projectId, areaId).area);
   }
 
+  /** Resolve the registered Area again, then the same relative path in an optional host worktree. */
+  executionScope(projectId: string, areaId: string, worktree?: string) {
+    const { area, root } = this.#scope(projectId, areaId);
+    const path = worktree ? this.#locate(worktree, area.path, "folder") : root;
+    return { area: view(area), path, identity: checkedPath(path, []).rootIdentity };
+  }
+
+  /** Small relative inventory replaces unrestricted provider search tools in Area turns. */
+  async executionFiles(root: string): Promise<string[]> {
+    const files: string[] = [];
+    const pending = [root];
+    let visited = 0;
+    while (pending.length && files.length < 100 && visited < maxFiles) {
+      const folder = this.#locate(root, relative(root, pending.pop()!), "folder");
+      const entries = (await readdir(folder, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name));
+      for (const entry of entries) {
+        if (++visited > maxFiles || files.length >= 100) break;
+        if (!eligible(entry.name) || (!entry.isFile() && !entry.isDirectory())) continue;
+        const path = [relative(root, folder), entry.name].filter(Boolean).join("/");
+        let absolute: string;
+        try { absolute = this.#locate(root, path, entry.isDirectory() ? "folder" : "file"); } catch { continue; }
+        if (entry.isDirectory()) pending.push(absolute);
+        else files.push(pathParts(relative(root, absolute)).join("/"));
+      }
+    }
+    return files;
+  }
+
   async files(projectId: string, areaId: string, folder: string, query?: string) {
     const { area, root } = this.#scope(projectId, areaId);
     const base = this.#locate(root, folder, "folder");

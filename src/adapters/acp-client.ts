@@ -69,7 +69,8 @@ export class AcpClient {
     sessionMeta?: (request: AgentRunRequest) => Record<string, unknown>;
     strictFileScope?: boolean;
     supportsToolDenial?: boolean;
-    editDecision?: (tool: acp.ToolCallUpdate, roots: readonly string[], policy: EditPolicy, managedRoots?: readonly string[]) => ScopedEditDecision;
+    areaReadDecision?: (tool: acp.ToolCallUpdate, root: string) => ScopedEditDecision;
+    editDecision?: (tool: acp.ToolCallUpdate, roots: readonly string[], policy: EditPolicy, managedRoots?: readonly string[], area?: boolean) => ScopedEditDecision;
   }) {}
 
   async inspect(cwd: string, sessionId?: string, timeoutMs?: number, tools?: "deny"): Promise<AcpSessionInfo> {
@@ -92,6 +93,10 @@ export class AcpClient {
   }
 
   async run(request: AgentRunRequest): Promise<AgentRunResult> {
+    if (request.assertAreaScope && (!this.deps.areaReadDecision || !this.deps.editDecision || !request.editPolicy ||
+      request.tools || request.images?.length || request.additionalDirectories?.length || request.sessionId)) {
+      return { provider: this.provider, status: "error", response: "", durationMs: 0, error: "Sessão incompatível com o escopo de Área." };
+    }
     if (request.tools === "deny" && !this.deps.supportsToolDenial) {
       return { provider: this.provider, status: "error", response: "", durationMs: 0, error: "Este provedor não oferece sessão sem ferramentas. Continue manualmente." };
     }
@@ -114,6 +119,7 @@ export class AcpClient {
         if (request.images?.length && state.capabilities.promptCapabilities?.image !== true) {
           throw new Error("O agente selecionado não recebe imagens. Tente um agente compatível ou envie somente texto.");
         }
+        request.assertAreaScope?.();
         const session = await openSession(agent, state.capabilities, request.cwd, request.sessionId, request.additionalDirectories, this.deps.sessionMeta?.(request), request.systemPrompt);
         sessionId = session.sessionId;
         setActiveSession(sessionId);
@@ -145,6 +151,7 @@ export class AcpClient {
         // The turn window is exactly the prompt request: traffic before it (session/load replay, mode/model
         // setup) and after it (late events while the process is being torn down) is not this turn.
         // Text received before a failure stays in `response` as partial output.
+        request.assertAreaScope?.();
         turn.active = true;
         try {
           const blocks: acp.ContentBlock[] = [{ type: "text", text: request.prompt }];
@@ -158,7 +165,7 @@ export class AcpClient {
         }
       }, (notification) => {
         const incomingKind: string = notification.update.sessionUpdate;
-        if (incomingKind === "edit_policy" || incomingKind === "permission_auto_decision") return;
+        if (incomingKind === "edit_policy" || incomingKind === "permission_auto_decision" || incomingKind === "area_scope") return;
         // Configuration updates always feed the mode confirmation; nothing else counts outside the turn.
         modeOptions = configOptionsUpdate(notification) ?? modeOptions;
         if (!turn.active) return;
@@ -198,6 +205,7 @@ export class AcpClient {
     };
     const runtime = await this.deps.resolveRuntime();
     const { command, args } = this.deps.launch(runtime);
+    request.assertAreaScope?.();
     const child = spawn(command, args, {
       cwd: request.cwd, stdio: "pipe", shell: false, windowsHide: true,
       detached: process.platform !== "win32", env: gitEnvironment(this.deps.environment(runtime))
@@ -221,7 +229,10 @@ export class AcpClient {
         // Text-only and read-only sessions never grant anything: a permission request means "do more".
         if (request.tools === "deny" || request.tools === "read") return cancelled;
         const live = () => turn.active && !request.signal?.aborted;
-        if (!live()) return cancelled;
+        const stillScoped = () => {
+          try { request.assertAreaScope?.(); return true; } catch { return false; }
+        };
+        if (!live() || !stillScoped()) return cancelled;
         const options = params.options.map((item) => ({ id: item.optionId, name: item.name, kind: item.kind }));
         const rawLocations = (params.toolCall.locations ?? []).map((item) => ({ path: typeof item?.path === "string" ? localPath(item.path) : "" }));
         const locations = rawLocations.slice(0, 20).map((item) => item.path.slice(0, 500));
@@ -229,19 +240,21 @@ export class AcpClient {
         if (this.deps.editDecision && request.editPolicy) {
           const elevated = permissionRequiresElevation(params.toolCall, locations, roots);
           const verdict = elevated ? { decision: "deny" as const, reason: "Elevação ou rede não permitida neste fluxo.", locations: [] }
-            : this.deps.editDecision(params.toolCall, roots, request.editPolicy, request.managedWorktreeRoots);
+            : request.assertAreaScope && params.toolCall.name === "Read"
+              ? this.deps.areaReadDecision!(params.toolCall, request.cwd)
+              : this.deps.editDecision(params.toolCall, roots, request.editPolicy, request.managedWorktreeRoots, Boolean(request.assertAreaScope));
           if (!live()) return cancelled;
           if (verdict.decision !== "manual") {
             const once = options.filter((option) => option.kind === "allow_once" && option.id.length <= 200);
             const unique = new Set(options.map((option) => option.id)).size === options.length;
             const approved = verdict.decision === "approve" && once.length === 1 && unique;
             request.onUpdate?.({ sessionId: params.sessionId, kind: "permission_auto_decision", payload: {
-              toolCallId: params.toolCall.toolCallId, toolName: params.toolCall.name === "Edit" || params.toolCall.name === "Write" ? params.toolCall.name : "Ferramenta não elegível",
+              toolCallId: params.toolCall.toolCallId, toolName: params.toolCall.name === "Edit" || params.toolCall.name === "Write" || params.toolCall.name === "Read" ? params.toolCall.name : "Ferramenta não elegível",
               locations: verdict.locations.length ? verdict.locations : locations, mode: request.editPolicy,
               decision: approved ? "approved" : "denied", optionId: approved ? once[0]!.id : null,
               reason: verdict.decision === "approve" && !approved ? "Nenhuma opção allow_once única e segura." : verdict.reason
             } });
-            return live() && approved ? { outcome: { outcome: "selected" as const, optionId: once[0]!.id } } : cancelled;
+            return live() && stillScoped() && approved ? { outcome: { outcome: "selected" as const, optionId: once[0]!.id } } : cancelled;
           }
         }
         if (this.deps.strictFileScope &&
@@ -258,7 +271,7 @@ export class AcpClient {
           ...(params.toolCall.kind ? { toolKind: params.toolCall.kind } : {}),
           ...(params.toolCall.name ? { toolName: params.toolCall.name } : {}), locations, requiresElevation,
           options: this.deps.editDecision ? options.filter((item) => ["allow_once", "allow_always", "reject_once", "reject_always"].includes(item.kind)) : options });
-        return live() && choice && options.some((item) => item.id === choice && (!this.deps.editDecision || ["allow_once", "reject_once", "reject_always"].includes(item.kind)))
+        return live() && stillScoped() && choice && options.some((item) => item.id === choice && (!this.deps.editDecision || ["allow_once", "reject_once", "reject_always"].includes(item.kind)))
           ? { outcome: { outcome: "selected" as const, optionId: choice } }
           : cancelled;
     };

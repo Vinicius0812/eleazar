@@ -28,7 +28,7 @@ export function createConversationService(store: ConversationStore, service: Con
     ...(executor ? { autoDelegate: async (_conversation, proposals) => {
       const started: Array<{ proposalId: string; taskId: string }> = [];
       for (const proposal of proposals) {
-        if (!service.getProject(proposal.projectId)?.autoDelegate) continue;
+        if (proposal.areaId !== undefined || !service.getProject(proposal.projectId)?.autoDelegate) continue;
         const result = await executor.createAndStart({ projectId: proposal.projectId, targetDirectoryId: proposal.targetDirectoryId, directoryIds: proposal.directoryIds,
           title: proposal.title, prompt: proposal.prompt, scopeConfirmed: true }, proposal.agent === "auto" ? {} : { provider: proposal.agent }).catch(() => null);
         if (result) started.push({ proposalId: proposal.id, taskId: result.task.id });

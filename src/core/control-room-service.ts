@@ -167,7 +167,16 @@ export class ControlRoomService {
     if (!input.prompt.trim()) throw new Error("O prompt da tarefa e obrigatorio.");
     if (input.priority && !taskPriorities.includes(input.priority)) throw new Error("Prioridade invalida.");
     if (input.kind && !taskKinds.includes(input.kind)) throw new Error("Tipo de tarefa invalido.");
-    const targetDirectoryId = input.targetDirectoryId ?? project.directories[0]?.id;
+    const area = input.areaId === undefined ? undefined : this.store.getArea(input.areaId);
+    if (input.areaId !== undefined && (!area || area.projectId !== project.id)) {
+      throw Object.assign(new Error("Área não encontrada neste projeto."), { statusCode: 404 });
+    }
+    if (area && ((input.targetDirectoryId !== undefined && input.targetDirectoryId !== area.directoryId) ||
+      (input.directoryIds !== undefined && (input.directoryIds.length !== 1 || input.directoryIds[0] !== area.directoryId)) ||
+      input.comparisonId || input.agentProfileId || input.skillIds?.length || imageInput)) {
+      throw conflict("A tarefa de Área não aceita outras pastas, comparação, anexos, perfis ou skills.");
+    }
+    const targetDirectoryId = area?.directoryId ?? input.targetDirectoryId ?? project.directories[0]?.id;
     if (!targetDirectoryId || !project.directories.some((directory) => directory.id === targetDirectoryId)) {
       throw new Error("Selecione um diretorio valido para a tarefa.");
     }
@@ -182,6 +191,7 @@ export class ControlRoomService {
     const task: ControlRoomTask = {
       id: randomUUID(),
       projectId: input.projectId,
+      ...(area ? { areaId: area.id } : {}),
       title: input.title.trim(),
       prompt: input.prompt.trim(),
       priority: input.priority ?? "normal",
@@ -317,6 +327,10 @@ export class ControlRoomService {
   }
 
   async dispatch(taskId: string, request: DispatchRequest, waitForSlot?: (task: ControlRoomTask, executionId: string, signal: AbortSignal) => Promise<void>): Promise<ControlRoomTask> {
+    const original = this.requireTask(taskId);
+    if (original.areaId !== undefined && request.selectedProvider !== "claude") {
+      throw conflict("Tarefas de Área só podem ser despachadas pelo executor Claude ACP.");
+    }
     assertSafeTaskActions(request.requestedActions);
     if (!this.useWorktrees && request.requestedActions.includes("create_worktree")) {
       throw new Error("O modo sem worktrees nao permite criar worktree.");
@@ -514,8 +528,8 @@ export class ControlRoomService {
     return completed ?? this.requireTask(taskId);
   }
 
-  snapshot(): import("./control-room.js").ControlRoomSnapshot {
-    const tasks = this.store.listTasks();
+  snapshot(excludeAreaTasks = false): import("./control-room.js").ControlRoomSnapshot {
+    const tasks = this.store.listTasks().filter((task) => !excludeAreaTasks || task.areaId === undefined);
     const executions = tasks.flatMap((task) => this.store.listExecutions(task.id));
     return {
       projects: this.store.listProjects(),
@@ -553,6 +567,9 @@ function conflict(message: string): Error {
 }
 function visibleAgentPayload(update: AgentUpdate): Record<string, unknown> | null {
   const value = update.payload;
+  if (update.kind === "area_scope" && typeof value.areaId === "string" && typeof value.identity === "string") {
+    return { areaId: value.areaId, identity: value.identity };
+  }
   if (update.kind === "edit_policy" || update.kind === "permission_auto_decision") {
     if (value.mode !== "scope" && value.mode !== "review") return null;
     const paths = (raw: unknown) => Array.isArray(raw) ? raw.slice(0, 20).filter((path): path is string => typeof path === "string" && path.length <= 500) : [];
@@ -560,7 +577,7 @@ function visibleAgentPayload(update: AgentUpdate): Record<string, unknown> | nul
     if (value.decision !== "approved" && value.decision !== "denied") return null;
     return { mode: value.mode, decision: value.decision, locations: paths(value.locations),
       toolCallId: typeof value.toolCallId === "string" ? value.toolCallId.slice(0, 200) : "",
-      toolName: value.toolName === "Edit" || value.toolName === "Write" ? value.toolName : "Ferramenta não elegível",
+      toolName: value.toolName === "Edit" || value.toolName === "Write" || value.toolName === "Read" ? value.toolName : "Ferramenta não elegível",
       optionId: value.decision === "approved" && typeof value.optionId === "string" ? value.optionId.slice(0, 200) : null,
       reason: typeof value.reason === "string" ? value.reason.slice(0, 300) : "Decisão de política do turno." };
   }

@@ -8,6 +8,7 @@ import type { ExecutionFileChange, LocalProjectDirectory } from "../core/control
 type CapturedDirectory = {
   directory: LocalProjectDirectory;
   tracked: boolean;
+  pathspec: string[];
   preexisting: Set<string>;
 };
 
@@ -18,11 +19,12 @@ type CollectedChanges = {
 
 /** Captures Git state around an agent run without ever changing the repository. */
 export class GitChangeCollector {
-  async capture(directories: readonly LocalProjectDirectory[]): Promise<GitChangeSnapshot> {
+  async capture(directories: readonly LocalProjectDirectory[], areaPath?: string): Promise<GitChangeSnapshot> {
+    const pathspec = areaPath ? [`:(top,literal)${areaPath}`] : [];
     const captured = await Promise.all(directories.map(async (directory) => {
-      const status = await git(directory.path, ["status", "--porcelain=v1", "-z"]);
-      if (!status.ok) return { directory, tracked: false, preexisting: new Set<string>() } satisfies CapturedDirectory;
-      return { directory, tracked: true, preexisting: parseStatus(status.stdout).paths } satisfies CapturedDirectory;
+      const status = await git(directory.path, ["status", "--porcelain=v1", "-z", ...(pathspec.length ? ["--no-renames"] : []), "--", ...pathspec]);
+      if (!status.ok) return { directory, pathspec, tracked: false, preexisting: new Set<string>() } satisfies CapturedDirectory;
+      return { directory, pathspec, tracked: true, preexisting: parseStatus(status.stdout).paths } satisfies CapturedDirectory;
     }));
     return new GitChangeSnapshot(captured);
   }
@@ -40,8 +42,8 @@ export class GitChangeSnapshot {
     if (!captured.tracked) {
       return { files: [], warnings: [`Nao foi possivel coletar mudancas Git em ${captured.directory.name}; o diretorio nao e um repositorio Git acessivel.`] };
     }
-    const statusResult = await git(captured.directory.path, ["status", "--porcelain=v1", "-z"]);
-    const diffResult = await git(captured.directory.path, ["diff", "--numstat", "HEAD", "--"]);
+    const statusResult = await git(captured.directory.path, ["status", "--porcelain=v1", "-z", ...(captured.pathspec.length ? ["--no-renames"] : []), "--", ...captured.pathspec]);
+    const diffResult = await git(captured.directory.path, ["diff", "--numstat", ...(captured.pathspec.length ? ["--no-renames"] : []), "HEAD", "--", ...captured.pathspec]);
     if (!statusResult.ok || !diffResult.ok) {
       return { files: [], warnings: [`Nao foi possivel coletar o diff Git de ${captured.directory.name}; a execucao foi concluida sem atribuir arquivos.`] };
     }
@@ -65,7 +67,7 @@ export class GitChangeSnapshot {
       if (captured.preexisting.has(path)) {
         changes.set(path, change(captured.directory.id, path, "preexisting", null, null));
       } else {
-        changes.set(path, change(captured.directory.id, path, "untracked", await lineCount(captured.directory.path, path), 0));
+        changes.set(path, change(captured.directory.id, path, "untracked", captured.pathspec.length ? null : await lineCount(captured.directory.path, path), 0));
       }
     }
     for (const path of captured.preexisting) {

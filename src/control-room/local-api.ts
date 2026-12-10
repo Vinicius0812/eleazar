@@ -63,8 +63,14 @@ async function route(service: ControlRoomService, executor: ControlRoomTaskExecu
         typeof body.path === "string" ? body.path : "", stringField(body, "name")));
     }
   }
-  if (url.searchParams.has("areaId")) throw new Error("Use a rota de arquivos ou conversas da Área.");
-  if (method === "GET" && url.pathname === "/api/control-room/snapshot") return json(response, 200, service.snapshot());
+  if (url.searchParams.has("areaId") && !(method === "GET" && url.pathname === "/api/control-room/tasks")) {
+    throw new Error("Use a rota de arquivos ou conversas da Área.");
+  }
+  const areaTaskRoute = /^\/api\/control-room\/tasks\/([^/]+)\/(?:files(?:\/.*)?|changes|actions|direct-publishing|commit-files|commit-suggestion|pull-requests\/refresh|dispatch)$/.exec(url.pathname);
+  if (areaTaskRoute?.[1] && service.getTask(decodeURIComponent(areaTaskRoute[1]))?.areaId !== undefined) {
+    throw Object.assign(new Error("Esta operação ainda não está disponível para tarefas de Área."), { statusCode: 409 });
+  }
+  if (method === "GET" && url.pathname === "/api/control-room/snapshot") return json(response, 200, service.snapshot(true));
   if (url.pathname === "/api/control-room/execution-limits" && (method === "GET" || method === "POST")) {
     if (!executor) throw new Error("Executor nao configurado.");
     if (method === "GET") return json(response, 200, executor.executionLimits());
@@ -255,7 +261,12 @@ async function route(service: ControlRoomService, executor: ControlRoomTaskExecu
     if (method === "POST") return json(response, 200, saveProjectBrief(service.store, projectId, await readBody(request, 64_000)));
   }
   if (method === "GET" && url.pathname === "/api/control-room/projects") return json(response, 200, service.store.listProjects());
-  if (method === "GET" && url.pathname === "/api/control-room/tasks") return json(response, 200, service.listTasks(url.searchParams.get("projectId") ?? undefined));
+  if (method === "GET" && url.pathname === "/api/control-room/tasks") {
+    const projectId = url.searchParams.get("projectId");
+    const areaId = url.searchParams.get("areaId");
+    if (areaId !== null) new ProjectAreas(service).require(projectId ?? "", areaId);
+    return json(response, 200, service.listTasks(projectId ?? undefined).filter((task) => task.areaId === (areaId ?? undefined)));
+  }
   if (method === "POST" && url.pathname === "/api/control-room/projects") {
     const body = await readBody(request);
     const directories = optionalDirectories(body.directories);
@@ -295,14 +306,16 @@ async function route(service: ControlRoomService, executor: ControlRoomTaskExecu
   }
   if (method === "POST" && url.pathname === "/api/control-room/tasks") {
     const body = await readBody(request); const priority = optionalString(body, "priority"); const kind = optionalString(body, "kind");
-    rejectAreaTask(body);
+    const areaId = body.areaId === undefined ? undefined : stringField(body, "areaId");
+    const projectId = stringField(body, "projectId");
+    const areaContext = areaId === undefined ? undefined : getAreaTaskContext(service, projectId, areaId, body);
     if (priority && !isTaskPriority(priority)) throw new Error("Prioridade invalida.");
     if (kind && !taskKinds.includes(kind as typeof taskKinds[number])) throw new Error("Tipo de tarefa invalido.");
     const targetDirectoryId = optionalString(body, "targetDirectoryId");
     const directoryIds = optionalArrayOfStrings(body.directoryIds, "directoryIds");
     // The operator picked these folders themselves in the form: several folders need no second approval.
     const scopeConfirmed = body.scopeConfirmed === true;
-    const input = { projectId: stringField(body, "projectId"), title: stringField(body, "title"), prompt: stringField(body, "prompt"), ...(priority ? { priority: priority as TaskPriority } : {}), ...(kind ? { kind: kind as typeof taskKinds[number] } : {}), ...(targetDirectoryId ? { targetDirectoryId } : {}), ...(directoryIds ? { directoryIds } : {}), ...(scopeConfirmed ? { scopeConfirmed } : {}), ...taskGuidance(body) };
+    const input = { projectId, ...(areaId === undefined ? {} : { areaId }), title: stringField(body, "title"), prompt: stringField(body, "prompt") + (areaContext ?? ""), ...(priority ? { priority: priority as TaskPriority } : {}), ...(kind ? { kind: kind as typeof taskKinds[number] } : {}), ...(targetDirectoryId ? { targetDirectoryId } : {}), ...(directoryIds ? { directoryIds } : {}), ...(scopeConfirmed ? { scopeConfirmed } : {}), ...taskGuidance(body) };
     // "Criar e executar": the same task, started right away with the chosen agent (or Automático).
     const execute = executeOptions(body.execute);
     if (!execute) return json(response, 201, service.createTask(input));
@@ -531,7 +544,12 @@ async function routeConversations(conversations: ConversationService | undefined
   // "Ajustar": the operator created the task from the detailed form; the card then follows that task.
   if (match[5] === "link") {
     const taskId = stringField(body, "taskId");
-    if (!executor?.hasTask(taskId)) throw Object.assign(new Error("Tarefa nao encontrada."), { statusCode: 404 });
+    const task = service.getTask(taskId);
+    const { proposal } = conversations.proposal(id, proposalId);
+    if (!task) throw Object.assign(new Error("Tarefa nao encontrada."), { statusCode: 404 });
+    if (task.areaId !== proposal.areaId || (proposal.areaId !== undefined && task.projectId !== proposal.projectId)) {
+      throw Object.assign(new Error("A tarefa não pertence ao escopo desta proposta."), { statusCode: 409 });
+    }
     json(response, 200, conversations.updateProposal(id, proposalId, { status: "executed", taskId }));
     return true;
   }
@@ -542,6 +560,9 @@ async function routeConversations(conversations: ConversationService | undefined
   if (proposal.status !== "proposed") throw Object.assign(new Error("Esta proposta nao esta mais disponivel."), { statusCode: 409 });
   const provider = optionalString(body, "provider") ?? proposal.agent;
   if (provider !== "auto" && !isProviderName(provider)) throw new Error("Provedor invalido.");
+  if (proposal.areaId !== undefined && (provider !== "claude" || Object.hasOwn(body, "imageIds"))) {
+    throw Object.assign(new Error("Propostas de Área só podem ser executadas por Claude ACP, sem anexos."), { statusCode: 409 });
+  }
   const images = conversations.proposalImages(id, proposal, body.imageIds);
   if (images.length && (!optionalString(body, "provider") || provider === "auto")) {
     throw Object.assign(new Error("Escolha qual agente receberá as imagens."), { statusCode: 400 });
@@ -549,10 +570,13 @@ async function routeConversations(conversations: ConversationService | undefined
   const model = optionalString(body, "model");
   startingProposals.add(proposalId);
   try {
-    const refs = proposal.references?.length ? await resolveProposalChatReferences(proposal.references, proposal, { explorer, catalog: new SkillCatalog(service.store) }) : null;
+    const refs = proposal.areaId === undefined && proposal.references?.length
+      ? await resolveProposalChatReferences(proposal.references, proposal, { explorer, catalog: new SkillCatalog(service.store) }) : null;
+    const areaContext = proposal.areaId === undefined ? undefined : getAreaTaskContext(service, proposal.projectId, proposal.areaId,
+      { references: proposal.references });
     const pathPrompt = refs?.paths.length ? `\n\nReferências confirmadas (caminhos relativos às pastas identificadas):\n${JSON.stringify(refs.paths)}` : "";
-    const result = await executor.createAndStart({ projectId: proposal.projectId, targetDirectoryId: proposal.targetDirectoryId, directoryIds: proposal.directoryIds,
-      title: proposal.title, prompt: proposal.prompt + pathPrompt, scopeConfirmed: true,
+    const result = await executor.createAndStart({ projectId: proposal.projectId, ...(proposal.areaId === undefined ? {} : { areaId: proposal.areaId }), targetDirectoryId: proposal.targetDirectoryId, directoryIds: proposal.directoryIds,
+      title: proposal.title, prompt: proposal.prompt + (areaContext ?? pathPrompt), scopeConfirmed: true,
       ...(refs?.agentProfileId ? { agentProfileId: refs.agentProfileId, profileGuidanceOnly: true as const } : {}),
       ...(refs?.skillIds?.length ? { skillIds: refs.skillIds } : {}) },
       { ...(provider === "auto" ? {} : { provider }), ...(model ? { model } : {}), ...(images.length ? { images } : {}), editPolicy: turnEditPolicy(body) });
@@ -678,8 +702,17 @@ async function readBody(request: IncomingMessage, limit = 1_000_000): Promise<Re
   try { const parsed: unknown = JSON.parse(text || "{}"); if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error(); return parsed as Record<string, unknown>; }
   catch { throw new Error("Corpo JSON invalido."); }
 }
+function getAreaTaskContext(service: ControlRoomService, projectId: string, areaId: string, body: Record<string, unknown>): string {
+  const areas = new ProjectAreas(service);
+  const { references } = areas.references(projectId, areaId, body.references, false);
+  if (["additionalDirectories", "additionalRoots", "extraDirectories", "scopeRoots", "scopePath", "scope", "expandedScope", "roots", "managedWorktreeRoots", "images", "imageIds", "includeReferenceContents", "projectBriefRevision"].some((key) => Object.hasOwn(body, key))) {
+    throw new Error("Contexto ou ampliação indisponível para tarefas de Área.");
+  }
+  return references.length ? "\n\nArquivos e pastas de referência (caminhos relativos à Área):\n" + JSON.stringify(references.flatMap((ref) => "path" in ref ? [{ kind: ref.kind, path: ref.path || "." }] : [])) : "";
+}
+
 function rejectAreaTask(body: Record<string, unknown>): void {
-  if (Object.hasOwn(body, "areaId")) throw new Error("A Área piloto não está disponível para tarefas.");
+  if (Object.hasOwn(body, "areaId")) throw new Error("Esta operação não aceita definir ou trocar a Área.");
 }
 function turnEditPolicy(body: Record<string, unknown>): EditPolicy {
   rejectAreaTask(body);

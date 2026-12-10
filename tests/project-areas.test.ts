@@ -58,8 +58,8 @@ it("keeps two pilot areas separate over HTTP, through context and after reopenin
     expect(await (await get(areas + `/${a.id}/files?q=small`)).json()).toMatchObject({ entries: [{ path: "nested/small.txt" }] });
     expect(await (await get(areas + `/${a.id}/files?q=linked`)).json()).toMatchObject({ entries: [] });
     const ref = { ...listing.entries.find((row) => row.path === "note.txt")!, areaId: a.id, directoryId, projectId: project.id };
-    expect((await get(`/tasks?projectId=${project.id}&areaId=${a.id}`)).status).toBe(400);
-    expect((await post("/tasks", { projectId: project.id, areaId: a.id, title: "Não pode ampliar", prompt: "Teste" })).status).toBe(400);
+    expect(await (await get(`/tasks?projectId=${project.id}&areaId=${a.id}`)).json()).toEqual([]);
+    expect((await post("/tasks", { projectId: project.id, areaId: a.id, title: "Não pode ampliar", prompt: "Teste", directoryIds: ["other"] })).status).toBe(409);
 
     const general = conversations.create({ projectId: project.id });
     const ca = await (await post("/conversations", { projectId: project.id, areaId: a.id })).json() as { id: string };
@@ -68,7 +68,7 @@ it("keeps two pilot areas separate over HTTP, through context and after reopenin
     expect(await (await get(`/conversations?projectId=${project.id}&areaId=${a.id}`)).json()).toEqual([expect.objectContaining({ id: ca.id })]);
     expect((await post("/conversations", { projectId: "other", areaId: a.id })).status).toBe(404);
     const send = (id: string, options: object = {}) => post(`/conversations/${id}/messages`, { text: "Explique_A", ...options });
-    expect((await send(ca.id, { mode: "coordinator" })).status).toBe(400);
+    expect((await send(ca.id, { mode: "coordinator", images: [] })).status).toBe(400);
     expect((await send(ca.id, { projectBriefRevision: "global" })).status).toBe(400);
     expect((await send(ca.id, { areaId: b.id })).status).toBe(409);
     expect((await send(cb.id, { references: [ref] })).status).toBe(400);

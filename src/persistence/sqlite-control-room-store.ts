@@ -164,8 +164,8 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
     const createdImages: string[] = [];
     const directory = this.#taskImageDirectory();
     const create = this.#db.transaction(() => {
-      this.#db.prepare(`INSERT INTO tasks (id, project_id, target_directory_id, uses_worktree, title, prompt, priority, status, kind, worktree_path, dispatch_lease, comparison_id, agent_profile_id, profile_guidance_only, skill_ids_json, created_at, updated_at)
-        VALUES (@id, @projectId, @targetDirectoryId, @usesWorktree, @title, @prompt, @priority, @status, @kind, @worktreePath, @dispatchLease, @comparisonId, @agentProfileId, @profileGuidanceOnly, @skillIdsJson, @createdAt, @updatedAt)`).run({ ...task, comparisonId: task.comparisonId ?? null,
+      this.#db.prepare(`INSERT INTO tasks (id, project_id, area_id, target_directory_id, uses_worktree, title, prompt, priority, status, kind, worktree_path, dispatch_lease, comparison_id, agent_profile_id, profile_guidance_only, skill_ids_json, created_at, updated_at)
+        VALUES (@id, @projectId, @areaId, @targetDirectoryId, @usesWorktree, @title, @prompt, @priority, @status, @kind, @worktreePath, @dispatchLease, @comparisonId, @agentProfileId, @profileGuidanceOnly, @skillIdsJson, @createdAt, @updatedAt)`).run({ ...task, areaId: task.areaId ?? null, comparisonId: task.comparisonId ?? null,
         agentProfileId: task.agentProfileId ?? null, profileGuidanceOnly: task.profileGuidanceOnly ? 1 : 0, skillIdsJson: task.skillIds?.length ? JSON.stringify(task.skillIds) : null, usesWorktree: task.usesWorktree ? 1 : 0 });
       this.#replaceTaskDirectoryScope(task.id, task.directoryIds);
       if (imageInput?.images.length) {
@@ -466,7 +466,7 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
   deleteTaskWorktrees(taskId: string): void {
     this.#db.transaction(() => {
       this.#db.prepare("DELETE FROM task_worktrees WHERE task_id = ?").run(taskId);
-      this.#db.prepare("UPDATE tasks SET worktree_path = NULL, uses_worktree = 0 WHERE id = ? AND dispatch_lease IS NULL").run(taskId);
+      this.#db.prepare("UPDATE tasks SET worktree_path = NULL, uses_worktree = CASE WHEN area_id IS NULL THEN 0 ELSE uses_worktree END WHERE id = ? AND dispatch_lease IS NULL").run(taskId);
     })();
   }
   upsertTaskPullRequest(pullRequest: TaskPullRequest): void {
@@ -675,6 +675,7 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
     this.#addColumnIfMissing("executions", "prompt", "TEXT");
     this.#addColumnIfMissing("tasks", "dispatch_lease", "TEXT");
     this.#addColumnIfMissing("tasks", "target_directory_id", "TEXT");
+    this.#addColumnIfMissing("tasks", "area_id", "TEXT REFERENCES project_areas(id)");
     this.#addColumnIfMissing("tasks", "uses_worktree", "INTEGER NOT NULL DEFAULT 0");
     this.#addColumnIfMissing("tasks", "comparison_id", "TEXT");
     this.#addColumnIfMissing("tasks", "pinned_at", "TEXT");
@@ -920,6 +921,7 @@ function mapTask(row: unknown, directoryIds: string[], branch: string | null): C
     priority: stringValue(item, "priority") as ControlRoomTask["priority"], status: stringValue(item, "status") as ControlRoomTask["status"],
     kind: stringValue(item, "kind") as ControlRoomTask["kind"], worktreePath: nullableString(item, "worktree_path"), branch, dispatchLease: nullableString(item, "dispatch_lease"),
     ...(item.status === "planning" && item.waiting_for_slot === 1 ? { waitingForSlot: true as const } : {}),
+    ...(typeof item.area_id === "string" ? { areaId: item.area_id } : {}),
     ...(item.comparison_id ? { comparisonId: stringValue(item, "comparison_id") } : {}),
     ...(item.pinned_at ? { pinnedAt: stringValue(item, "pinned_at") } : {}),
     ...(item.agent_profile_id ? { agentProfileId: stringValue(item, "agent_profile_id") } : {}),
