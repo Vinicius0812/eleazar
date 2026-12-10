@@ -16,7 +16,7 @@ export interface ProjectBriefContent { objective: string; decisions: string; nex
 export interface ProjectBrief extends ProjectBriefContent { projectId: string; revision: string; updatedAt: string; }
 export interface ProjectBriefInput extends ProjectBriefContent { expectedRevision: string | null; }
 export interface ExecutionLimits { global: number; providers: Record<string, number>; }
-export interface Task { waitingForSlot?: true; id: string; projectId: string; targetDirectoryId: string | null; directoryIds: string[]; usesWorktree: boolean; title: string; prompt: string; priority: Priority; status: TaskStatus; kind: string; worktreePath: string | null; branch?: string | null; dispatchLease?: string | null; comparisonId?: string | null; pinnedAt?: string | null; agentProfileId?: string | null; skillIds?: string[]; createdAt: string; updatedAt: string; }
+export interface Task { areaId?: string; waitingForSlot?: true; id: string; projectId: string; targetDirectoryId: string | null; directoryIds: string[]; usesWorktree: boolean; title: string; prompt: string; priority: Priority; status: TaskStatus; kind: string; worktreePath: string | null; branch?: string | null; dispatchLease?: string | null; comparisonId?: string | null; pinnedAt?: string | null; agentProfileId?: string | null; skillIds?: string[]; createdAt: string; updatedAt: string; }
 export type SkillSource = "eleazar" | "claude" | "codex";
 /** Instructions in the SKILL.md format; they travel in the prompt, so any provider can follow them. */
 export interface Skill { id: string; slug: string; name: string; description: string; content: string; source: SkillSource; sourcePath: string | null; supportFiles: string[]; importedHash: string | null; createdAt: string; updatedAt: string; }
@@ -129,23 +129,33 @@ export type { CommitSuggestion } from "../../../../src/core/commit-message.js";
 export type ConversationMode = "chat" | "coordinator" | "general";
 export type ConversationSpace = "code" | "chat";
 export interface ConversationSpaceSettings { space: ConversationSpace; model: string | null; defaultMode: ConversationMode; activeModel: string | null; models: Array<{ id: string; name: string }>; }
-export interface Conversation { id: string; title: string; space: ConversationSpace; projectId: string | null; createdAt: string; updatedAt: string; }
+export interface ProjectArea { id: string; projectId: string; directoryId: string; name: string; path: string; }
+export interface AreaScope { projectId: string; areaId: string; }
+export interface AreaFile { path: string; kind: "file" | "folder"; revision: string; }
+export interface AreaTasks { tasks: Task[]; runs: Run[]; }
+export interface Conversation { areaId?: string; id: string; title: string; space: ConversationSpace; projectId: string | null; createdAt: string; updatedAt: string; }
 export type ConversationImageType = "image/png" | "image/jpeg" | "image/webp";
 export interface ConversationAttachment { id: string; name: string; mimeType: ConversationImageType; size: number }
 export interface ConversationSendContext {
   images?: { name: string; mimeType: ConversationImageType; data: string }[];
   references?: import("./chat-reference-types.js").ChatReference[];
   projectBriefRevision?: string;
+  areaId?: string;
+  includeReferenceContents?: boolean;
 }
-export interface TaskProposal { id: string; projectId: string; targetDirectoryId: string; directoryIds: string[]; title: string; prompt: string; agent: string; status: "proposed" | "executed" | "dismissed"; taskId: string | null; attachments?: ConversationAttachment[]; references?: import("./chat-reference-types.js").ChatReference[]; }
+export interface TaskProposal { areaId?: string; id: string; projectId: string; targetDirectoryId: string; directoryIds: string[]; title: string; prompt: string; agent: string; status: "proposed" | "executed" | "dismissed"; taskId: string | null; attachments?: ConversationAttachment[]; references?: import("./chat-reference-types.js").ChatReference[]; }
 export interface ConversationMessage { id: string; conversationId: string; role: "user" | "assistant"; mode: ConversationMode; kind: "text" | "proposals" | "redirect"; content: string; proposals: TaskProposal[]; status: "streaming" | "done" | "failed" | "cancelled"; error: string | null; createdAt: string; updatedAt: string; attachments?: ConversationAttachment[]; references?: import("./chat-reference-types.js").ChatReference[]; briefSourceTaskIds?: string[]; model?: string; provider?: string; usage?: TokenUsage; }
 export interface ConversationDetail { conversation: Conversation; messages: ConversationMessage[]; active: boolean; lastEventId: string | null; }
 export interface ConversationEvent { conversationId: string; sequence: number; id: string; kind: "message" | "chunk" | "updated"; payload: { message?: ConversationMessage; messageId?: string; text?: string }; createdAt: string; }
 export interface ConversationStreamOptions { afterId?: string | undefined; signal: AbortSignal; onEvent(event: ConversationEvent): void; }
 export interface ProposalExecution { message: ConversationMessage; task: CreatedTask; executionError?: string; }
 export interface ControlRoomClient {
-  listConversations(): Promise<Conversation[]>;
-  createConversation(input?: { title?: string; projectId?: string; space?: ConversationSpace }): Promise<Conversation>;
+  listConversations(scope?: AreaScope): Promise<Conversation[]>;
+  listProjectAreas?(projectId: string): Promise<ProjectArea[]>;
+  createProjectArea?(projectId: string, input: { name: string; path: string; directoryId: string }): Promise<ProjectArea>;
+  listAreaFiles?(scope: AreaScope, path?: string, query?: string): Promise<{ entries: AreaFile[]; truncated: boolean }>;
+  getAreaTasks?(scope: AreaScope): Promise<AreaTasks>;
+  createConversation(input?: { title?: string; projectId?: string; areaId?: string; space?: ConversationSpace }): Promise<Conversation>;
   getConversationSpaceSettings(space: ConversationSpace, discover: boolean): Promise<ConversationSpaceSettings>;
   saveConversationSpaceSettings(space: ConversationSpace, input: Partial<Pick<ConversationSpaceSettings, "model" | "defaultMode">>): Promise<ConversationSpaceSettings>;
   getConversation(conversationId: string): Promise<ConversationDetail>;

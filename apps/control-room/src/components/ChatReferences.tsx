@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { ArrowLeft, AtSign, Bot, FileText, Folder, ImagePlus, Plus, Sparkles, X } from "lucide-react";
 import type { ChatReference } from "../services/chat-reference-types.js";
-import type { AgentProfile, ControlRoomClient, Project, Skill } from "../services/contracts.js";
+import type { AgentProfile, ControlRoomClient, Project, ProjectArea, Skill } from "../services/contracts.js";
 
 import "./chat-references.css";
 
@@ -29,12 +29,13 @@ export function chatReferenceLabel(reference: ChatReference): string {
 }
 
 function keyOf(reference: ChatReference) {
-  return "path" in reference ? JSON.stringify([reference.kind, reference.projectId, reference.directoryId, reference.path]) : JSON.stringify([reference.kind, reference.id]);
+  return "path" in reference ? JSON.stringify([reference.kind, reference.projectId, reference.directoryId, reference.areaId, reference.path]) : JSON.stringify([reference.kind, reference.id]);
 }
 
 interface Props {
   client: ControlRoomClient;
   project: Project | null;
+  area?: ProjectArea | undefined;
   value: readonly ChatReference[];
   onChange(next: ChatReference[]): void;
   /** null means the textarea has no active @ token. */
@@ -43,7 +44,7 @@ interface Props {
   onAttachImage?(): void;
 }
 
-export function ChatReferences({ client, project, value, onChange, query, onMentionDismiss, onAttachImage }: Props) {
+export function ChatReferences({ client, project, area, value, onChange, query, onMentionDismiss, onAttachImage }: Props) {
   const id = useId();
   const plus = useRef<HTMLButtonElement>(null);
   const search = useRef<HTMLInputElement>(null);
@@ -59,11 +60,12 @@ export function ChatReferences({ client, project, value, onChange, query, onMent
   const [filesLoading, setFilesLoading] = useState(false);
   const [filesError, setFilesError] = useState(false);
   const open = manual || query !== null;
+  const selectionLimit = area ? 8 : limit;
   const filter = (manual ? term : query ?? "").trim().toLocaleLowerCase("pt-BR").slice(0, 160);
   const current = location?.projectId === project?.id ? location : null;
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || area) return;
     let active = true;
     setCatalogLoading(true);
     setCatalogError(false);
@@ -75,16 +77,27 @@ export function ChatReferences({ client, project, value, onChange, query, onMent
       setCatalogLoading(false);
     });
     return () => { active = false; };
-  }, [client, open]);
+  }, [client, open, area]);
 
   useEffect(() => {
     setFiles([]);
     setFilesError(false);
     setFilesLoading(false);
-    if (!open || !project || kind === "skill" || kind === "profile" || (!filter && !current && kind !== "file")) return;
+    if (!open || !project || kind === "skill" || kind === "profile" || (!area && !filter && !current && kind !== "file")) return;
     let active = true;
     setFilesLoading(true);
     const timer = window.setTimeout(() => {
+      if (area) {
+        const listing = client.listAreaFiles?.({ projectId: area.projectId, areaId: area.id }, current?.path ?? "", filter.slice(0, 150) || undefined);
+        if (!listing) { setFilesError(true); setFilesLoading(false); return; }
+        void listing.then((response) => {
+          if (!active) return;
+          setFiles(response.entries.map((entry) => ({
+            reference: { ...entry, projectId: area.projectId, directoryId: area.directoryId, areaId: area.id }, browse: entry.kind === "folder"
+          })));
+        }).catch(() => { if (active) setFilesError(true); }).finally(() => { if (active) setFilesLoading(false); });
+        return;
+      }
       const dirs = current ? project.directories.filter((item) => item.id === current.directoryId) : project.directories.slice(0, 12);
       function row(dir: (typeof dirs)[number], path: string, entryKind: "file" | "folder"): Choice {
         return { reference: { kind: entryKind, projectId: project!.id, directoryId: dir.id, path, label: path ? `${dir.name}/${path}` : dir.name }, browse: entryKind === "folder" };
@@ -109,7 +122,7 @@ export function ChatReferences({ client, project, value, onChange, query, onMent
       });
     }, filter ? 180 : 0);
     return () => { active = false; window.clearTimeout(timer); };
-  }, [client, current, filter, kind, open, project]);
+  }, [client, current, filter, kind, open, project, area]);
 
   useEffect(() => { if (manual) search.current?.focus(); }, [manual]);
 
@@ -123,7 +136,7 @@ export function ChatReferences({ client, project, value, onChange, query, onMent
   }
 
   function attach(reference: ChatReference) {
-    if (value.some((item) => keyOf(item) === keyOf(reference) || (item.kind === "profile" && reference.kind === "profile")) || value.length >= limit) return;
+    if (value.some((item) => keyOf(item) === keyOf(reference) || (item.kind === "profile" && reference.kind === "profile")) || value.length >= selectionLimit) return;
     onChange([...value, reference]);
     close(true);
   }
@@ -151,14 +164,14 @@ export function ChatReferences({ client, project, value, onChange, query, onMent
   }
 
   const matches = (name: string, detail = "") => `${name} ${detail}`.toLocaleLowerCase("pt-BR").includes(filter);
-  const roots: Choice[] = current || !project ? [] : project.directories
+  const roots: Choice[] = current || !project || area ? [] : project.directories
     .filter((dir) => matches(dir.name))
     .map((dir) => ({ reference: { kind: "folder", projectId: project.id, directoryId: dir.id, path: "", label: dir.name }, detail: "Pasta cadastrada", browse: true }));
   const catalogChoices: Choice[] = [
     ...skills.filter((skill) => matches(skill.name, skill.description)).map((skill): Choice => ({ reference: { kind: "skill", id: skill.id, label: skill.name }, detail: skill.description })),
     ...profiles.filter((profile) => matches(profile.name, profile.role)).map((profile): Choice => ({ reference: { kind: "profile", id: profile.id, label: profile.name }, detail: profile.role })),
   ];
-  const choices = [...roots, ...files, ...(current ? [] : catalogChoices)]
+  const choices = [...roots, ...files, ...(current || area ? [] : catalogChoices)]
     .filter(({ reference }) => !kind || reference.kind === kind || (kind === "file" && reference.kind === "folder"))
     .slice(0, 24);
 
@@ -182,7 +195,7 @@ export function ChatReferences({ client, project, value, onChange, query, onMent
         {manual && <input ref={search} type="search" aria-label="Buscar referências" placeholder="Buscar referências" value={term} onChange={(event) => setTerm(event.target.value)} />}
         {!manual && <strong><AtSign size={14} aria-hidden="true" /> Referências</strong>}
         <div className="chat-reference-kinds" aria-label="Tipos de referência">
-          {categories.map(({ kind: category, label, Icon }) => <button key={category} type="button" className="text-button" aria-pressed={kind === category}
+          {categories.filter(({ kind: category }) => !area || category === "file" || category === "folder").map(({ kind: category, label, Icon }) => <button key={category} type="button" className="text-button" aria-pressed={kind === category}
             onClick={() => { setKind((previous) => previous === category ? null : category); setLocation(null); }}>
             <Icon size={14} aria-hidden="true" /> {label}
           </button>)}
@@ -192,7 +205,7 @@ export function ChatReferences({ client, project, value, onChange, query, onMent
           setLocation(current.path ? { ...current, path: parent } : null);
         }}><ArrowLeft size={14} aria-hidden="true" /> Voltar da pasta</button>}
         {!project && (!kind || kind === "file" || kind === "folder") && <p>Para referenciar arquivos ou pastas, escolha um projeto para a conversa.</p>}
-        {value.length >= limit && <p role="status">Limite de {limit} referências por mensagem.</p>}
+        {value.length >= selectionLimit && <p role="status">Limite de {selectionLimit} referências por mensagem.</p>}
         {filesLoading || catalogLoading ? <p role="status">Buscando referências…</p> : !choices.length && <p>Nenhuma referência encontrada.</p>}
         {(filesError || catalogError) && <p role="status">Parte das referências não pôde ser carregada.</p>}
         <ul className="chat-reference-results">
@@ -203,14 +216,14 @@ export function ChatReferences({ client, project, value, onChange, query, onMent
             const anotherProfile = reference.kind === "profile" && value.some((item) => item.kind === "profile");
             const select = !(kind === "file" && reference.kind === "folder");
             return <li key={keyOf(reference)}>
-              {select ? <button data-chat-reference-result type="button" className="chat-reference-choice" disabled={added || anotherProfile || value.length >= limit}
+              {select ? <button data-chat-reference-result type="button" className="chat-reference-choice" disabled={added || anotherProfile || value.length >= selectionLimit}
                 onClick={() => attach(reference)} title={label}><span>{label}</span><small>{added ? "Já selecionada" : anotherProfile ? "Remova o perfil selecionado para trocar" : hint}</small></button>
                 : <span className="chat-reference-choice" title={label}>{label}</span>}
               {folder && <button data-chat-reference-result type="button" className="text-button" aria-label={`Explorar pasta ${label}`} onClick={() => browse(reference)}>Explorar</button>}
             </li>;
           })}
         </ul>
-        <p>Referências indicam o contexto. Não enviam o conteúdo das pastas nem trocam o provedor.</p>
+        <p>{area ? "Mostrando só o que está dentro desta Área." : "Referências indicam o contexto. Não enviam o conteúdo das pastas nem trocam o provedor."}</p>
       </section>}
     </div>
   );

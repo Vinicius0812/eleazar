@@ -19,8 +19,19 @@ export function createHttpControlRoomClient(baseUrl = apiBase): ControlRoomClien
     return body as T;
   }
   const conversation = (id: string) => `/conversations/${encodeURIComponent(id)}`;
+  const areas = (id: string) => `/projects/${encodeURIComponent(id)}/areas`;
+  const area = (scope: import("./contracts.js").AreaScope) => `${areas(scope.projectId)}/${encodeURIComponent(scope.areaId)}`;
   return {
-    listConversations() { return request<import("./contracts.js").Conversation[]>("/conversations"); },
+    listConversations(scope) { return request<import("./contracts.js").Conversation[]>(scope
+      ? `/conversations?${new URLSearchParams({ projectId: scope.projectId, areaId: scope.areaId })}` : "/conversations"); },
+    listProjectAreas(projectId) { return request(areas(projectId)); },
+    createProjectArea(projectId, input) { return request(areas(projectId), { method: "POST", body: JSON.stringify(input) }); },
+    listAreaFiles(scope, path = "", query) {
+      const params = new URLSearchParams({ path });
+      if (query) params.set("q", query);
+      return request(`${area(scope)}/files?${params}`);
+    },
+    getAreaTasks(scope) { return request(`${area(scope)}/tasks`, { cache: "no-store" }); },
     createConversation(input = {}) { return request<import("./contracts.js").Conversation>("/conversations", { method: "POST", body: JSON.stringify(input) }); },
     getConversationSpaceSettings(space, discover) { return request(`/conversation-spaces/settings?space=${space}&discover=${discover}`); },
     saveConversationSpaceSettings(space, input) { return request(`/conversation-spaces/${space}/settings`, { method: "POST", body: JSON.stringify(input) }); },

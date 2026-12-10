@@ -51,6 +51,15 @@ async function route(service: ControlRoomService, executor: ControlRoomTaskExecu
     return;
   }
   if (method !== "GET" && method !== "HEAD") assertJsonMutation(request);
+  const areaTasks = /^\/api\/control-room\/projects\/([^/]+)\/areas\/([^/]+)\/tasks$/.exec(url.pathname);
+  if (method === "GET" && areaTasks?.[1] && areaTasks[2]) {
+    const projectId = decodeURIComponent(areaTasks[1]);
+    const areaId = decodeURIComponent(areaTasks[2]);
+    new ProjectAreas(service).require(projectId, areaId);
+    const tasks = service.listTasks(projectId).filter((task) => task.areaId === areaId);
+    const runs = tasks.flatMap((task) => service.store.listExecutions(task.id).slice(0, 1)).map(({ output: _output, ...run }) => run);
+    return json(response, 200, { tasks, runs });
+  }
   const projectAreas = /^\/api\/control-room\/projects\/([^/]+)\/areas(?:\/([^/]+)\/files)?$/.exec(url.pathname);
   if (projectAreas && projectAreas[1]) {
     const projectId = decodeURIComponent(projectAreas[1]);

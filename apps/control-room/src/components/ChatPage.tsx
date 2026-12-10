@@ -11,10 +11,13 @@ import type { ChatReference } from "../services/chat-reference-types.js";
 import { PermissionCard } from "./ExecutionSession.js";
 import { usePendingPermissions } from "./PendingPermissions.js";
 import { useConversation } from "./useConversation.js";
+import { useChatArea } from "./useChatArea.js";
+import { ChatAreaPicker } from "./ChatAreaPicker.js";
+import { ChatAreaTask } from "./ChatAreaTask.js";
 import { submitOnShortcut } from "./TaskComposer.js";
 import { placeTask } from "../services/board.js";
 import { taskStatusLabel } from "../services/labels.js";
-import type { ControlRoomClient, Conversation, ConversationMessage, ConversationMode, ConversationSendContext, ConversationSpace, ConversationSpaceSettings, Project, ProviderStatus, Run, Task, TaskOutboundAction, TaskProposal, TaskPullRequest } from "../services/contracts.js";
+import type { ControlRoomClient, Conversation, ConversationMessage, ConversationMode, ConversationSendContext, ConversationSpace, ConversationSpaceSettings, Project, ProjectArea, ProviderStatus, Run, Task, TaskOutboundAction, TaskProposal, TaskPullRequest } from "../services/contracts.js";
 
 /** `#/chat` (new conversation) or `#/chat/:id`; the start page `#/` is the chat too. */
 export function chatRoute(hash: string): { conversationId: string | null; space?: ConversationSpace } | null {
@@ -34,8 +37,8 @@ export function preferredChatHash(): string {
 }
 type ImageDelivery = { imageIds: string[]; provider: string };
 type DraftContext = { key: string; files: File[]; references: ChatReference[]; projectId: string | null };
-const draftKey = (conversationId: string | null, projectId: string | null, space: ConversationSpace) =>
-  `eleazar.chatDraft:${JSON.stringify(space === "chat" ? [projectId, conversationId, space] : [projectId, conversationId])}`;
+const draftKey = (conversationId: string | null, projectId: string | null, space: ConversationSpace, areaId: string | null) =>
+  `eleazar.chatDraft:${JSON.stringify(areaId ? [projectId, conversationId, areaId] : space === "chat" ? [projectId, conversationId, space] : [projectId, conversationId])}`;
 function readDraft(key: string): string {
   try { return window.sessionStorage.getItem(key) ?? ""; } catch { return ""; }
 }
@@ -75,11 +78,14 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
   const listToggle = useRef<HTMLButtonElement>(null);
   const [listVersion, setListVersion] = useState(0);
   const chat = useConversation(client, conversationId);
-  const current = conversations.find((item) => item.id === conversationId) ?? chat.conversation;
+  const current = chat.conversation ?? conversations.find((item) => item.id === conversationId);
   const space = projectId ? "code" : current?.space ?? requestedSpace ?? (preferredChatHash().includes("?") ? "chat" : "code");
-  const knownSpace = !conversationId || Boolean(current) || Boolean(projectId);
+  const knownSpace = !conversationId || Boolean(current);
   const general = space === "chat";
-  const key = draftKey(conversationId, projectId, space);
+  const query = new URLSearchParams(window.location.hash.split("?")[1]);
+  const draftProject = !conversationId && !general ? query.get("project") : null;
+  const areaId = general ? null : conversationId ? current?.areaId ?? null : query.get("area");
+  const key = draftKey(conversationId, projectId ?? (areaId ? current?.projectId ?? draftProject : null), space, areaId);
   const [draft, setDraft] = useState(() => ({ key, text: readDraft(key) }));
   const text = draft.key === key ? draft.text : readDraft(key);
   const [draftContexts, setDraftContexts] = useState<DraftContext[]>([]);
@@ -87,6 +93,7 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
   const files = context.files;
   const [attachmentError, setAttachmentError] = useState("");
   const [brief, setBrief] = useState<ProjectBriefSelection | null>(null);
+  const [includeAreaContents, setIncludeAreaContents] = useState(false);
   const [mention, setMention] = useState<ReturnType<typeof chatMention>>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -135,13 +142,8 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
     return () => { alive = false; };
   }, [client, space, knownSpace]);
 
-  useEffect(() => {
-    let alive = true;
-    client.listConversations().then((items) => { if (alive) setConversations(items); }).catch(() => undefined);
-    return () => { alive = false; };
-  }, [client, listVersion, conversationId, chat.active]);
   useEffect(() => { end.current?.scrollIntoView?.({ block: "end" }); }, [chat.messages.length, chat.active]);
-  useEffect(() => { setMention(null); setBrief(null); setAttachmentError(""); }, [key]);
+  useEffect(() => { setMention(null); setBrief(null); setIncludeAreaContents(false); setAttachmentError(""); }, [key]);
   useEffect(() => {
     if (!listOpen) return;
     function onEscape(event: KeyboardEvent) {
@@ -151,11 +153,32 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
     return () => window.removeEventListener("keydown", onEscape);
   }, [listOpen]);
 
-  const selectedProjectId = general ? null : projectId ?? (conversationId ? current?.projectId ?? null : context.projectId);
+  const selectedProjectId = general ? null : projectId ?? (conversationId ? current?.projectId ?? null : draftProject ?? context.projectId);
+  const scoped = useChatArea(client, selectedProjectId, areaId, chat.messages.some((message) => message.proposals.some((proposal) => proposal.taskId)));
+  const area = scoped.area;
+  const areaBlocked = areaId !== null && (!area || Boolean(conversationId && current?.projectId !== selectedProjectId));
+  useEffect(() => {
+    if ((conversationId && !knownSpace) || (areaId && !selectedProjectId)) return;
+    let alive = true;
+    client.listConversations(areaId && selectedProjectId ? { projectId: selectedProjectId, areaId } : undefined)
+      .then((items) => { if (alive) setConversations(items); }).catch(() => undefined);
+    return () => { alive = false; };
+  }, [client, listVersion, conversationId, knownSpace, chat.active, selectedProjectId, areaId]);
   const pinned = facts.projects.find((project) => project.id === selectedProjectId);
-  const visible = conversations.filter((item) => (item.space ?? "code") === space && (!projectId || item.projectId === projectId));
+  const visible = conversations.filter((item) => (item.space ?? "code") === space && (item.areaId ?? null) === areaId && (!projectId || item.projectId === projectId));
   const chatBlocked = general ? !activeSettings?.activeModel || Boolean(settingsError) : !settingsReady && codeMode === null;
-  const newHref = projectId ? `#/projects/${encodeURIComponent(projectId)}/chat` : general ? "#/chat?space=chat" : "#/chat";
+  const newBase = projectId ? `#/projects/${encodeURIComponent(projectId)}/chat` : general ? "#/chat?space=chat" : "#/chat";
+  function hrefForScope(nextProject: string, nextArea: string | null) {
+    const params = new URLSearchParams(projectId ? {} : { space: "code", project: nextProject });
+    if (nextArea) params.set("area", nextArea);
+    return params.size ? `${newBase}?${params}` : newBase;
+  }
+  const newHref = areaId && selectedProjectId ? hrefForScope(selectedProjectId, areaId) : newBase;
+  const chatFacts = areaId ? { ...facts, tasks: scoped.tasks, runs: scoped.runs, actions: [], pullRequests: [] } : facts;
+  function changeArea(next: string | null) {
+    if (!selectedProjectId || conversationId || sending) return;
+    window.location.hash = hrefForScope(selectedProjectId, next);
+  }
   const lastAnswer = chat.messages.at(-1);
   const previousMessage = chat.messages.at(-2);
   const recoverable = lastAnswer?.role === "assistant" && lastAnswer.status === "failed" &&
@@ -165,10 +188,10 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
   const taskIds = new Set(chat.messages.flatMap((message) => message.proposals.map((proposal) => proposal.taskId)).filter((id): id is string => Boolean(id)));
   const missingTaskIds = [...taskIds].filter((id) => !facts.tasks.some((task) => task.id === id)).sort().join(",");
   useEffect(() => {
-    if (missingTaskIds) onMissingTasks?.();
-  }, [missingTaskIds, onMissingTasks]);
+    if (!areaId && missingTaskIds) onMissingTasks?.();
+  }, [areaId, missingTaskIds, onMissingTasks]);
   const [permissionVersion, setPermissionVersion] = useState(0);
-  const permissions = usePendingPermissions(client, facts.runs.filter((run) => taskIds.has(run.taskId)), facts.tasks, 3_000, permissionVersion);
+  const permissions = usePendingPermissions(client, chatFacts.runs.filter((run) => taskIds.has(run.taskId)), chatFacts.tasks, 3_000, permissionVersion);
 
   function updateText(value: string) {
     setDraft({ key, text: value });
@@ -185,6 +208,7 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
 
   function addFiles(added: File[]) {
     if (!added.length || sending || chat.active) return;
+    if (areaId) { setAttachmentError("Anexos não estão disponíveis nas Áreas."); return; }
     const error = validateChatImages(files, added);
     setAttachmentError(error ?? "");
     if (!error) setDraftContext({ ...context, files: [...files, ...added] });
@@ -193,7 +217,7 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
   async function send(event?: FormEvent) {
     event?.preventDefault();
     const message = text.trim();
-    if ((!message && !files.length) || sending || chat.active || chatBlocked || savingSettings || !knownSpace) return;
+    if ((!message && !files.length) || sending || chat.active || chatBlocked || savingSettings || !knownSpace || areaBlocked) return;
     const startHash = window.location.hash;
     setSending(true);
     try {
@@ -202,19 +226,30 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
         const pending = pendingConversation.current;
         if (pending?.key === key && pending.projectId === selectedProjectId) id = pending.id;
         else {
-          id = (await client.createConversation(general ? { space } : selectedProjectId ? { projectId: selectedProjectId } : {})).id;
+          const created = await client.createConversation(general ? { space } : selectedProjectId
+            ? { projectId: selectedProjectId, ...(areaId ? { areaId } : {}) } : {});
+          if (areaId && (created.areaId !== areaId || created.projectId !== selectedProjectId)) {
+            throw new Error("O servidor não confirmou o limite da Área. Sua mensagem não foi enviada.");
+          }
+          id = created.id;
           pendingConversation.current = { key, projectId: selectedProjectId, id };
         }
       }
       const extra: ConversationSendContext = {};
-      if (files.length) extra.images = await Promise.all(files.map(readChatImage));
-      if (!general && context.references.length) extra.references = context.references;
-      if (!general && brief && brief.projectId === selectedProjectId) extra.projectBriefRevision = brief.revision;
+      if (!areaId && files.length) extra.images = await Promise.all(files.map(readChatImage));
+      if (!general && context.references.length) extra.references = context.references.filter((reference) =>
+        areaId ? "areaId" in reference && reference.areaId === areaId : !("areaId" in reference && reference.areaId));
+      if (!areaId && !general && brief && brief.projectId === selectedProjectId) extra.projectBriefRevision = brief.revision;
+      if (areaId) {
+        extra.areaId = areaId;
+        if (mode === "chat" && includeAreaContents && extra.references?.some((ref) => ref.kind === "file")) extra.includeReferenceContents = true;
+      }
       if (Object.keys(extra).length) await client.sendConversationMessage(id, message, mode, extra);
       else await client.sendConversationMessage(id, message, mode);
       updateText("");
       setDraftContext({ key, files: [], references: [], projectId: context.projectId });
       setAttachmentError("");
+      setIncludeAreaContents(false);
       setBrief(null);
       setMention(null);
       pendingConversation.current = null;
@@ -310,18 +345,18 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
               <strong>Eleazar</strong>
               <h1 id="chat-title" tabIndex={-1}>{general ? "Sobre o que vamos conversar?" : "O que vamos construir?"}</h1>
               {!general && <><p>Descreva uma mudança ou pergunte sobre seu projeto. Escolha o modo antes de enviar.</p>
-              <a className="text-button" href="#/tasks/new"><ClipboardList size={14} aria-hidden="true" /> Preferir o formulário: Tarefa detalhada</a></>}
+              {!areaId && <a className="text-button" href="#/tasks/new"><ClipboardList size={14} aria-hidden="true" /> Preferir o formulário: Tarefa detalhada</a>}</>}
             </div>
           )}
           {chat.loading && <p className="chat-note">Carregando a conversa…</p>}
           {chat.error && <div className="error" role="alert">{chat.error}</div>}
           {chat.messages.map((message) => (
-            <ChatMessage key={message.id} message={message} facts={facts} busy={busy} permissions={permissions.waiting}
+            <ChatMessage key={message.id} message={message} facts={chatFacts} busy={busy} permissions={permissions.waiting} area={area} client={client} reloadArea={scoped.reload}
               imageUrl={client.conversationImageUrl ? (id) => client.conversationImageUrl!(message.conversationId, id) : undefined}
               keptChatting={keptChatting.includes(message.id)}
               onKeepChatting={() => setKeptChatting((items) => [...items, message.id])}
               onRedirect={() => conversationId && void act(() => client.redirectConversation(conversationId, message.id))}
-              onExecute={(proposal, options) => conversationId && (options ? onExecute(conversationId, proposal, options) : onExecute(conversationId, proposal))}
+              onExecute={(proposal, options) => !areaBlocked && conversationId && (options ? onExecute(conversationId, proposal, options) : onExecute(conversationId, proposal))}
               onAdjust={(proposal) => conversationId && onAdjust(conversationId, proposal)}
               onDismiss={(proposal) => conversationId && void act(() => client.dismissProposal(conversationId, proposal.id))}
               onPermission={(executionId, permissionId, optionId) => void act(async () => { await client.respondPermission(executionId, permissionId, optionId); setPermissionVersion((value) => value + 1); })} />
@@ -347,7 +382,7 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
               if (!pasted.length) pasted.push(...Array.from(event.clipboardData.items ?? []).filter((item) => item.kind === "file" && item.type.startsWith("image/")).flatMap((item) => item.getAsFile() ?? []));
               if (pasted.length) { event.preventDefault(); addFiles(pasted); }
             }}
-            placeholder={general ? "Escreva sua mensagem…" : mode === "chat" ? "O que você quer entender sobre o projeto?" : "O que você quer mudar? Você também pode colar uma imagem."} />
+            placeholder={general ? "Escreva sua mensagem…" : areaId ? (mode === "chat" ? "O que você quer entender nesta Área?" : "O que você quer mudar nesta Área?") : mode === "chat" ? "O que você quer entender sobre o projeto?" : "O que você quer mudar? Você também pode colar uma imagem."} />
           {files.length > 0 && <ul className="chat-image-list" aria-label="Imagens para enviar">{files.map((file, index) =>
             <ChatImagePreview key={`${index}-${file.name}-${file.lastModified}`} file={file} disabled={sending} onRemove={() => {
               setDraftContext({ ...context, files: files.filter((_, i) => i !== index) });
@@ -356,10 +391,13 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
           {attachmentError && <p className="chat-attachment-feedback" role="alert">{attachmentError}</p>}
           <input ref={fileInput} type="file" accept={acceptedImages} multiple hidden aria-label="Selecionar imagens"
             onChange={(event) => { addFiles(Array.from(event.target.files ?? [])); event.target.value = ""; }} />
-          {pinned && <ProjectBriefPicker key={pinned.id} client={client} projectId={pinned.id} selection={brief} onSelectionChange={setBrief} />}
+          {area && mode === "chat" && context.references.some((item) => item.kind === "file") && <label className="chat-area-context">
+            <input type="checkbox" checked={includeAreaContents} onChange={(event) => setIncludeAreaContents(event.target.checked)} /> Incluir o conteúdo dos arquivos selecionados
+          </label>}
+          {pinned && !areaId && <ProjectBriefPicker key={pinned.id} client={client} projectId={pinned.id} selection={brief} onSelectionChange={setBrief} />}
           <div className="chat-composer-footer">
             {general ? <button type="button" className="secondary" onClick={() => fileInput.current?.click()}>Anexar imagem</button> : <>
-              <ChatReferences key={key} client={client} project={pinned ?? null} value={context.references} onChange={(references) => setDraftContext({ ...context, references })} query={mention?.query ?? null}
+              {(!areaId || area) && <ChatReferences key={key} client={client} project={pinned ?? null} area={area} value={context.references} onChange={(references) => setDraftContext({ ...context, references })} query={mention?.query ?? null}
                 onMentionDismiss={(selected) => {
                   if (mention && selected) {
                     updateText(text.slice(0, mention.start) + text.slice(mention.end));
@@ -367,14 +405,18 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
                     requestAnimationFrame(() => textarea.current?.setSelectionRange(mention.start, mention.start));
                   }
                   setMention(null);
-                }} onAttachImage={() => fileInput.current?.click()} />
+                }} {...(!areaId ? { onAttachImage: () => fileInput.current?.click() } : {})} />}
               <ChatProjectChip client={client} projects={facts.projects} project={pinned ?? null} disabled={sending}
                 locked={Boolean(conversationId || projectId || chat.messages.length)} imagesHint={files.length > 0}
-                newConversationHref={conversationId && pinned ? `#/projects/${encodeURIComponent(pinned.id)}/chat` : null}
+                newConversationHref={conversationId && pinned ? areaId ? newHref : `#/projects/${encodeURIComponent(pinned.id)}/chat` : null}
                 onChange={(next) => {
                   setBrief(null);
+                  if (areaId || draftProject) window.location.hash = next ? hrefForScope(next, null) : newBase;
                   setDraftContext({ ...context, projectId: next, references: context.references.filter((item) => !("projectId" in item)) });
                 }} />
+              {pinned && client.listProjectAreas && <ChatAreaPicker key={pinned.id} client={client} project={pinned} areas={scoped.areas} areaId={areaId}
+                locked={Boolean(conversationId)} loading={scoped.loading} error={scoped.error} disabled={sending || !knownSpace}
+                onRetry={scoped.reload} onChange={changeArea} onCreated={(next) => { scoped.acceptCreated(next); changeArea(next.id); }} />}
             </>}
             <Select key={space} aria-label={general ? "Modelo do Chat" : "Modelo do Code"} className="chat-model-picker"
               size="compact" variant="chip" value={(general ? activeSettings?.activeModel : activeSettings?.model) ?? ""}
@@ -390,13 +432,17 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
             </div>}
             {chat.active && conversationId
               ? <button type="button" className="secondary chat-send" onClick={() => void act(() => client.cancelConversation(conversationId))}><Square size={14} aria-hidden="true" /> Parar</button>
-              : <button className="primary chat-send" aria-keyshortcuts="Control+Enter" title="Enviar (Ctrl+Enter)" disabled={sending || savingSettings || chatBlocked || !knownSpace || (!text.trim() && !files.length)}>
+              : <button className="primary chat-send" aria-keyshortcuts="Control+Enter" title="Enviar (Ctrl+Enter)" disabled={sending || savingSettings || chatBlocked || areaBlocked || !knownSpace || (!text.trim() && !files.length)}>
                 <ArrowUp size={16} aria-hidden="true" /> {sending ? "Enviando…" : "Enviar"}<kbd className="chat-send-shortcut" aria-hidden="true">Ctrl ↵</kbd>
               </button>}
           </div>
           {settingsError && <p role="alert" className="chat-composer-hint">{settingsError}</p>}
           {general && !settingsError && settingsReady && chatBlocked && <p className="chat-composer-hint">Selecione um Haiku anunciado pelo Claude Code para conversar.</p>}
-          {!general && <p className="chat-composer-hint">{composerHint({ mode, pinned: pinned ?? null, projects: facts.projects, extraContext: Boolean(files.length || context.references.length || brief) })}</p>}
+          {areaBlocked && <p role="status" className="chat-composer-hint">{scoped.loading ? "Carregando a Área…" : scoped.error || "A Área está indisponível. Nenhuma mensagem será enviada ao projeto inteiro."}</p>}
+          {!areaBlocked && scoped.error && <p role="status" className="chat-composer-hint">{scoped.error}</p>}
+          {scoped.taskError && areaId && <p role="status" className="chat-composer-hint">{scoped.taskError}</p>}
+          {area && <p className="chat-composer-hint">{mode === "chat" ? "Consulta sem ferramentas. Se quiser incluir um arquivo, selecione-o pelo +." : "O Claude trabalha só nesta pasta. Você confirma cada proposta."}</p>}
+          {!general && !areaId && <p className="chat-composer-hint">{composerHint({ mode, pinned: pinned ?? null, projects: facts.projects, extraContext: Boolean(files.length || context.references.length || brief) })}</p>}
         </form>
       </div>
     </section>
@@ -448,11 +494,14 @@ function ChatProjectChip({ client, projects, project, locked, disabled, imagesHi
       ...projects.map((item) => ({ value: item.id, label: item.name, icon: <ProjectIcon client={client} projectId={item.id} size={14} /> }))]} />;
 }
 
-function ChatMessage({ message, facts, busy, permissions, keptChatting, imageUrl, onKeepChatting, onRedirect, onExecute, onAdjust, onDismiss, onPermission }: {
+function ChatMessage({ message, facts, busy, permissions, area, client, reloadArea, keptChatting, imageUrl, onKeepChatting, onRedirect, onExecute, onAdjust, onDismiss, onPermission }: {
   message: ConversationMessage;
   facts: ChatFacts;
   busy: boolean;
   permissions: ReturnType<typeof usePendingPermissions>["waiting"];
+  area?: ProjectArea | undefined;
+  client: ControlRoomClient;
+  reloadArea(): void;
   keptChatting: boolean;
   onKeepChatting(): void;
   onRedirect(): void;
@@ -497,7 +546,7 @@ function ChatMessage({ message, facts, busy, permissions, keptChatting, imageUrl
         </div>
       )}
       {message.proposals.map((proposal) => (
-        <ProposalCard key={proposal.id} proposal={proposal} facts={facts} busy={busy}
+        <ProposalCard key={proposal.id} proposal={proposal} facts={facts} busy={busy} area={area} client={client} reloadArea={reloadArea}
           permissions={permissions.find((entry) => entry.task.id === proposal.taskId)}
           onExecute={(options) => onExecute(proposal, options)} onAdjust={() => onAdjust(proposal)} onDismiss={() => onDismiss(proposal)} onPermission={onPermission} />
       ))}
@@ -506,11 +555,14 @@ function ChatMessage({ message, facts, busy, permissions, keptChatting, imageUrl
 }
 
 /** A proposed task: Executar or Ajustar before it exists, then a live card of the task it became. */
-export function ProposalCard({ proposal, facts, busy, permissions, onExecute, onAdjust, onDismiss, onPermission }: {
+export function ProposalCard({ proposal, facts, busy, permissions, area, client, reloadArea, onExecute, onAdjust, onDismiss, onPermission }: {
   proposal: TaskProposal;
   facts: ChatFacts;
   busy: boolean;
   permissions?: ReturnType<typeof usePendingPermissions>["waiting"][number] | undefined;
+  area?: ProjectArea | undefined;
+  client?: ControlRoomClient;
+  reloadArea?(): void;
   onExecute(options?: ImageDelivery): void;
   onAdjust(): void;
   onDismiss(): void;
@@ -520,8 +572,10 @@ export function ProposalCard({ proposal, facts, busy, permissions, onExecute, on
   const [recipient, setRecipient] = useState("");
   const recipients = facts.providers.filter((provider) => provider.transport === "acp" && provider.roles.implementer && provider.preferences.enabled && provider.available);
   const project = facts.projects.find((item) => item.id === proposal.projectId);
-  const folders = proposal.directoryIds.map((id) => project?.directories.find((directory) => directory.id === id)?.name ?? "pasta removida");
-  const agent = proposal.agent === "auto" ? "Automático" : facts.providers.find((item) => item.provider === proposal.agent)?.label ?? proposal.agent;
+  const areaProposal = proposal.areaId !== undefined;
+  const boundArea = area?.id === proposal.areaId && area?.projectId === proposal.projectId ? area : undefined;
+  const folders = areaProposal ? [boundArea?.path ?? "Área indisponível"] : proposal.directoryIds.map((id) => project?.directories.find((directory) => directory.id === id)?.name ?? "pasta removida");
+  const agent = proposal.agent === "auto" ? "Automático" : facts.providers.find((item) => item.provider === proposal.agent)?.label ?? (proposal.agent === "claude" ? "Claude Code" : proposal.agent);
   const task = proposal.taskId ? facts.tasks.find((item) => item.id === proposal.taskId) : undefined;
   const card = task ? placeTask(task, facts.runs, facts.actions, facts.pullRequests) : undefined;
   return (
@@ -533,6 +587,7 @@ export function ProposalCard({ proposal, facts, busy, permissions, onExecute, on
       </div>
       <dl className="proposal-facts">
         <div><dt>Projeto</dt><dd>{project?.name ?? "Projeto removido"}</dd></div>
+        {areaProposal && <div><dt>Área</dt><dd>{boundArea?.name ?? "Área vinculada"}</dd></div>}
         <div><dt>{folders.length > 1 ? "Pastas" : "Pasta"}</dt><dd>{folders.join(", ")}</dd></div>
         <div><dt>Provedor</dt><dd>{facts.providers.find((entry) => entry.provider === recipient && imageIds.length)?.label ?? agent}</dd></div>
         {proposal.references?.filter((item) => item.kind === "profile").map((item, index) => <div key={index}><dt>Perfil</dt><dd>{chatReferenceLabel(item)}</dd></div>)}
@@ -554,18 +609,20 @@ export function ProposalCard({ proposal, facts, busy, permissions, onExecute, on
         <div className="chat-card-actions">
           {folders.length > 1 && <small>Executar confirma as {folders.length} pastas: o agente pode alterar todas.</small>}
           <button type="button" className="text-button" disabled={busy} onClick={onDismiss}><X size={14} aria-hidden="true" /> Descartar</button>
-          <button type="button" className="secondary" disabled={busy || imageIds.length > 0 || Boolean(proposal.references?.length)}
-            title={proposal.references?.length ? "Para preservar o contexto, peça os ajustes no chat e revise a nova proposta." : undefined} onClick={onAdjust}>Ajustar</button>
-          <button type="button" className="primary" disabled={busy || !project || (imageIds.length > 0 && !recipients.some((item) => item.provider === recipient))}
+          {!areaProposal && <button type="button" className="secondary" disabled={busy || imageIds.length > 0 || Boolean(proposal.references?.length)}
+            title={proposal.references?.length ? "Para preservar o contexto, peça os ajustes no chat e revise a nova proposta." : undefined} onClick={onAdjust}>Ajustar</button>}
+          <button type="button" className="primary" disabled={busy || !project || (areaProposal && !boundArea) || (imageIds.length > 0 && !recipients.some((item) => item.provider === recipient))}
             onClick={() => imageIds.length ? onExecute({ imageIds, provider: recipient }) : onExecute()}>Executar</button>
         </div>
       )}
-      {proposal.status === "executed" && (
+      {proposal.status === "executed" && (!areaProposal || !task) && (
         <div className="proposal-task">
           <span>{card ? card.fact : task ? taskStatusLabel[task.status] : "Tarefa criada"}</span>
-          {proposal.taskId && <a className="text-button" href={`#/tasks/${encodeURIComponent(proposal.taskId)}`}>Abrir tarefa <ArrowRight size={14} aria-hidden="true" /></a>}
+          {proposal.taskId && !areaProposal && <a className="text-button" href={`#/tasks/${encodeURIComponent(proposal.taskId)}`}>Abrir tarefa <ArrowRight size={14} aria-hidden="true" /></a>}
         </div>
       )}
+      {boundArea && client && reloadArea && task?.areaId === boundArea.id &&
+        <ChatAreaTask client={client} area={boundArea} task={task} run={facts.runs.find((run) => run.taskId === task.id)} reload={reloadArea} />}
       {permissions?.permissions.map((permission) => (
         <PermissionCard key={permission.id} permission={permission} busy={busy} onChoose={(optionId) => onPermission(permissions.run.id, permission.id, optionId)} />
       ))}

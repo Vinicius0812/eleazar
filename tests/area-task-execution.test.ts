@@ -101,6 +101,12 @@ it("executes an approved proposal and resumes in the same Area after a backend r
     expect(await readFile(join(root, "alpha", "file.txt"), "utf8")).toBe("original");
     expect(await readFile(join(worktree!.path, "beta", "sibling.txt"), "utf8")).toBe("other scope");
     expect((await fetch(base + `/tasks/${task.id}/files/roots`)).status).toBe(409);
+    const areaTasks = await (await fetch(base + `/projects/${project.id}/areas/${a.id}/tasks`)).json();
+    expect(areaTasks).toMatchObject({ tasks: [{ id: task.id, areaId: a.id }], runs: [{ taskId: task.id, status: "completed" }] });
+    expect(areaTasks.runs[0]).not.toHaveProperty("output");
+    expect(await (await fetch(base + `/projects/${project.id}/areas/${b.id}/tasks`)).json()).toMatchObject({
+      tasks: [{ id: other.id, areaId: b.id }], runs: []
+    });
     expect(await (await fetch(base + `/tasks?projectId=${project.id}&areaId=${b.id}`)).json()).toMatchObject([{ id: other.id }]);
     const normal = service.createTask({ projectId: project.id, title: "Normal", prompt: "Normal" });
     await expect(executor.start(normal.id, "claude", undefined, "provider-session")).rejects.toThrow("Sessao ACP");
