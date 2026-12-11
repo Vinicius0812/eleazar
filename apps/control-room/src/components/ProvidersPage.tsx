@@ -29,11 +29,12 @@ interface Props {
   pending: string | null;
   onRefresh(): void;
   onVerify(provider: string): void;
+  onUpdate?: ((provider: string, version: string) => void) | undefined;
   onChange(provider: string, patch: ProviderPreferencesPatch): void;
 }
 
 /** Each person connects their own account here: the screen shows the official command and checks the result. */
-export function ProvidersPage({ providers, loading, error, pending, onRefresh, onVerify, onChange }: Props) {
+export function ProvidersPage({ providers, loading, error, pending, onRefresh, onVerify, onChange, onUpdate }: Props) {
   return (
     <section className="providers-page" aria-label="Agentes">
       <div className="providers-intro">
@@ -45,17 +46,17 @@ export function ProvidersPage({ providers, loading, error, pending, onRefresh, o
       <div className={`provider-cards loading-host${loading && !providers.length ? " loading-area" : ""}`}>
         {loading && <LoadingOverlay label="Consultando os agentes…" />}
         {providers.map((status) => (
-          <ProviderCard key={status.provider} status={status} busy={pending !== null || loading} verifying={pending === status.provider} onVerify={onVerify} onChange={onChange} />
+          <ProviderCard key={status.provider} status={status} busy={pending !== null || loading} checkingLogin={loading && status.provider === "antigravity" && status.authenticated === null && status.available && status.preferences.enabled} verifying={pending === status.provider} onVerify={onVerify} onChange={onChange} onUpdate={onUpdate} />
         ))}
       </div>
     </section>
   );
 }
 
-function ProviderCard({ status, busy, verifying, onVerify, onChange }: { status: ProviderStatus; busy: boolean; verifying: boolean } & Pick<Props, "onVerify" | "onChange">) {
+function ProviderCard({ status, busy, checkingLogin, verifying, onVerify, onChange, onUpdate }: { status: ProviderStatus; busy: boolean; checkingLogin: boolean; verifying: boolean } & Pick<Props, "onVerify" | "onChange" | "onUpdate">) {
   const { provider, label, preferences, verification } = status;
-  const state = providerState(status);
-  const needsLogin = preferences.enabled && status.available && status.authenticated !== true;
+  const state = checkingLogin ? { label: "Verificando login…", tone: "queued" } : providerState(status);
+  const needsLogin = !checkingLogin && preferences.enabled && status.available && status.authenticated !== true;
   const models = verification?.models ?? [];
   const savedModel = preferences.defaultModel;
   return (
@@ -69,7 +70,7 @@ function ProviderCard({ status, busy, verifying, onVerify, onChange }: { status:
 
       {(verification && !verification.connected || !status.available) && <p className="provider-problem">{verification && !verification.connected ? verification.detail : status.detail}</p>}
 
-      <ProviderSetupActions status={status} needsLogin={needsLogin} />
+      <ProviderSetupActions status={status} needsLogin={needsLogin} busy={busy} onUpdate={onUpdate} />
 
       <div className="provider-options">
         <label className="scope-option">
@@ -152,10 +153,11 @@ const officialGuides: Record<string, { install: string; update: string; auth: st
   antigravity: { install: "https://antigravity.google/docs/cli/install/", update: "https://antigravity.google/docs/cli/reference?app=antigravity", auth: "https://antigravity.google/docs/getting-started", installCommand: "irm https://antigravity.google/cli/install.ps1 | iex", loginCommand: "agy" },
 };
 
-function ProviderSetupActions({ status, needsLogin }: { status: ProviderStatus; needsLogin: boolean }) {
+function ProviderSetupActions({ status, needsLogin, busy, onUpdate }: { status: ProviderStatus; needsLogin: boolean; busy: boolean; onUpdate?: Props["onUpdate"] }) {
   const [step, setStep] = useState<SetupStep | null>(null);
   const [copied, setCopied] = useState(false);
   const guide = officialGuides[status.provider];
+  const canUpdate = Boolean(status.updateCommand && status.version && onUpdate);
   const action = !status.available ? "install" : step;
   const command = action === "install" ? guide?.installCommand : action === "login" ? guide?.loginCommand : null;
   const link = action === "install" ? guide?.install : action === "login" ? guide?.auth : action === "update" ? guide?.update : null;
@@ -167,20 +169,23 @@ function ProviderSetupActions({ status, needsLogin }: { status: ProviderStatus; 
     <div className="provider-setup">
       <div className="provider-setup-actions">
         {!status.available && <button className="secondary" type="button" aria-expanded={action === "install"} onClick={() => choose("install")}>Instalar / Baixar</button>}
-        {status.available && <button className="secondary" type="button" aria-expanded={step === "update"} onClick={() => choose("update")}>Atualizar CLI</button>}
+        {status.available && <button className="secondary" type="button" disabled={busy} aria-expanded={step === "update"} onClick={() => choose("update")}>{canUpdate ? "Atualizar CLI" : "Como atualizar"}</button>}
         {needsLogin && <button className="secondary" type="button" aria-expanded={step === "login"} onClick={() => choose("login")}>Entrar na conta</button>}
       </div>
       {action && <div className="provider-login" role="region" aria-label={`${action === "install" ? "Instalação" : action === "update" ? "Atualização" : "Login"} do ${status.label}`}>
-        <strong>{action === "install" ? "Instale o CLI no seu computador" : action === "update" ? "Atualize pelo método de instalação" : "Entre pelo próprio CLI"}</strong>
+        <strong>{action === "install" ? "Instale o CLI no seu computador" : action === "update" ? (canUpdate ? "Atualize sem sair do Eleazar" : "Atualize pelo método de instalação") : "Entre pelo próprio CLI"}</strong>
         {!guide ? <p>Este provedor é personalizado. Consulte a documentação de quem forneceu o executável; o Eleazar não conhece um comando oficial para instalá-lo, atualizá-lo ou entrar na conta.</p>
           : <>
             {action === "install" && <p>{status.provider === "codex" ? "No terminal com Node.js e npm instalados:" : status.provider === "claude" ? "No Windows, com WinGet instalado:" : "No PowerShell do Windows:"} Para outros métodos ou sistemas, consulte a documentação oficial.</p>}
-            {action === "update" && <p>O método de instalação deste executável não está confirmado. Use a documentação oficial e atualize pelo mesmo método; um comando genérico pode atualizar outra cópia.</p>}
+            {action === "update" && (canUpdate
+              ? <><p>Versão atual: <strong>{status.version}</strong>. O Eleazar vai rodar <code>{status.updateCommand}</code> nesta instalação. Feche outras sessões deste agente antes de continuar.</p>
+                <button type="button" className="secondary" disabled={busy} onClick={() => { onUpdate?.(status.provider, status.version!); setStep(null); }}>Confirmar atualização</button></>
+              : <p>{status.provider === "codex" && status.executable?.source === "desktop" ? "Esta cópia acompanha o app Codex." : status.provider === "codex" && status.executable?.source === "bundled" ? "Esta cópia acompanha as dependências do Eleazar." : "O atualizador desta instalação não está confirmado."} Use o mesmo método de instalação para não atualizar outra cópia.</p>)}
             {action === "login" && <p>{status.provider === "antigravity" ? "Execute no terminal e escolha a opção de login. O fluxo oficial abrirá no navegador." : "Execute no terminal. O CLI abrirá o fluxo oficial de autenticação no navegador."} Abrir a documentação, por si só, não conecta o CLI.</p>}
             {command && <div className="provider-command"><code>{command}</code><button className="text-button" type="button" onClick={() => void copy(command)}><Copy size={14} aria-hidden="true" /> {copied ? "Copiado" : "Copiar comando"}</button></div>}
             {link && <a href={link} target="_blank" rel="noopener noreferrer">Abrir documentação oficial ↗</a>}
           </>}
-        <p>Depois de concluir no terminal, volte aqui e use Atualizar status e Verificar conexão.</p>
+        {!(action === "update" && canUpdate) && <p>Depois de concluir, volte aqui e use Atualizar status ou Verificar conexão.</p>}
       </div>}
     </div>
   );

@@ -9,6 +9,7 @@ import type { ProviderRegistration } from "../core/provider-registry.js";
 import type { ProviderPreferencesPatch, ProviderQuotaStatus, ProviderStatus, ProviderUsageStatus } from "../core/control-room.js";
 import { quotaWarningPercent } from "../core/router.js";
 import { resolveCodexRuntime } from "../adapters/codex-runtime.js";
+import { nativeUpdateCommand, updateNativeCli } from "./provider-update.js";
 
 interface CodexAccountUsage {
   usedPercent: number | null;
@@ -24,11 +25,25 @@ export interface CodexUsageReader { read(): Promise<CodexAccountUsage | null>; }
 export class ProviderStatusService {
   #cached: ProviderStatus[] | null = null;
   #cachedAt = 0;
+  #updating = false;
+
+  /** Antigravity --version does not say whether the current account is signed in. */
+  async listForSetup(force = false): Promise<ProviderStatus[]> {
+    const statuses = await this.list(force);
+    const antigravity = statuses.find((item) => item.provider === "antigravity");
+    const adapter = this.orchestrator.registry.get("antigravity")?.adapter;
+    if (this.#updating || !adapter?.verify || !antigravity?.preferences.enabled || !antigravity.available ||
+        (!force && antigravity.authenticated === true)) return statuses;
+    const verification = await adapter.verify(force);
+    if (antigravity.verification?.checkedAt === verification.checkedAt) return statuses;
+    return this.list(true);
+  }
 
   constructor(
     private readonly orchestrator: Orchestrator,
     private readonly controlRoom: ControlRoomService,
-    private readonly codexUsage: CodexUsageReader = new CodexAppServerUsageReader(() => orchestrator.registry.preferences("codex").executablePath)
+    private readonly codexUsage: CodexUsageReader = new CodexAppServerUsageReader(() => orchestrator.registry.preferences("codex").executablePath),
+    private readonly performUpdate: typeof updateNativeCli = updateNativeCli
   ) {}
 
   async list(force = false): Promise<ProviderStatus[]> {
@@ -46,10 +61,13 @@ export class ProviderStatusService {
         : observedUsage(seen.total, seen.today, item.available);
       const usage = { ...base, quota: quotaFor(base.source === "codex_account" ? base.usedPercent : null, registry.preferences(item.provider).dailyTokenBudget ?? null, seen.today) };
       const verification = adapter.lastVerification?.() ?? null;
+      const executable = item.executablePath ? { path: item.executablePath, source: item.executableSource ?? "path" } : null;
+      const updateCommand = nativeUpdateCommand({ ...item, executable, version: item.version ?? null });
       return {
+        ...(updateCommand ? { updateCommand } : {}),
         provider: item.provider, label: descriptor.label, available: item.available, authenticated: item.authenticated,
         version: item.version ?? null, detail: item.detail,
-        executable: item.executablePath ? { path: item.executablePath, source: item.executableSource ?? "path" } : null,
+        executable,
         transport: descriptor.transport, roles: descriptor.roles,
         ...(descriptor.editPolicies ? { editPolicies: descriptor.editPolicies } : {}),
         login: { command: descriptor.loginCommand, hint: descriptor.loginHint },
@@ -84,7 +102,33 @@ export class ProviderStatusService {
     return this.list(true);
   }
 
+  async updateCli(provider: ProviderName, expectedVersion: string): Promise<{ statuses: ProviderStatus[]; before: string; after: string | null }> {
+    if (this.#updating) throw new Error("Uma atualização de CLI já está em andamento.");
+    if (provider !== "antigravity" && provider !== "claude") throw new Error("Este CLI não tem atualização pelo Eleazar.");
+    const { adapter } = this.require(provider);
+    this.#updating = true;
+    try {
+      const before = await adapter.health();
+      if (before.version !== expectedVersion) throw new Error("A versão mudou. Atualize o status e confira antes de continuar.");
+      const hasActiveRun = this.controlRoom.listTasks().some((task) => task.dispatchLease &&
+        this.controlRoom.store.listExecutions(task.id).some((run) => run.status === "running" && run.provider === provider));
+      if (hasActiveRun) throw new Error("Espere a tarefa desse agente terminar antes de atualizar.");
+      const executable = before.executablePath && before.executableSource ? { path: before.executablePath, source: before.executableSource } : null;
+      const target = { provider, version: expectedVersion, available: before.available, executable };
+      if (!nativeUpdateCommand(target)) throw new Error("Não há um atualizador compatível para esta instalação.");
+      await this.performUpdate(target);
+      if (provider === "antigravity" && this.orchestrator.registry.preferences(provider).enabled) await adapter.verify?.(true).catch(() => undefined);
+      const statuses = await this.list(true);
+      const after = statuses.find((entry) => entry.provider === provider);
+      return { statuses, before: expectedVersion, after: after?.executable?.path === executable?.path ? after?.version ?? null : null };
+    } finally {
+      this.#cachedAt = 0;
+      this.#updating = false;
+    }
+  }
+
   async updatePreferences(provider: ProviderName, patch: ProviderPreferencesPatch): Promise<ProviderStatus[]> {
+    if (this.#updating) throw new Error("Aguarde a atualização do CLI terminar antes de alterar os ajustes.");
     const registration = this.require(provider);
     const current = this.orchestrator.registry.preferences(provider);
     const next: ProviderPreferences = { ...current, ...patch };

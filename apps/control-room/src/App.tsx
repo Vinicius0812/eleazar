@@ -356,7 +356,7 @@ export function App({ client }: { client: ControlRoomClient }) {
     if (active !== "chat" && projectView?.section !== "chat" && active !== "settings" && active !== "providers" && active !== "agents" && dialog?.kind !== "execute" && !taskRoute) return;
     let alive = true;
     setProvidersLoading(true); setProvidersError("");
-    client.getProviderStatuses().then((items) => { if (alive) setProviders(items); }).catch((reason) => { if (alive) setProvidersError(message(reason)); }).finally(() => { if (alive) setProvidersLoading(false); });
+    client.getProviderStatuses(false, active === "providers").then((items) => { if (alive) setProviders(items); }).catch((reason) => { if (alive) setProvidersError(message(reason)); }).finally(() => { if (alive) setProvidersLoading(false); });
     return () => { alive = false; };
   }, [active, client, dialog?.kind, Boolean(taskRoute), projectView?.section === "chat"]);
   const [templates, setTemplates] = useState<TaskTemplate[]>([]);
@@ -427,7 +427,18 @@ export function App({ client }: { client: ControlRoomClient }) {
   function toggleProject(projectId: string) {
     (focusedChat ? setChatExpandedProjects : setCollapsedProjects)((current) => current.includes(projectId) ? current.filter((id) => id !== projectId) : [...current, projectId]);
   }
-  function refreshProviders(): void { setProvidersLoading(true); setProvidersError(""); client.getProviderStatuses(true).then(setProviders).catch((reason) => setProvidersError(message(reason))).finally(() => setProvidersLoading(false)); }
+  function refreshProviders(): void { setProvidersLoading(true); setProvidersError(""); client.getProviderStatuses(true, true).then(setProviders).catch((reason) => setProvidersError(message(reason))).finally(() => setProvidersLoading(false)); }
+  async function updateProviderCli(provider: string, version: string) {
+    if (!client.updateProviderCli) return;
+    setNotice("");
+    await changeProvider(provider, async () => {
+      const { statuses, before, after } = await client.updateProviderCli!(provider, version);
+      setNotice(after === null ? "O atualizador terminou, mas a versão da mesma instalação não pôde ser confirmada."
+        : after === before ? `Atualizador concluído. A versão continua ${after}.`
+        : `O CLI passou da versão ${before} para ${after}.`);
+      return statuses;
+    });
+  }
   async function changeProvider(provider: string, operation: () => Promise<ProviderStatus[]>) {
     setProviderPending(provider); setProvidersError("");
     try { setProviders(await operation()); }
@@ -1065,6 +1076,7 @@ export function App({ client }: { client: ControlRoomClient }) {
                 onUpdate={(id, input) => void mutate(() => client.updateAgent(id, input), "Perfil salvo.", reloadCatalog)}
                 onDelete={(agent) => { if (window.confirm(`Excluir o perfil "${agent.name}"? As tarefas que já o usaram mantêm o histórico.`)) void mutate(() => client.deleteAgent(agent.id), "Perfil excluído.", reloadCatalog); }} />
               : active === "providers" ? <ProvidersPage providers={providers} loading={providersLoading} error={providersError} pending={providerPending} onRefresh={refreshProviders}
+                onUpdate={client.updateProviderCli ? (provider, version) => void updateProviderCli(provider, version) : undefined}
                 onVerify={(provider) => void changeProvider(provider, () => client.verifyProvider(provider))}
                 onChange={(provider, patch) => void changeProvider(provider, () => client.updateProvider(provider, patch))} /> :
               <div className={`dashboard-grid page-${active}`}>

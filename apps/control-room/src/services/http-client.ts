@@ -171,7 +171,15 @@ export function createHttpControlRoomClient(baseUrl = apiBase): ControlRoomClien
     saveProjectFile(projectId, directoryId, path, input) { return request<ExplorerFile>(`/projects/${encodeURIComponent(projectId)}/files/content`, { method: "POST", body: JSON.stringify({ directoryId, path, ...input }) }); },
     searchProjectFiles(projectId, directoryId, query) { return request<ExplorerSearch>(`/projects/${encodeURIComponent(projectId)}/files/search?${explorerQuery(directoryId)}&${new URLSearchParams({ q: query }).toString()}`); },
     getExecutionDetail(executionId: string) { return request<ExecutionDetail>(`/executions/${encodeURIComponent(executionId)}`); },
-    getProviderStatuses(refresh = false) { return request<ProviderStatus[]>(`/providers/status${refresh ? "?refresh=true" : ""}`); },
+    getProviderStatuses(refresh = false, setup = false) {
+      const query = new URLSearchParams();
+      if (refresh) query.set("refresh", "true");
+      if (setup) query.set("setup", "true");
+      return request<ProviderStatus[]>(`/providers/status${query.size ? "?" + query : ""}`);
+    },
+    updateProviderCli(provider, expectedVersion) {
+      return request<{ statuses: ProviderStatus[]; before: string; after: string | null }>(`/providers/${encodeURIComponent(provider)}/update-cli`, { method: "POST", body: JSON.stringify({ expectedVersion }) });
+    },
     verifyProvider(provider) { return request<ProviderStatus[]>(`/providers/${encodeURIComponent(provider)}/verify`, { method: "POST", body: "{}" }); },
     getExecutionLimits() { return request<ExecutionLimits>("/execution-limits"); },
     saveExecutionLimits(limits) { return request<ExecutionLimits>("/execution-limits", { method: "POST", body: JSON.stringify(limits) }); },

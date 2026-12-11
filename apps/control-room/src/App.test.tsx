@@ -774,12 +774,13 @@ describe("Task workspace", () => {
   it("opens the providers screen and applies what the host answers", async () => {
     window.location.hash = "#/providers";
     const controlled = client();
-    vi.spyOn(controlled, "getProviderStatuses").mockResolvedValue([providerStatus("antigravity", { authenticated: null })]);
+    const statuses = vi.spyOn(controlled, "getProviderStatuses").mockResolvedValue([providerStatus("antigravity", { authenticated: null })]);
     const verify = vi.spyOn(controlled, "verifyProvider").mockResolvedValue([providerStatus("antigravity")]);
     vi.spyOn(controlled, "updateProvider").mockRejectedValue(new Error("O executavel informado nao existe."));
     const user = userEvent.setup();
     render(<App client={controlled} />);
     const card = within(await screen.findByRole("article", { name: "Antigravity" }));
+    expect(statuses).toHaveBeenCalledWith(false, true);
     expect(card.getByText("Login não confirmado")).toBeInTheDocument();
     await user.click(card.getByRole("button", { name: /Verificar conexão/ }));
     expect(verify).toHaveBeenCalledWith("antigravity");

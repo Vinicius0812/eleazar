@@ -1,8 +1,11 @@
 import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
+import { nativeUpdateCommand } from "../src/control-room/provider-update.js";
 import { join } from "node:path";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { AcpAgentAdapter } from "../src/adapters/acp-agent-adapter.js";
+import { createControlRoomServer } from "../src/control-room/local-api.js";
 
 import type { AgentAdapter, AgentHealth, AgentRunRequest, AgentRunResult, ProviderName, TaskKind } from "../src/core/contracts.js";
 import { ControlRoomService } from "../src/core/control-room-service.js";
@@ -15,6 +18,85 @@ const temporaryDirectories: string[] = [];
 afterEach(async () => { await Promise.all(temporaryDirectories.splice(0).map((path) => rm(path, { recursive: true, force: true }))); });
 
 describe("provider status service", () => {
+  it("confirma o login ao abrir Agentes, mesmo com status inicial em cache", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "eleazar-provider-status-")); temporaryDirectories.push(directory);
+    const store = new SqliteControlRoomStore(join(directory, "control-room.sqlite"));
+    try {
+      const service = new ControlRoomService(store, undefined, { useWorktrees: false });
+      const base = adapter("antigravity");
+      const inspect = vi.fn(async () => ({ configOptions: [], capabilities: {}, protocolVersion: 1, runtime: { path: "agy", version: "1.5.9", source: "user" } })) as unknown as NonNullable<ConstructorParameters<typeof AcpAgentAdapter>[1]["client"]["inspect"]>;
+      const wrapped = new AcpAgentAdapter({ ...base, health: async () => ({ ...await base.health(), authenticated: null }) }, {
+        client: { inspect }, confirmsLogin: () => true, catalogPolicy: { selectableModes: [] }
+      });
+      const status = new ProviderStatusService(new Orchestrator(registryOf([wrapped])), service, { read: async () => null });
+      expect((await status.list())[0]?.authenticated).toBeNull();
+      expect(inspect).not.toHaveBeenCalled();
+      expect((await status.listForSetup())[0]).toMatchObject({ authenticated: true, verification: { connected: true } });
+      expect((await status.listForSetup())[0]?.authenticated).toBe(true);
+      expect(inspect).toHaveBeenCalledTimes(1);
+      await status.listForSetup(true);
+      expect(inspect).toHaveBeenCalledTimes(2);
+    } finally { store.close(); }
+  });
+
+  it("only offers known native installations on Windows", () => {
+    const home = homedir();
+    const make = (provider: string, path: string, source = "user") => ({ provider, available: true, version: "1.5.9", executable: { path, source } });
+    const agy = make("antigravity", join(home, "AppData", "Local", "agy", "bin", "agy.exe"));
+    const claude = make("claude", join(home, ".local", "bin", "claude.exe"));
+    expect(nativeUpdateCommand(agy, "win32", home)).toBe("agy update");
+    expect(nativeUpdateCommand(claude, "win32", home)).toBe("claude update");
+    expect(nativeUpdateCommand(agy, "linux", home)).toBeNull();
+    expect(nativeUpdateCommand(make("antigravity", join(home, "Projeto", "agy.exe")), "win32", home)).toBeNull();
+    expect(nativeUpdateCommand({ ...agy, executable: { ...agy.executable, source: "override" } }, "win32", home)).toBeNull();
+    expect(nativeUpdateCommand({ ...agy, provider: "codex" }, "win32", home)).toBeNull();
+  });
+
+  it.skipIf(process.platform !== "win32")("updates the selected runtime, reports both versions, and rejects stale confirmations", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "eleazar-provider-status-")); temporaryDirectories.push(directory);
+    const store = new SqliteControlRoomStore(join(directory, "control-room.sqlite"));
+    try {
+      const service = new ControlRoomService(store);
+      const base = adapter("antigravity");
+      const executable = join(homedir(), "AppData", "Local", "agy", "bin", "agy.exe");
+      let version = "1.5.9";
+      const registry = registryOf([{ ...base, health: async () => ({ ...await base.health(), version, executablePath: executable, executableSource: "user" }) }]);
+      const perform = vi.fn(async () => { version = "1.5.10"; });
+      const status = new ProviderStatusService(new Orchestrator(registry), service, { read: async () => null }, perform);
+      await expect(status.updateCli("antigravity", "1.5.8")).rejects.toThrow("versão mudou");
+      expect(perform).not.toHaveBeenCalled();
+      const result = await status.updateCli("antigravity", "1.5.9");
+      expect(perform).toHaveBeenCalledWith({ provider: "antigravity", version: "1.5.9", available: true, executable: { path: executable, source: "user" } });
+      expect(result).toMatchObject({ before: "1.5.9", after: "1.5.10", statuses: [{ version: "1.5.10" }] });
+    } finally { store.close(); }
+  });
+
+  it("rejeita origem ausente, origem externa e campo de comando na rota da atualização", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "eleazar-provider-status-")); temporaryDirectories.push(directory);
+    const store = new SqliteControlRoomStore(join(directory, "control-room.sqlite"));
+    const service = new ControlRoomService(store);
+    const status = new ProviderStatusService(new Orchestrator(registryOf([adapter("antigravity")])), service, { read: async () => null });
+    const update = vi.spyOn(status, "updateCli").mockResolvedValue({ statuses: [], before: "1.5.9", after: "1.5.10" });
+    const server = createControlRoomServer(service, undefined, status);
+    try {
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("API offline");
+      const origin = `http://127.0.0.1:${address.port}`;
+      const post = (from?: string, fields: object = { expectedVersion: "1.5.9" }) => fetch(`${origin}/api/control-room/providers/antigravity/update-cli`, {
+        method: "POST", headers: { "Content-Type": "application/json", ...(from ? { Origin: from } : {}) }, body: JSON.stringify(fields)
+      });
+      expect((await post()).status).toBe(403);
+      expect((await post("https://example.com")).status).toBe(403);
+      expect((await post(origin, { expectedVersion: "1.5.9", command: "custom" })).status).toBe(400);
+      expect(update).not.toHaveBeenCalled();
+      expect(await (await post(origin)).json()).toMatchObject({ before: "1.5.9", after: "1.5.10" });
+      expect(update).toHaveBeenCalledWith("antigravity", "1.5.9");
+    } finally {
+      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+      store.close();
+    }
+  });
   it("prefere limites reais do Codex e usa somente tokens observados para Antigravity", async () => {
     const directory = await mkdtemp(join(tmpdir(), "eleazar-provider-status-")); temporaryDirectories.push(directory);
     const store = new SqliteControlRoomStore(join(directory, ".eleazar", "control-room.sqlite"));

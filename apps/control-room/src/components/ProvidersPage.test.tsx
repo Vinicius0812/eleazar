@@ -17,12 +17,21 @@ function status(provider: string, fields: Partial<ProviderStatus> = {}): Provide
 const verification = { connected: true, authenticated: true, detail: "ok", models: [{ id: "m-a", name: "Modelo A" }], defaultModel: "m-a", checkedAt: "2026-01-01T00:00:00.000Z" };
 
 function show(providers: ProviderStatus[], pending: string | null = null) {
-  const onVerify = vi.fn(); const onChange = vi.fn(); const onRefresh = vi.fn();
-  render(<ProvidersPage providers={providers} loading={false} error="" pending={pending} onRefresh={onRefresh} onVerify={onVerify} onChange={onChange} />);
-  return { onVerify, onChange, onRefresh, card: (name: string) => within(screen.getByRole("article", { name })) };
+  const onVerify = vi.fn(); const onChange = vi.fn(); const onRefresh = vi.fn(); const onUpdate = vi.fn();
+  render(<ProvidersPage providers={providers} loading={false} error="" pending={pending} onRefresh={onRefresh} onVerify={onVerify} onChange={onChange} onUpdate={onUpdate} />);
+  return { onVerify, onChange, onRefresh, onUpdate, card: (name: string) => within(screen.getByRole("article", { name })) };
 }
 
 describe("ProvidersPage", () => {
+  it("sends only the provider and visible version after explicit update confirmation", async () => {
+    const { card, onUpdate } = show([status("antigravity", { updateCommand: "agy update" })]);
+    const user = userEvent.setup();
+    await user.click(card("ANTIGRAVITY").getByRole("button", { name: "Atualizar CLI" }));
+    expect(card("ANTIGRAVITY").getByText("agy update")).toBeInTheDocument();
+    expect(onUpdate).not.toHaveBeenCalled();
+    await user.click(card("ANTIGRAVITY").getByRole("button", { name: "Confirmar atualização" }));
+    expect(onUpdate).toHaveBeenCalledWith("antigravity", "1.2.3");
+  });
   it("guides installation, updates and unknown login without running commands", async () => {
     const { card } = show([
       status("codex", { available: false, authenticated: null, executable: null }),
@@ -35,7 +44,7 @@ describe("ProvidersPage", () => {
     expect(card("CODEX").getByRole("link", { name: /documentação oficial/ })).toHaveAttribute("href", "https://learn.chatgpt.com/docs/codex/cli");
     await user.click(card("CLAUDE").getByRole("button", { name: "Entrar na conta" }));
     expect(card("CLAUDE").getByText("claude auth login")).toBeInTheDocument();
-    await user.click(card("CLAUDE").getByRole("button", { name: "Atualizar CLI" }));
+    await user.click(card("CLAUDE").getByRole("button", { name: "Como atualizar" }));
     expect(card("CLAUDE").getByText(/mesmo método/)).toBeInTheDocument();
     expect(card("CLAUDE").queryByRole("button", { name: "Copiar comando" })).not.toBeInTheDocument();
     await user.click(card("QUARTO").getByRole("button", { name: "Entrar na conta" }));

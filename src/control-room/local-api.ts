@@ -93,7 +93,8 @@ async function route(service: ControlRoomService, executor: ControlRoomTaskExecu
   }
   if (method === "GET" && url.pathname === "/api/control-room/providers/status") {
     if (!providers) return json(response, 200, []);
-    return json(response, 200, await providers.list(url.searchParams.get("refresh") === "true"));
+    const force = url.searchParams.get("refresh") === "true";
+    return json(response, 200, await (url.searchParams.get("setup") === "true" ? providers.listForSetup(force) : providers.list(force)));
   }
   const providerConfigMatch = /^\/api\/control-room\/providers\/([a-z][a-z0-9-]{0,31})\/config$/.exec(url.pathname);
   if (method === "GET" && providerConfigMatch?.[1]) {
@@ -102,10 +103,17 @@ async function route(service: ControlRoomService, executor: ControlRoomTaskExecu
     if (!directoryId) throw new Error("Informe directoryId para o catalogo ACP.");
     return json(response, 200, await executor.providerConfig(providerConfigMatch[1], directoryId));
   }
-  const providerActionMatch = /^\/api\/control-room\/providers\/([a-z][a-z0-9-]{0,31})\/(settings|verify)$/.exec(url.pathname);
+  const providerActionMatch = /^\/api\/control-room\/providers\/([a-z][a-z0-9-]{0,31})\/(settings|verify|update-cli)$/.exec(url.pathname);
   if (method === "POST" && providerActionMatch?.[1]) {
     if (!providers) throw new Error("Provedores nao configurados neste host local.");
     const body = await readBody(request);
+    if (providerActionMatch[2] === "update-cli") {
+      if (!request.headers.origin) return json(response, 403, { error: "Abra o Control Room local para atualizar o CLI." });
+      if (Object.keys(body).length !== 1 || typeof body.expectedVersion !== "string" || !/^\d+\.\d+\.\d+$/.test(body.expectedVersion)) {
+        return json(response, 400, { error: "Confirme a versão atual antes de atualizar." });
+      }
+      return json(response, 200, await providers.updateCli(providerActionMatch[1], body.expectedVersion));
+    }
     return json(response, 200, providerActionMatch[2] === "verify"
       ? await providers.verify(providerActionMatch[1])
       : await providers.updatePreferences(providerActionMatch[1], preferencesPatch(body)));

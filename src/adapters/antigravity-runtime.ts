@@ -11,7 +11,7 @@ export interface AntigravityRuntime { path: string; version: string; source: "ov
 /** Oldest agy line accepted for ACP: 1.2.x has no ACP server and 1.5.9 was verified. */
 export const minimumAntigravityVersion = "1.5.0";
 
-/** Select the already installed native CLI; Eleazar never installs or updates it. */
+/** Resolve the CLI already installed; runtime detection never installs or updates it. */
 export async function resolveAntigravityRuntime(
   runner: typeof runProcess = runProcess,
   candidates: ReadonlyArray<Pick<AntigravityRuntime, "path" | "source">> = antigravityCandidates()
@@ -41,10 +41,11 @@ export function antigravityAcpEnvironment(): NodeJS.ProcessEnv {
 export function antigravityCandidates(executablePath?: string | null): Array<Pick<AntigravityRuntime, "path" | "source">> {
   if (executablePath) return [{ path: executablePath, source: "override" }];
   const installed = process.platform === "win32"
-    ? join(process.env.LOCALAPPDATA ?? join(homedir(), "AppData", "Local"), "agy", "bin", "agy.exe")
-    : join(homedir(), ".local", "bin", "agy");
+    ? [...new Set([process.env.LOCALAPPDATA, join(homedir(), "AppData", "Local")].filter((path): path is string => Boolean(path)))]
+      .map((root) => join(root, "agy", "bin", "agy.exe"))
+    : [join(homedir(), ".local", "bin", "agy")];
   const inPath = findOnPath("agy");
-  return [{ path: installed, source: "user" }, ...(inPath ? [{ path: inPath, source: "path" as const }] : [])];
+  return [...installed.map((path) => ({ path, source: "user" as const })), ...(inPath && !installed.includes(inPath) ? [{ path: inPath, source: "path" as const }] : [])];
 }
 
 function isSupported(version: string): boolean {

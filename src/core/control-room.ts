@@ -261,6 +261,7 @@ export interface ProviderStatus {
   /** Last connection check without a prompt; null until one runs in this host session. */
   verification: Omit<AgentVerification, "provider"> | null;
   fetchedAt: string;
+  updateCommand?: string;
   usage: ProviderUsageStatus;
 }
 
