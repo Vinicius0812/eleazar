@@ -171,6 +171,9 @@ export function createHttpControlRoomClient(baseUrl = apiBase): ControlRoomClien
     saveProjectFile(projectId, directoryId, path, input) { return request<ExplorerFile>(`/projects/${encodeURIComponent(projectId)}/files/content`, { method: "POST", body: JSON.stringify({ directoryId, path, ...input }) }); },
     searchProjectFiles(projectId, directoryId, query) { return request<ExplorerSearch>(`/projects/${encodeURIComponent(projectId)}/files/search?${explorerQuery(directoryId)}&${new URLSearchParams({ q: query }).toString()}`); },
     getExecutionDetail(executionId: string) { return request<ExecutionDetail>(`/executions/${encodeURIComponent(executionId)}`); },
+    antigravityLogin(action) {
+      return request<{ state: import("./contracts.js").ProviderLoginState }>("/providers/antigravity/login", action ? { method: "POST", body: JSON.stringify({ action }) } : undefined);
+    },
     getProviderStatuses(refresh = false, setup = false) {
       const query = new URLSearchParams();
       if (refresh) query.set("refresh", "true");

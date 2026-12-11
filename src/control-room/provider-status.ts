@@ -10,6 +10,7 @@ import type { ProviderPreferencesPatch, ProviderQuotaStatus, ProviderStatus, Pro
 import { quotaWarningPercent } from "../core/router.js";
 import { resolveCodexRuntime } from "../adapters/codex-runtime.js";
 import { nativeUpdateCommand, updateNativeCli } from "./provider-update.js";
+import { ProviderLogin } from "./provider-login.js";
 
 interface CodexAccountUsage {
   usedPercent: number | null;
@@ -26,13 +27,14 @@ export class ProviderStatusService {
   #cached: ProviderStatus[] | null = null;
   #cachedAt = 0;
   #updating = false;
+  #preparingLogin = false;
 
   /** Antigravity --version does not say whether the current account is signed in. */
   async listForSetup(force = false): Promise<ProviderStatus[]> {
     const statuses = await this.list(force);
     const antigravity = statuses.find((item) => item.provider === "antigravity");
     const adapter = this.orchestrator.registry.get("antigravity")?.adapter;
-    if (this.#updating || !adapter?.verify || !antigravity?.preferences.enabled || !antigravity.available ||
+    if (this.#updating || this.login.active || this.#preparingLogin || !adapter?.verify || !antigravity?.preferences.enabled || !antigravity.available ||
         (!force && antigravity.authenticated === true)) return statuses;
     const verification = await adapter.verify(force);
     if (antigravity.verification?.checkedAt === verification.checkedAt) return statuses;
@@ -43,7 +45,8 @@ export class ProviderStatusService {
     private readonly orchestrator: Orchestrator,
     private readonly controlRoom: ControlRoomService,
     private readonly codexUsage: CodexUsageReader = new CodexAppServerUsageReader(() => orchestrator.registry.preferences("codex").executablePath),
-    private readonly performUpdate: typeof updateNativeCli = updateNativeCli
+    private readonly performUpdate: typeof updateNativeCli = updateNativeCli,
+    readonly login = new ProviderLogin()
   ) {}
 
   async list(force = false): Promise<ProviderStatus[]> {
@@ -65,6 +68,7 @@ export class ProviderStatusService {
       const updateCommand = nativeUpdateCommand({ ...item, executable, version: item.version ?? null });
       return {
         ...(updateCommand ? { updateCommand } : {}),
+        ...(updateCommand && item.provider === "antigravity" ? { interactiveLogin: true } : {}),
         provider: item.provider, label: descriptor.label, available: item.available, authenticated: item.authenticated,
         version: item.version ?? null, detail: item.detail,
         executable,
@@ -94,8 +98,35 @@ export class ProviderStatusService {
     return quota && { usedPercent: quota.usedPercent, source: quota.source };
   }
 
+  async startAntigravityLogin(): Promise<void> {
+    if (this.#updating || this.#preparingLogin || this.login.active) throw new Error("Já existe uma operação do CLI em andamento.");
+    const provider = "antigravity";
+    const { adapter } = this.require(provider);
+    const verify = adapter.verify?.bind(adapter);
+    if (!verify || !this.orchestrator.registry.preferences(provider).enabled) throw new Error("Ative o Antigravity antes de entrar.");
+    this.#preparingLogin = true;
+    try {
+      const health = await adapter.health();
+      if (health.authenticated === true) throw new Error("O Antigravity já tem uma conta conectada.");
+      const path = health.executablePath;
+      const executable = path && health.executableSource ? { path, source: health.executableSource } : null;
+      if (!path || !nativeUpdateCommand({ provider, executable, available: health.available, version: health.version ?? null })) {
+        throw new Error("O login pelo painel exige a instalação nativa do Antigravity no Windows. Use o fluxo manual nesta instalação.");
+      }
+      this.login.start(path, async () => {
+        this.#cachedAt = 0;
+        const current = await adapter.health();
+        if (!current.available || current.executablePath !== path || current.version !== health.version) return false;
+        const checked = await verify(true);
+        this.#cachedAt = 0;
+        return checked.connected && checked.authenticated === true;
+      });
+    } finally { this.#preparingLogin = false; }
+  }
+
   /** Opens and closes one session, without a prompt, to confirm connection and login. */
   async verify(provider: ProviderName): Promise<ProviderStatus[]> {
+    if (provider === "antigravity" && (this.#preparingLogin || this.login.active)) throw new Error("Aguarde a tentativa de login terminar.");
     const { adapter } = this.require(provider);
     if (!adapter.verify) throw new Error("Este provedor nao oferece verificacao de conexao.");
     await adapter.verify(true);
@@ -103,7 +134,7 @@ export class ProviderStatusService {
   }
 
   async updateCli(provider: ProviderName, expectedVersion: string): Promise<{ statuses: ProviderStatus[]; before: string; after: string | null }> {
-    if (this.#updating) throw new Error("Uma atualização de CLI já está em andamento.");
+    if (this.#updating || this.#preparingLogin || this.login.active) throw new Error("Uma operação de CLI já está em andamento.");
     if (provider !== "antigravity" && provider !== "claude") throw new Error("Este CLI não tem atualização pelo Eleazar.");
     const { adapter } = this.require(provider);
     this.#updating = true;
@@ -128,7 +159,7 @@ export class ProviderStatusService {
   }
 
   async updatePreferences(provider: ProviderName, patch: ProviderPreferencesPatch): Promise<ProviderStatus[]> {
-    if (this.#updating) throw new Error("Aguarde a atualização do CLI terminar antes de alterar os ajustes.");
+    if (this.#updating || (provider === "antigravity" && (this.#preparingLogin || this.login.active))) throw new Error("Aguarde a operação do CLI terminar antes de alterar os ajustes.");
     const registration = this.require(provider);
     const current = this.orchestrator.registry.preferences(provider);
     const next: ProviderPreferences = { ...current, ...patch };

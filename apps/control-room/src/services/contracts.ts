@@ -89,7 +89,8 @@ export interface ProviderPreferences { enabled: boolean; automatic: boolean; exe
 export type ProviderPreferencesPatch = Partial<ProviderPreferences>;
 /** Result of opening and closing one session of the provider, without a prompt. */
 export interface ProviderVerification { connected: boolean; authenticated: boolean | null; detail: string; models: Array<{ id: string; name: string }>; defaultModel: string | null; checkedAt: string; }
-export interface ProviderStatus { editPolicies?: readonly EditPolicy[]; provider: string; label: string; available: boolean; authenticated: boolean | null; version: string | null; detail: string; executable: { path: string; source: string } | null; transport: "acp" | "legacy"; roles: { implementer: boolean; reviewer: boolean }; login: { command: string; hint: string }; preferences: ProviderPreferences; verification: ProviderVerification | null; fetchedAt: string; updateCommand?: string; usage: ProviderUsageStatus; }
+export type ProviderLoginState = "idle" | "waiting" | "cancelling" | "checking" | "confirmed" | "unconfirmed" | "cancelled" | "expired" | "failed";
+export interface ProviderStatus { editPolicies?: readonly EditPolicy[]; provider: string; label: string; available: boolean; authenticated: boolean | null; version: string | null; detail: string; executable: { path: string; source: string } | null; transport: "acp" | "legacy"; roles: { implementer: boolean; reviewer: boolean }; login: { command: string; hint: string }; preferences: ProviderPreferences; verification: ProviderVerification | null; fetchedAt: string; updateCommand?: string; interactiveLogin?: boolean; usage: ProviderUsageStatus; }
 export interface ControlRoomSnapshot { projects: Project[]; tasks: Task[]; runs: Run[]; logs: LogEntry[]; approvals: Approval[]; alerts: Alert[]; actions?: TaskOutboundAction[]; pullRequests?: TaskPullRequest[]; }
 /** New state of a project: directories with an `id` are kept (path fixed), the others are added, missing ones removed. */
 export interface UpdateProjectInput { name: string; isolation?: ProjectIsolation; directories: Array<{ id?: string; name?: string; path?: string }>; }
@@ -178,6 +179,7 @@ export interface ControlRoomClient {
   getWorktreeCommitFiles?(taskId: string): Promise<import("../../../../src/core/control-room.js").CommitFileGroup[]>;
   getSnapshot(): Promise<ControlRoomSnapshot>;
   getExecutionDetail(executionId: string): Promise<ExecutionDetail>;
+  antigravityLogin?(action?: "start" | "cancel"): Promise<{ state: ProviderLoginState }>;
   getProviderStatuses(refresh?: boolean, setup?: boolean): Promise<ProviderStatus[]>;
   updateProviderCli?(provider: string, expectedVersion: string): Promise<{ statuses: ProviderStatus[]; before: string; after: string | null }>;
   /** Opens and closes one session, without a prompt, to confirm connection and login. */

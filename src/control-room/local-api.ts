@@ -96,6 +96,20 @@ async function route(service: ControlRoomService, executor: ControlRoomTaskExecu
     const force = url.searchParams.get("refresh") === "true";
     return json(response, 200, await (url.searchParams.get("setup") === "true" ? providers.listForSetup(force) : providers.list(force)));
   }
+  if (url.pathname === "/api/control-room/providers/antigravity/login") {
+    if (!providers) return json(response, 404, { error: "Login local não disponível." });
+    if (method === "GET") return json(response, 200, { state: providers.login.state });
+    if (method === "POST") {
+      if (!request.headers.origin) return json(response, 403, { error: "Abra o Control Room local para entrar na conta." });
+      const body = await readBody(request, 256);
+      if (Object.keys(body).length !== 1 || (body.action !== "start" && body.action !== "cancel")) {
+        return json(response, 400, { error: "Selecione iniciar ou cancelar o login." });
+      }
+      if (body.action === "start") await providers.startAntigravityLogin();
+      else providers.login.cancel();
+      return json(response, 200, { state: providers.login.state });
+    }
+  }
   const providerConfigMatch = /^\/api\/control-room\/providers\/([a-z][a-z0-9-]{0,31})\/config$/.exec(url.pathname);
   if (method === "GET" && providerConfigMatch?.[1]) {
     if (!executor) throw new Error("Executor ACP nao configurado.");

@@ -262,6 +262,7 @@ export interface ProviderStatus {
   verification: Omit<AgentVerification, "provider"> | null;
   fetchedAt: string;
   updateCommand?: string;
+  interactiveLogin?: boolean;
   usage: ProviderUsageStatus;
 }
 

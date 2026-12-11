@@ -427,6 +427,9 @@ export function App({ client }: { client: ControlRoomClient }) {
   function toggleProject(projectId: string) {
     (focusedChat ? setChatExpandedProjects : setCollapsedProjects)((current) => current.includes(projectId) ? current.filter((id) => id !== projectId) : [...current, projectId]);
   }
+  const onLoginConfirmed = useCallback(() => {
+    void client.getProviderStatuses().then(setProviders).catch((reason) => setProvidersError(message(reason)));
+  }, [client]);
   function refreshProviders(): void { setProvidersLoading(true); setProvidersError(""); client.getProviderStatuses(true, true).then(setProviders).catch((reason) => setProvidersError(message(reason))).finally(() => setProvidersLoading(false)); }
   async function updateProviderCli(provider: string, version: string) {
     if (!client.updateProviderCli) return;
@@ -1076,6 +1079,7 @@ export function App({ client }: { client: ControlRoomClient }) {
                 onUpdate={(id, input) => void mutate(() => client.updateAgent(id, input), "Perfil salvo.", reloadCatalog)}
                 onDelete={(agent) => { if (window.confirm(`Excluir o perfil "${agent.name}"? As tarefas que já o usaram mantêm o histórico.`)) void mutate(() => client.deleteAgent(agent.id), "Perfil excluído.", reloadCatalog); }} />
               : active === "providers" ? <ProvidersPage providers={providers} loading={providersLoading} error={providersError} pending={providerPending} onRefresh={refreshProviders}
+                loginRequest={client.antigravityLogin} onLoginConfirmed={onLoginConfirmed}
                 onUpdate={client.updateProviderCli ? (provider, version) => void updateProviderCli(provider, version) : undefined}
                 onVerify={(provider) => void changeProvider(provider, () => client.verifyProvider(provider))}
                 onChange={(provider, patch) => void changeProvider(provider, () => client.updateProvider(provider, patch))} /> :

@@ -48,7 +48,7 @@ const conversations = createConversationService(store, service, orchestrator.reg
 const server = createControlRoomServer(service, executor, providers, actions, pullRequests, new TaskFileExplorer(service), terminals,
   new CommitSuggestionService(store, publisher, orchestrator), conversations);
 // The shells belong to this host: they end with it.
-for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => { void terminals.closeAll().finally(() => process.exit(0)); });
+for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => { void Promise.allSettled([providers.login.close(), terminals.closeAll()]).finally(() => process.exit(0)); });
 server.listen(port, "127.0.0.1", () => {
   console.log(`Eleazar Control Room API: http://127.0.0.1:${port}`);
 });

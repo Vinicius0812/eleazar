@@ -1,7 +1,8 @@
 import { useState, type FormEvent } from "react";
 import { Copy, PlugZap, RefreshCw } from "lucide-react";
 
-import type { ProviderPreferencesPatch, ProviderStatus } from "../services/contracts.js";
+import type { ControlRoomClient, ProviderPreferencesPatch, ProviderStatus } from "../services/contracts.js";
+import { AntigravityLogin } from "./AntigravityLogin.js";
 import { AgentGlyph } from "./AgentGlyph.js";
 import { LoadingOverlay } from "./LoadingOverlay.js";
 import { Select } from "./Select.js";
@@ -29,12 +30,14 @@ interface Props {
   pending: string | null;
   onRefresh(): void;
   onVerify(provider: string): void;
+  loginRequest?: ControlRoomClient["antigravityLogin"];
+  onLoginConfirmed?: (() => void) | undefined;
   onUpdate?: ((provider: string, version: string) => void) | undefined;
   onChange(provider: string, patch: ProviderPreferencesPatch): void;
 }
 
 /** Each person connects their own account here: the screen shows the official command and checks the result. */
-export function ProvidersPage({ providers, loading, error, pending, onRefresh, onVerify, onChange, onUpdate }: Props) {
+export function ProvidersPage({ providers, loading, error, pending, onRefresh, onVerify, onChange, onUpdate, loginRequest, onLoginConfirmed }: Props) {
   return (
     <section className="providers-page" aria-label="Agentes">
       <div className="providers-intro">
@@ -46,14 +49,14 @@ export function ProvidersPage({ providers, loading, error, pending, onRefresh, o
       <div className={`provider-cards loading-host${loading && !providers.length ? " loading-area" : ""}`}>
         {loading && <LoadingOverlay label="Consultando os agentes…" />}
         {providers.map((status) => (
-          <ProviderCard key={status.provider} status={status} busy={pending !== null || loading} checkingLogin={loading && status.provider === "antigravity" && status.authenticated === null && status.available && status.preferences.enabled} verifying={pending === status.provider} onVerify={onVerify} onChange={onChange} onUpdate={onUpdate} />
+          <ProviderCard key={status.provider} status={status} busy={pending !== null || loading} checkingLogin={loading && status.provider === "antigravity" && status.authenticated === null && status.available && status.preferences.enabled} verifying={pending === status.provider} onVerify={onVerify} onChange={onChange} onUpdate={onUpdate} loginRequest={loginRequest} onLoginConfirmed={onLoginConfirmed} />
         ))}
       </div>
     </section>
   );
 }
 
-function ProviderCard({ status, busy, checkingLogin, verifying, onVerify, onChange, onUpdate }: { status: ProviderStatus; busy: boolean; checkingLogin: boolean; verifying: boolean } & Pick<Props, "onVerify" | "onChange" | "onUpdate">) {
+function ProviderCard({ status, busy, checkingLogin, verifying, onVerify, onChange, onUpdate, loginRequest, onLoginConfirmed }: { status: ProviderStatus; busy: boolean; checkingLogin: boolean; verifying: boolean } & Pick<Props, "onVerify" | "onChange" | "onUpdate" | "loginRequest" | "onLoginConfirmed">) {
   const { provider, label, preferences, verification } = status;
   const state = checkingLogin ? { label: "Verificando login…", tone: "queued" } : providerState(status);
   const needsLogin = !checkingLogin && preferences.enabled && status.available && status.authenticated !== true;
@@ -70,6 +73,8 @@ function ProviderCard({ status, busy, checkingLogin, verifying, onVerify, onChan
 
       {(verification && !verification.connected || !status.available) && <p className="provider-problem">{verification && !verification.connected ? verification.detail : status.detail}</p>}
 
+      {provider === "antigravity" && status.interactiveLogin && loginRequest && onLoginConfirmed && <AntigravityLogin
+        request={loginRequest} onConfirmed={onLoginConfirmed} disabled={busy} needsLogin={needsLogin} />}
       <ProviderSetupActions status={status} needsLogin={needsLogin} busy={busy} onUpdate={onUpdate} />
 
       <div className="provider-options">
@@ -150,7 +155,7 @@ type SetupStep = "install" | "update" | "login";
 const officialGuides: Record<string, { install: string; update: string; auth: string; installCommand: string; loginCommand: string }> = {
   codex: { install: "https://learn.chatgpt.com/docs/codex/cli", update: "https://learn.chatgpt.com/docs/codex/cli", auth: "https://learn.chatgpt.com/docs/auth", installCommand: "npm install -g @openai/codex", loginCommand: "codex login" },
   claude: { install: "https://code.claude.com/docs/en/setup", update: "https://code.claude.com/docs/en/setup", auth: "https://code.claude.com/docs/en/cli-reference", installCommand: "winget install Anthropic.ClaudeCode", loginCommand: "claude auth login" },
-  antigravity: { install: "https://antigravity.google/docs/cli/install/", update: "https://antigravity.google/docs/cli/reference?app=antigravity", auth: "https://antigravity.google/docs/getting-started", installCommand: "irm https://antigravity.google/cli/install.ps1 | iex", loginCommand: "agy" },
+  antigravity: { install: "https://antigravity.google/docs/cli/install/", update: "https://antigravity.google/docs/cli/reference?app=antigravity", auth: "https://antigravity.google/docs/getting-started", installCommand: "irm https://antigravity.google/cli/install.ps1 | iex", loginCommand: "agy acp --login" },
 };
 
 function ProviderSetupActions({ status, needsLogin, busy, onUpdate }: { status: ProviderStatus; needsLogin: boolean; busy: boolean; onUpdate?: Props["onUpdate"] }) {
@@ -170,7 +175,7 @@ function ProviderSetupActions({ status, needsLogin, busy, onUpdate }: { status: 
       <div className="provider-setup-actions">
         {!status.available && <button className="secondary" type="button" aria-expanded={action === "install"} onClick={() => choose("install")}>Instalar / Baixar</button>}
         {status.available && <button className="secondary" type="button" disabled={busy} aria-expanded={step === "update"} onClick={() => choose("update")}>{canUpdate ? "Atualizar CLI" : "Como atualizar"}</button>}
-        {needsLogin && <button className="secondary" type="button" aria-expanded={step === "login"} onClick={() => choose("login")}>Entrar na conta</button>}
+        {needsLogin && <button className="secondary" type="button" aria-expanded={step === "login"} onClick={() => choose("login")}>{status.interactiveLogin ? "Como entrar manualmente" : "Entrar na conta"}</button>}
       </div>
       {action && <div className="provider-login" role="region" aria-label={`${action === "install" ? "Instalação" : action === "update" ? "Atualização" : "Login"} do ${status.label}`}>
         <strong>{action === "install" ? "Instale o CLI no seu computador" : action === "update" ? (canUpdate ? "Atualize sem sair do Eleazar" : "Atualize pelo método de instalação") : "Entre pelo próprio CLI"}</strong>
@@ -181,7 +186,7 @@ function ProviderSetupActions({ status, needsLogin, busy, onUpdate }: { status: 
               ? <><p>Versão atual: <strong>{status.version}</strong>. O Eleazar vai rodar <code>{status.updateCommand}</code> nesta instalação. Feche outras sessões deste agente antes de continuar.</p>
                 <button type="button" className="secondary" disabled={busy} onClick={() => { onUpdate?.(status.provider, status.version!); setStep(null); }}>Confirmar atualização</button></>
               : <p>{status.provider === "codex" && status.executable?.source === "desktop" ? "Esta cópia acompanha o app Codex." : status.provider === "codex" && status.executable?.source === "bundled" ? "Esta cópia acompanha as dependências do Eleazar." : "O atualizador desta instalação não está confirmado."} Use o mesmo método de instalação para não atualizar outra cópia.</p>)}
-            {action === "login" && <p>{status.provider === "antigravity" ? "Execute no terminal e escolha a opção de login. O fluxo oficial abrirá no navegador." : "Execute no terminal. O CLI abrirá o fluxo oficial de autenticação no navegador."} Abrir a documentação, por si só, não conecta o CLI.</p>}
+            {action === "login" && <p>{status.provider === "antigravity" ? "Execute no terminal e siga as instruções exibidas pelo Antigravity." : "Execute no terminal. O CLI abrirá o fluxo oficial de autenticação no navegador."} Abrir a documentação, por si só, não conecta o CLI.</p>}
             {command && <div className="provider-command"><code>{command}</code><button className="text-button" type="button" onClick={() => void copy(command)}><Copy size={14} aria-hidden="true" /> {copied ? "Copiado" : "Copiar comando"}</button></div>}
             {link && <a href={link} target="_blank" rel="noopener noreferrer">Abrir documentação oficial ↗</a>}
           </>}
