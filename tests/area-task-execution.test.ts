@@ -32,6 +32,7 @@ it("executes an approved proposal and resumes in the same Area after a backend r
       request.assertAreaScope?.();
       if (failNext) { failNext = false; return { provider: "claude", response: "", status: "error", durationMs: 1, error: "interrupted" }; }
       await writeFile(join(request.cwd, "file.txt"), "edited");
+      await writeFile(join(request.cwd, "new.txt"), "new scoped content\n");
       return { provider: "claude", response: "ok", status: "success", durationMs: 1, sessionId: "provider-session" };
     }
   };
@@ -104,6 +105,15 @@ it("executes an approved proposal and resumes in the same Area after a backend r
     const areaTasks = await (await fetch(base + `/projects/${project.id}/areas/${a.id}/tasks`)).json();
     expect(areaTasks).toMatchObject({ tasks: [{ id: task.id, areaId: a.id }], runs: [{ taskId: task.id, status: "completed" }] });
     expect(areaTasks.runs[0]).not.toHaveProperty("output");
+    const firstRunId = store.listExecutions(task.id)[0]!.id;
+    const firstFiles = store.listExecutionFiles(firstRunId);
+    const tracked = firstFiles.find((entry) => entry.path === "alpha/file.txt")!;
+    const added = firstFiles.find((entry) => entry.path === "alpha/new.txt")!;
+    const review = (fileId: string) => fetch(base + `/tasks/${task.id}/area-review/${firstRunId}/${encodeURIComponent(fileId)}`);
+    expect(await (await review(tracked.id)).json()).toMatchObject({ path: "file.txt", diff: expect.stringMatching(/-original[\s\S]*\+edited/u), base: "worktree" });
+    expect(await (await review(added.id)).json()).toMatchObject({ path: "new.txt", diff: expect.stringContaining("+new scoped content") });
+    expect((await review("unregistered")).status).toBe(404);
+    expect((await readFile(join(root, "beta", "sibling.txt"), "utf8"))).toBe("other scope");
     expect(await (await fetch(base + `/projects/${project.id}/areas/${b.id}/tasks`)).json()).toMatchObject({
       tasks: [{ id: other.id, areaId: b.id }], runs: []
     });

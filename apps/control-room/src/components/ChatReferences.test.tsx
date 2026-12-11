@@ -85,6 +85,7 @@ describe("chat reference picker", () => {
     const onError = vi.fn();
     render(<ChatPage client={configured} conversationId={null} facts={{ projects: [project], providers: [], tasks: [], actions: [], pullRequests: [], runs: [] }}
       busy={false} onExecute={() => {}} onAdjust={() => {}} onError={onError} />);
+    await user.click(screen.getByRole("button", { name: "Projeto e Área" }));
     await chooseOption(user, "Projeto da conversa", project.id);
     const textarea = screen.getByRole("textbox", { name: "Mensagem" });
     await user.type(textarea, "Veja @pack");

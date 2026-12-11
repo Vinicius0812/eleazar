@@ -20,6 +20,7 @@ import { resolveProposalChatReferences } from "./chat-references.js";
 import { getProjectBrief, saveProjectBrief } from "../core/project-brief.js";
 import { conversationModes, type ConversationEvent, type ConversationMode, type ConversationSpace } from "../core/conversations.js";
 import { ProjectAreas } from "./project-areas.js";
+import { areaTaskDiff } from "./area-task-review.js";
 
 const uiOrigins = new Set([
   "http://127.0.0.1:5173", "http://localhost:5173",
@@ -51,6 +52,10 @@ async function route(service: ControlRoomService, executor: ControlRoomTaskExecu
     return;
   }
   if (method !== "GET" && method !== "HEAD") assertJsonMutation(request);
+  const review = /^\/api\/control-room\/tasks\/([^/]+)\/area-review\/([^/]+)\/([^/]+)$/.exec(url.pathname);
+  if (method === "GET" && review?.[1] && review[2] && review[3]) {
+    return json(response, 200, await areaTaskDiff(service, decodeURIComponent(review[1]), decodeURIComponent(review[2]), decodeURIComponent(review[3])));
+  }
   const areaTasks = /^\/api\/control-room\/projects\/([^/]+)\/areas\/([^/]+)\/tasks$/.exec(url.pathname);
   if (method === "GET" && areaTasks?.[1] && areaTasks[2]) {
     const projectId = decodeURIComponent(areaTasks[1]);

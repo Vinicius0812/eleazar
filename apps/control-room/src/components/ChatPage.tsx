@@ -1,9 +1,9 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
-import { ArrowRight, ArrowUp, Bot, ChevronDown, ClipboardList, FolderX, Lock, MessageCircle, Plus, Square, Trash2, User, X } from "lucide-react";
+import { ArrowRight, ArrowUp, Bot, ChevronDown, ClipboardList, FolderX, Lock, Ellipsis, MessageCircle, Plus, Square, Trash2, User, X } from "lucide-react";
 
 import { AgentMarkdown } from "./AgentMarkdown.js";
 import { acceptedImages, ChatImagePreview, readChatImage, SentChatImages, validateChatImages } from "./ChatImages.js";
-import { ChatReferences, chatMention, chatReferenceLabel } from "./ChatReferences.js";
+import { ChatReferenceChips, ChatReferences, chatMention, chatReferenceLabel } from "./ChatReferences.js";
 import { ProjectIcon } from "./ProjectIcon.js";
 import { Select } from "./Select.js";
 import { ProjectBriefPicker, type ProjectBriefSelection } from "./ProjectBrief.js";
@@ -14,6 +14,7 @@ import { useConversation } from "./useConversation.js";
 import { useChatArea } from "./useChatArea.js";
 import { ChatAreaPicker } from "./ChatAreaPicker.js";
 import { ChatAreaTask } from "./ChatAreaTask.js";
+import { ComposerPopover } from "./ComposerPopover.js";
 import { submitOnShortcut } from "./TaskComposer.js";
 import { placeTask } from "../services/board.js";
 import { taskStatusLabel } from "../services/labels.js";
@@ -74,6 +75,7 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
 }) {
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [listOpen, setListOpen] = useState(false);
+  const [toolbarPanel, setToolbarPanel] = useState<"scope" | "options" | null>(null);
   const listId = useId();
   const listToggle = useRef<HTMLButtonElement>(null);
   const [listVersion, setListVersion] = useState(0);
@@ -143,7 +145,7 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
   }, [client, space, knownSpace]);
 
   useEffect(() => { end.current?.scrollIntoView?.({ block: "end" }); }, [chat.messages.length, chat.active]);
-  useEffect(() => { setMention(null); setBrief(null); setIncludeAreaContents(false); setAttachmentError(""); }, [key]);
+  useEffect(() => { setMention(null); setBrief(null); setIncludeAreaContents(false); setAttachmentError(""); setToolbarPanel(null); }, [key]);
   useEffect(() => {
     if (!listOpen) return;
     function onEscape(event: KeyboardEvent) {
@@ -341,11 +343,8 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
         <div className="chat-messages" aria-live="polite">
           {!conversationId && !chat.messages.length && (
             <div className="chat-empty">
-              <span className="chat-empty-mark" aria-hidden="true"><Bot size={28} /></span>
-              <strong>Eleazar</strong>
               <h1 id="chat-title" tabIndex={-1}>{general ? "Sobre o que vamos conversar?" : "O que vamos construir?"}</h1>
-              {!general && <><p>Descreva uma mudança ou pergunte sobre seu projeto. Escolha o modo antes de enviar.</p>
-              {!areaId && <a className="text-button" href="#/tasks/new"><ClipboardList size={14} aria-hidden="true" /> Preferir o formulário: Tarefa detalhada</a>}</>}
+              {!general && <p>Descreva uma mudança ou pergunte sobre seu projeto.</p>}
             </div>
           )}
           {chat.loading && <p className="chat-note">Carregando a conversa…</p>}
@@ -382,7 +381,7 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
               if (!pasted.length) pasted.push(...Array.from(event.clipboardData.items ?? []).filter((item) => item.kind === "file" && item.type.startsWith("image/")).flatMap((item) => item.getAsFile() ?? []));
               if (pasted.length) { event.preventDefault(); addFiles(pasted); }
             }}
-            placeholder={general ? "Escreva sua mensagem…" : areaId ? (mode === "chat" ? "O que você quer entender nesta Área?" : "O que você quer mudar nesta Área?") : mode === "chat" ? "O que você quer entender sobre o projeto?" : "O que você quer mudar? Você também pode colar uma imagem."} />
+            placeholder={general ? "Escreva sua mensagem…" : areaId ? (mode === "chat" ? "O que você quer entender nesta Área?" : "O que você quer mudar nesta Área?") : mode === "chat" ? "O que você quer entender sobre o projeto?" : "O que você quer mudar?"} />
           {files.length > 0 && <ul className="chat-image-list" aria-label="Imagens para enviar">{files.map((file, index) =>
             <ChatImagePreview key={`${index}-${file.name}-${file.lastModified}`} file={file} disabled={sending} onRemove={() => {
               setDraftContext({ ...context, files: files.filter((_, i) => i !== index) });
@@ -395,9 +394,10 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
             <input type="checkbox" checked={includeAreaContents} onChange={(event) => setIncludeAreaContents(event.target.checked)} /> Incluir o conteúdo dos arquivos selecionados
           </label>}
           {pinned && !areaId && <ProjectBriefPicker key={pinned.id} client={client} projectId={pinned.id} selection={brief} onSelectionChange={setBrief} />}
+          {!general && (!areaId || area) && <ChatReferenceChips value={context.references} onChange={(references) => setDraftContext({ ...context, references })} />}
           <div className="chat-composer-footer">
             {general ? <button type="button" className="secondary" onClick={() => fileInput.current?.click()}>Anexar imagem</button> : <>
-              {(!areaId || area) && <ChatReferences key={key} client={client} project={pinned ?? null} area={area} value={context.references} onChange={(references) => setDraftContext({ ...context, references })} query={mention?.query ?? null}
+              {(!areaId || area) && <ChatReferences separateChips key={key} client={client} project={pinned ?? null} area={area} value={context.references} onChange={(references) => setDraftContext({ ...context, references })} query={mention?.query ?? null}
                 onMentionDismiss={(selected) => {
                   if (mention && selected) {
                     updateText(text.slice(0, mention.start) + text.slice(mention.end));
@@ -406,6 +406,11 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
                   }
                   setMention(null);
                 }} {...(!areaId ? { onAttachImage: () => fileInput.current?.click() } : {})} />}
+              {(pinned || facts.projects.length > 0 || areaId) ? <ComposerPopover className="composer-scope" label="Projeto e Área"
+                open={toolbarPanel === "scope"} onOpen={(open) => setToolbarPanel(open ? "scope" : null)} disabled={sending}
+                trigger={<><span className="composer-project-label">{pinned?.name ?? "Sem projeto"}</span>
+                  {pinned && <><span aria-hidden="true">›</span><span className="composer-area-label">{area?.name ?? (areaId ? "Área indisponível" : "Projeto inteiro")}</span></>}
+                  {conversationId ? <Lock size={13} aria-hidden="true" /> : <ChevronDown size={14} aria-hidden="true" />}</>}>
               <ChatProjectChip client={client} projects={facts.projects} project={pinned ?? null} disabled={sending}
                 locked={Boolean(conversationId || projectId || chat.messages.length)} imagesHint={files.length > 0}
                 newConversationHref={conversationId && pinned ? areaId ? newHref : `#/projects/${encodeURIComponent(pinned.id)}/chat` : null}
@@ -417,7 +422,14 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
               {pinned && client.listProjectAreas && <ChatAreaPicker key={pinned.id} client={client} project={pinned} areas={scoped.areas} areaId={areaId}
                 locked={Boolean(conversationId)} loading={scoped.loading} error={scoped.error} disabled={sending || !knownSpace}
                 onRetry={scoped.reload} onChange={changeArea} onCreated={(next) => { scoped.acceptCreated(next); changeArea(next.id); }} />}
+              </ComposerPopover> : <span className="composer-empty-scope">Sem projeto</span>}
             </>}
+            {!general && <Select aria-label="Modo da mensagem" className="chat-message-mode" size="compact" variant="chip"
+              value={mode} disabled={sending} onChange={(value) => setMode(value === "chat" ? "chat" : "coordinator")}
+              renderTrigger={() => mode === "chat" ? "Perguntar" : "Propor"}
+              options={[{ value: "coordinator", label: "Propor tarefas" }, { value: "chat", label: "Perguntar sobre o projeto" }]} />}
+            <ComposerPopover label="Mais opções" className="composer-options" open={toolbarPanel === "options"}
+              onOpen={(open) => setToolbarPanel(open ? "options" : null)} trigger={<Ellipsis size={18} aria-hidden="true" />}>
             <Select key={space} aria-label={general ? "Modelo do Chat" : "Modelo do Code"} className="chat-model-picker"
               size="compact" variant="chip" value={(general ? activeSettings?.activeModel : activeSettings?.model) ?? ""}
               disabled={sending || savingSettings || loadingModels || !settingsReady || (general && !modelOptions.length)}
@@ -426,14 +438,12 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
                 value: "", label: "Padrão do provedor", description: activeSettings?.model == null ? activeSettings?.activeModel ?? undefined : undefined
               }, ...modelOptions]}
               onChange={(model) => saveModel(model || null)} />
-            {!general && <div className="chat-mode-group" role="group" aria-label="Modo da mensagem">
-              <button type="button" className={`chat-mode ${mode === "coordinator" ? "on" : ""}`} aria-pressed={mode === "coordinator"} onClick={() => setMode("coordinator")}>Propor tarefas</button>
-              <button type="button" className={`chat-mode ${mode === "chat" ? "on" : ""}`} aria-pressed={mode === "chat"} onClick={() => setMode("chat")}>Perguntar sobre o projeto</button>
-            </div>}
+            {!general && !areaId && <a className="text-button" href="#/tasks/new"><ClipboardList size={14} aria-hidden="true" /> Tarefa detalhada</a>}
+            </ComposerPopover>
             {chat.active && conversationId
               ? <button type="button" className="secondary chat-send" onClick={() => void act(() => client.cancelConversation(conversationId))}><Square size={14} aria-hidden="true" /> Parar</button>
-              : <button className="primary chat-send" aria-keyshortcuts="Control+Enter" title="Enviar (Ctrl+Enter)" disabled={sending || savingSettings || chatBlocked || areaBlocked || !knownSpace || (!text.trim() && !files.length)}>
-                <ArrowUp size={16} aria-hidden="true" /> {sending ? "Enviando…" : "Enviar"}<kbd className="chat-send-shortcut" aria-hidden="true">Ctrl ↵</kbd>
+              : <button className="primary chat-send" aria-label={sending ? "Enviando" : "Enviar"} aria-keyshortcuts="Control+Enter" title="Enviar (Ctrl+Enter)" disabled={sending || savingSettings || chatBlocked || areaBlocked || !knownSpace || (!text.trim() && !files.length)}>
+                <ArrowUp size={17} aria-hidden="true" />
               </button>}
           </div>
           {settingsError && <p role="alert" className="chat-composer-hint">{settingsError}</p>}

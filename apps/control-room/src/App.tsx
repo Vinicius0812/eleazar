@@ -257,6 +257,8 @@ export function App({ client }: { client: ControlRoomClient }) {
   const [interfacePreference, setInterfacePreference] = useInterfacePreference();
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [collapsedProjects, setCollapsedProjects] = useState<string[]>(readCollapsedProjects);
+  const [chatExpandedProjects, setChatExpandedProjects] = useState<string[]>([]);
+  const focusedChat = Boolean(chatView || projectView?.section === "chat");
   useEffect(() => { window.localStorage.setItem("eleazar.collapsedProjects", JSON.stringify(collapsedProjects)); }, [collapsedProjects]);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [notificationsOn, setNotificationsOn] = useState(() => window.localStorage.getItem("eleazar.notifications") === "on" && notificationSupport() === "granted");
@@ -422,7 +424,9 @@ export function App({ client }: { client: ControlRoomClient }) {
   function openTask(taskId: string) { window.location.hash = `/tasks/${encodeURIComponent(taskId)}`; }
   function backToDashboard() { navigate("executions"); }
   function showProjectTasks(projectId: string) { setProjectFilter(projectId); setQuery(""); navigate("tasks"); }
-  function toggleProject(projectId: string) { setCollapsedProjects((current) => current.includes(projectId) ? current.filter((id) => id !== projectId) : [...current, projectId]); }
+  function toggleProject(projectId: string) {
+    (focusedChat ? setChatExpandedProjects : setCollapsedProjects)((current) => current.includes(projectId) ? current.filter((id) => id !== projectId) : [...current, projectId]);
+  }
   function refreshProviders(): void { setProvidersLoading(true); setProvidersError(""); client.getProviderStatuses(true).then(setProviders).catch((reason) => setProvidersError(message(reason))).finally(() => setProvidersLoading(false)); }
   async function changeProvider(provider: string, operation: () => Promise<ProviderStatus[]>) {
     setProviderPending(provider); setProvidersError("");
@@ -813,7 +817,7 @@ export function App({ client }: { client: ControlRoomClient }) {
           <nav className="sidebar-projects" aria-label="Projetos e tarefas">
             <span className="sidebar-section">Projetos</span>
             {projectsWithTasks.map(({ project, cards }) => {
-              const open = !collapsedProjects.includes(project.id);
+              const open = focusedChat ? chatExpandedProjects.includes(project.id) : !collapsedProjects.includes(project.id);
               const visible = pinnedFirst(cards.filter((card) => card.place !== "archive"));
               const listId = `sidebar-project-${project.id}`;
               return (

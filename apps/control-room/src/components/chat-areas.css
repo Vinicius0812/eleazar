@@ -36,6 +36,8 @@
 .chat-area-result { display: grid; gap: .5rem; }
 .chat-area-result ul { margin: 0; padding-inline-start: 1.3rem; overflow-wrap: anywhere; }
 .chat-area-result textarea { width: 100%; box-sizing: border-box; }
+.chat-area-diff { min-width: 0; margin-top: .5rem; }
+.chat-area-diff .explorer-code { max-height: min(45dvh, 420px); overflow: auto; }
 @media (max-width: 600px) {
   .chat-area { position: static; }
   .chat-area-editor { inset-inline-start: .5rem; bottom: calc(100% + .25rem); }

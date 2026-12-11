@@ -32,6 +32,17 @@ function keyOf(reference: ChatReference) {
   return "path" in reference ? JSON.stringify([reference.kind, reference.projectId, reference.directoryId, reference.areaId, reference.path]) : JSON.stringify([reference.kind, reference.id]);
 }
 
+export function ChatReferenceChips({ value, onChange }: { value: readonly ChatReference[]; onChange(next: ChatReference[]): void }) {
+  return value.length > 0 && <ul className="chat-reference-chips" aria-label="Referências selecionadas">
+    {value.map((reference) => <li key={keyOf(reference)}>
+      <span title={chatReferenceLabel(reference)}>{labels[reference.kind]}: {chatReferenceLabel(reference)}</span>
+      <button type="button" aria-label={`Remover referência ${chatReferenceLabel(reference)}`} onClick={() => onChange(value.filter((item) => keyOf(item) !== keyOf(reference)))}>
+        <X size={14} aria-hidden="true" />
+      </button>
+    </li>)}
+  </ul>;
+}
+
 interface Props {
   client: ControlRoomClient;
   project: Project | null;
@@ -42,9 +53,10 @@ interface Props {
   query: string | null;
   onMentionDismiss(selected: boolean): void;
   onAttachImage?(): void;
+  separateChips?: boolean;
 }
 
-export function ChatReferences({ client, project, area, value, onChange, query, onMentionDismiss, onAttachImage }: Props) {
+export function ChatReferences({ client, project, area, value, onChange, query, onMentionDismiss, onAttachImage, separateChips }: Props) {
   const id = useId();
   const plus = useRef<HTMLButtonElement>(null);
   const search = useRef<HTMLInputElement>(null);
@@ -181,14 +193,7 @@ export function ChatReferences({ client, project, area, value, onChange, query, 
         aria-controls={id} aria-expanded={open} onClick={() => open ? close() : setManual(true)}>
         <Plus size={16} aria-hidden="true" />
       </button>
-      {!!value.length && <ul className="chat-reference-chips" aria-label="Referências selecionadas">
-        {value.map((reference) => <li key={keyOf(reference)}>
-          <span title={chatReferenceLabel(reference)}>{labels[reference.kind]}: {chatReferenceLabel(reference)}</span>
-          <button type="button" aria-label={`Remover referência ${chatReferenceLabel(reference)}`} onClick={() => onChange(value.filter((item) => keyOf(item) !== keyOf(reference)))}>
-            <X size={14} aria-hidden="true" />
-          </button>
-        </li>)}
-      </ul>}
+      {!separateChips && <ChatReferenceChips value={value} onChange={onChange} />}
       {open && <section id={id} className="chat-reference-picker" aria-label="Seletor de referências">
         {manual && onAttachImage && <button data-chat-reference-result type="button" className="text-button"
           onClick={() => { close(); onAttachImage(); }}><ImagePlus size={14} aria-hidden="true" /> Anexar imagem</button>}

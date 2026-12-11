@@ -133,6 +133,7 @@ export interface ProjectArea { id: string; projectId: string; directoryId: strin
 export interface AreaScope { projectId: string; areaId: string; }
 export interface AreaFile { path: string; kind: "file" | "folder"; revision: string; }
 export interface AreaTasks { tasks: Task[]; runs: Run[]; }
+export interface AreaFileDiff { path: string; diff: string; truncated: boolean; base: "worktree" | "head"; }
 export interface Conversation { areaId?: string; id: string; title: string; space: ConversationSpace; projectId: string | null; createdAt: string; updatedAt: string; }
 export type ConversationImageType = "image/png" | "image/jpeg" | "image/webp";
 export interface ConversationAttachment { id: string; name: string; mimeType: ConversationImageType; size: number }
@@ -155,6 +156,7 @@ export interface ControlRoomClient {
   createProjectArea?(projectId: string, input: { name: string; path: string; directoryId: string }): Promise<ProjectArea>;
   listAreaFiles?(scope: AreaScope, path?: string, query?: string): Promise<{ entries: AreaFile[]; truncated: boolean }>;
   getAreaTasks?(scope: AreaScope): Promise<AreaTasks>;
+  getAreaFileDiff?(taskId: string, executionId: string, fileId: string): Promise<AreaFileDiff>;
   createConversation(input?: { title?: string; projectId?: string; areaId?: string; space?: ConversationSpace }): Promise<Conversation>;
   getConversationSpaceSettings(space: ConversationSpace, discover: boolean): Promise<ConversationSpaceSettings>;
   saveConversationSpaceSettings(space: ConversationSpace, input: Partial<Pick<ConversationSpaceSettings, "model" | "defaultMode">>): Promise<ConversationSpaceSettings>;

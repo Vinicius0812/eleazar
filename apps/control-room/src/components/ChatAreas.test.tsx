@@ -41,15 +41,17 @@ function Harness({ client, onError = () => {} }: { client: ControlRoomClient; on
 
 it("selects an Area in Code, keeps a separate draft, and sends only scoped references", async () => {
   const user = userEvent.setup(); const client = mockClient(); render(<Harness client={client} />);
+  await user.click(screen.getByRole("button", { name: "Projeto e Área" }));
   await chooseOption(user, "Projeto da conversa", "Eleazar");
   const message = screen.getByRole("textbox", { name: "Mensagem" });
   await user.type(message, "rascunho amplo");
+  await user.click(screen.getByRole("button", { name: "Projeto e Área" }));
   await chooseOption(user, "Área da conversa", /Interface/);
   await waitFor(() => expect(message).toHaveValue(""));
   expect(window.location.hash).toContain("area=a1");
   expect(await screen.findByText("O Claude trabalha só nesta pasta. Você confirma cada proposta.")).toBeInTheDocument();
   expect(screen.queryByRole("link", { name: /Tarefa detalhada/ })).not.toBeInTheDocument();
-  await user.click(screen.getByRole("button", { name: "Perguntar sobre o projeto" }));
+  await chooseOption(user, "Modo da mensagem", "Perguntar sobre o projeto");
   await user.click(screen.getByRole("button", { name: "Adicionar referência" }));
   expect(screen.queryByRole("button", { name: "Skills" })).not.toBeInTheDocument();
   await user.click(await screen.findByRole("button", { name: /index\.ts Arquivo/ }));
@@ -63,9 +65,10 @@ it("selects an Area in Code, keeps a separate draft, and sends only scoped refer
   expect(client.createConversation).toHaveBeenCalledWith({ projectId: project.id, areaId: area.id });
   expect(client.listProjectFiles).not.toHaveBeenCalled();
   expect(client.listSkills).not.toHaveBeenCalled();
-  expect(await screen.findByTitle(area.path)).toHaveTextContent(area.name);
+  expect(await screen.findByRole("button", { name: "Projeto e Área" })).toHaveTextContent(area.name);
   await waitFor(() => expect(client.listConversations).toHaveBeenLastCalledWith({ projectId: project.id, areaId: area.id }));
   expect(screen.queryByRole("combobox", { name: "Área da conversa" })).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Projeto e Área" }));
   expect(screen.getByRole("link", { name: "Nova conversa neste projeto" })).toHaveAttribute("href", "#/chat?space=code&project=p1&area=a1");
 });
 
@@ -87,6 +90,7 @@ it("creates and selects an Area from the project chat without sending a message"
   const createProjectArea = vi.fn(async () => ({ ...area, id: "a3", name: "Docs", path: "docs" }));
   const client = mockClient({ createProjectArea });
   const user = userEvent.setup(); render(<Harness client={client} />);
+  await user.click(await screen.findByRole("button", { name: "Projeto e Área" }));
   await user.click(await screen.findByRole("button", { name: "Nova área" }));
   await user.type(screen.getByRole("textbox", { name: "Nome da área" }), "Docs");
   await user.type(screen.getByRole("textbox", { name: "Subpasta" }), "docs");
@@ -109,6 +113,7 @@ it("keeps a finished Area task's files, result and continuation in the chat card
     getConversation: async () => ({ conversation, messages: [message], lastEventId: null, active: false }),
     getAreaTasks: async () => ({ tasks: [task], runs: [run] }),
     getExecutionDetail: async () => ({ execution: run, task, project, logs: [], history: [], files: [file, { ...file, id: "f2", path: "src/fora.ts" }] }),
+    getAreaFileDiff: vi.fn(async () => ({ path: "index.ts", diff: "@@ -1 +1 @@\n-antes\n+depois", truncated: false, base: "worktree" as const })),
     sendTaskMessage,
   });
   render(<Harness client={client} />); const user = userEvent.setup();
@@ -116,7 +121,9 @@ it("keeps a finished Area task's files, result and continuation in the chat card
   expect(screen.queryByRole("link", { name: "Abrir tarefa" })).not.toBeInTheDocument();
   await user.click(result);
   expect(await screen.findByText("Tudo pronto")).toBeInTheDocument();
-  expect(screen.getByText("index.ts")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Revisar: index.ts" }));
+  expect(await screen.findByText("depois")).toBeInTheDocument();
+  expect(client.getAreaFileDiff).toHaveBeenCalledWith(task.id, run.id, file.id);
   expect(screen.queryByText(/fora\.ts/)).not.toBeInTheDocument();
   await user.type(screen.getByRole("textbox", { name: "Instrução para continuar a tarefa" }), "Faça mais um ajuste");
   await user.click(screen.getByRole("button", { name: "Continuar nesta Área" }));

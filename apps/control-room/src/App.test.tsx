@@ -224,19 +224,21 @@ describe("Chat", () => {
     const save = vi.spyOn(controlled, "saveConversationSpaceSettings");
     const user = userEvent.setup();
     render(<App client={controlled} />);
+    expect(screen.queryByRole("combobox", { name: "Modelo do Code" })).not.toBeInTheDocument();
+    await user.click(await screen.findByRole("button", { name: "Mais opções" }));
     const picker = await screen.findByRole("combobox", { name: "Modelo do Code" });
     const composer = screen.getByRole("textbox", { name: "Mensagem" }).closest("form");
     expect(composer).toContainElement(picker);
-    expect(composer).toContainElement(screen.getByRole("group", { name: "Modo da mensagem" }));
+    expect(composer).toContainElement(screen.getByRole("combobox", { name: "Modo da mensagem" }));
     expect(screen.queryByLabelText("Modo padrão do Code")).not.toBeInTheDocument();
-    expect(screen.getAllByRole("button", { name: "Propor tarefas" })).toHaveLength(1);
-    const ask = screen.getByRole("button", { name: "Perguntar sobre o projeto" });
-    await user.click(ask);
-    expect(ask).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getAllByRole("combobox", { name: "Modo da mensagem" })).toHaveLength(1);
+    await chooseOption(user, "Modo da mensagem", "Perguntar sobre o projeto");
+    expect(screen.getByRole("combobox", { name: "Modo da mensagem" })).toHaveTextContent("Perguntar");
     expect(save).not.toHaveBeenCalled();
-    await chooseOption(user, picker, "Sonnet");
+    await user.click(screen.getByRole("button", { name: "Mais opções" }));
+    await chooseOption(user, "Modelo do Code", "Sonnet");
     expect(save).toHaveBeenCalledWith("code", { model: "sonnet" });
-    expect(ask).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("combobox", { name: "Modo da mensagem" })).toHaveTextContent("Perguntar");
   });
 
   it("restores the saved read-only mode while the model catalog is loading", async () => {
@@ -248,7 +250,8 @@ describe("Chat", () => {
     const user = userEvent.setup();
     render(<App client={controlled} />);
     const message = await screen.findByRole("textbox", { name: "Mensagem" });
-    await waitFor(() => expect(screen.getByRole("button", { name: "Perguntar sobre o projeto" })).toHaveAttribute("aria-pressed", "true"));
+    await waitFor(() => expect(screen.getByRole("combobox", { name: "Modo da mensagem" })).toHaveTextContent("Perguntar"));
+    await user.click(screen.getByRole("button", { name: "Mais opções" }));
     expect(screen.getByRole("combobox", { name: "Modelo do Code" })).toBeDisabled();
     await user.type(message, "Onde fica o login?");
     await user.click(screen.getByRole("button", { name: "Enviar" }));
@@ -265,10 +268,10 @@ describe("Chat", () => {
     await waitFor(() => expect(send).toHaveBeenCalledWith("c1", "Corrija o login", "coordinator"));
     await waitFor(() => expect(window.location.hash).toBe("#/chat/c1"));
     expect(await screen.findByText("Sem propostas.")).toBeInTheDocument();
-    const toggle = screen.getByRole("button", { name: "Perguntar sobre o projeto" });
-    expect(toggle).toHaveAttribute("aria-pressed", "false");
-    await user.click(toggle);
-    expect(toggle).toHaveAttribute("aria-pressed", "true");
+    const toggle = screen.getByRole("combobox", { name: "Modo da mensagem" });
+    expect(toggle).toHaveTextContent("Propor");
+    await chooseOption(user, toggle, "Perguntar sobre o projeto");
+    expect(toggle).toHaveTextContent("Perguntar");
     expect(screen.getByText(/^Só leitura/)).toBeInTheDocument();
     await user.type(screen.getByRole("textbox", { name: "Mensagem" }), "Onde fica o login?{Control>}{Enter}{/Control}");
     await waitFor(() => expect(send).toHaveBeenLastCalledWith("c1", "Onde fica o login?", "chat"));
@@ -284,13 +287,14 @@ describe("Chat", () => {
     render(<App client={controlled} />);
     await user.type(await screen.findByRole("textbox", { name: "Mensagem" }), "Rascunho Code");
     await user.click(screen.getByRole("button", { name: "Chat" }));
+    await user.click(screen.getByRole("button", { name: "Mais opções" }));
     const picker = await screen.findByRole("combobox", { name: "Modelo do Chat" });
     expect(screen.getByRole("textbox", { name: "Mensagem" }).closest("form")).toContainElement(picker);
     await waitFor(() => expect(picker).toHaveTextContent("Haiku"));
     await chooseOption(user, picker, "Haiku 4.5");
     expect(save).toHaveBeenCalledWith("chat", { model: "haiku-4-5" });
     await waitFor(() => expect(picker).toHaveTextContent("Haiku 4.5"));
-    expect(screen.queryByRole("button", { name: "Propor tarefas" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("combobox", { name: "Modo da mensagem" })).not.toBeInTheDocument();
     expect(document.querySelector(`a[href="#/chat/${code.id}"]`)).toBeNull();
     const textbox = screen.getByRole("textbox", { name: "Mensagem" });
     expect(textbox).toHaveValue("");
@@ -301,7 +305,7 @@ describe("Chat", () => {
     expect(await screen.findByText("Resposta da conversa.")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Code" }));
     await waitFor(() => expect(screen.getByRole("textbox", { name: "Mensagem" })).toHaveValue("Rascunho Code"));
-    expect(screen.getByRole("button", { name: "Propor tarefas" })).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Modo da mensagem" })).toHaveTextContent("Propor");
   });
 
   it("pastes images locally, keeps the draft after an upload error, and retries without creating a second chat", async () => {
@@ -395,6 +399,9 @@ describe("Chat", () => {
     const user = userEvent.setup();
     render(<App client={controlled} />);
     const sidebar = await screen.findByRole("navigation", { name: "Projetos e tarefas" });
+    const projectToggle = within(sidebar).getByRole("button", { name: "Expandir Projeto" });
+    expect(projectToggle).toHaveAttribute("aria-expanded", "false");
+    await user.click(projectToggle);
     expect(await within(sidebar).findByRole("link", { name: task.title })).toHaveAttribute("href", "#/tasks/proposal-task");
     expect(getSnapshot).toHaveBeenCalledTimes(2);
     await user.click(screen.getByRole("link", { name: /Abrir tarefa/ }));
@@ -1052,6 +1059,7 @@ describe("Task workspace", () => {
     const user = userEvent.setup();
     render(<App client={controlled} />);
 
+    await user.click(await screen.findByRole("button", { name: "Mais opções" }));
     await user.click(await screen.findByRole("link", { name: /Tarefa detalhada/ }));
     await user.type(await screen.findByLabelText("Título"), queued.title);
     await user.type(screen.getByLabelText("Solicitação"), queued.prompt);

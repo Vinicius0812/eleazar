@@ -32,6 +32,9 @@ export function createHttpControlRoomClient(baseUrl = apiBase): ControlRoomClien
       return request(`${area(scope)}/files?${params}`);
     },
     getAreaTasks(scope) { return request(`${area(scope)}/tasks`, { cache: "no-store" }); },
+    getAreaFileDiff(taskId, executionId, fileId) {
+      return request(`/tasks/${encodeURIComponent(taskId)}/area-review/${encodeURIComponent(executionId)}/${encodeURIComponent(fileId)}`, { cache: "no-store" });
+    },
     createConversation(input = {}) { return request<import("./contracts.js").Conversation>("/conversations", { method: "POST", body: JSON.stringify(input) }); },
     getConversationSpaceSettings(space, discover) { return request(`/conversation-spaces/settings?space=${space}&discover=${discover}`); },
     saveConversationSpaceSettings(space, input) { return request(`/conversation-spaces/${space}/settings`, { method: "POST", body: JSON.stringify(input) }); },

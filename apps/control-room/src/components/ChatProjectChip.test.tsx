@@ -29,6 +29,9 @@ describe("project chip of the chat composer", () => {
   it("starts without a project and lists the projects with a search field", async () => {
     const user = userEvent.setup();
     render(page());
+    const trigger = screen.getByRole("button", { name: "Projeto e Área" });
+    expect(trigger).toHaveTextContent("Sem projeto");
+    await user.click(trigger);
     const chip = screen.getByRole("combobox", { name: "Projeto da conversa" });
     expect(chip).toHaveTextContent("Sem projeto");
     expect(chip.closest(".chat-composer-footer")).not.toBeNull();
@@ -41,12 +44,13 @@ describe("project chip of the chat composer", () => {
   it("pins the chosen project and updates the single hint", async () => {
     const user = userEvent.setup();
     render(page());
+    await user.click(screen.getByRole("button", { name: "Projeto e Área" }));
     await chooseOption(user, "Projeto da conversa", "Portal do cliente");
     const chip = screen.getByRole("combobox", { name: "Projeto da conversa" });
     expect(selectValue(chip)).toBe("p2");
     expect(chip).toHaveTextContent("Portal do cliente");
     expect(screen.getByText("Delegação automática ativa neste projeto.")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Perguntar sobre o projeto" }));
+    await chooseOption(user, "Modo da mensagem", "Perguntar sobre o projeto");
     expect(screen.getByText("Só leitura: nenhuma tarefa será criada.")).toBeInTheDocument();
     expect(document.querySelectorAll(".chat-composer-hint")).toHaveLength(1);
   });
@@ -55,6 +59,7 @@ describe("project chip of the chat composer", () => {
     const user = userEvent.setup();
     const many = Array.from({ length: 7 }, (_, index) => projectOf(`p${index}`, `Projeto ${index}`));
     render(page({ facts: facts([...many, projectOf("x", "Xadrez")]) }));
+    await user.click(screen.getByRole("button", { name: "Projeto e Área" }));
     await user.click(screen.getByRole("combobox", { name: "Projeto da conversa" }));
     await user.type(screen.getByRole("searchbox", { name: "Buscar projeto" }), "xad");
     expect(within(screen.getByRole("listbox")).getAllByRole("option").map((option) => option.textContent)).toEqual(["Xadrez"]);
@@ -66,22 +71,24 @@ describe("project chip of the chat composer", () => {
     render(page({ conversationId: "c1" }));
     expect(await screen.findByText("Oi")).toBeInTheDocument();
     expect(screen.queryByRole("combobox", { name: "Projeto da conversa" })).not.toBeInTheDocument();
+    await userEvent.click(await screen.findByRole("button", { name: "Projeto e Área" }));
     const chip = await screen.findByTitle(/Esta conversa usa o projeto Portal do cliente/);
     expect(chip).toHaveTextContent("Portal do cliente");
     expect(screen.getByRole("link", { name: "Nova conversa neste projeto" })).toHaveAttribute("href", "#/projects/p2/chat");
   });
 
-  it("locks the project fixed by the route, without a duplicate in the heading", () => {
+  it("locks the project fixed by the route, without a duplicate in the heading", async () => {
     render(page({ projectId: "p2" }));
     expect(screen.queryByRole("combobox", { name: "Projeto da conversa" })).not.toBeInTheDocument();
-    expect(screen.getByTitle(/Esta conversa usa o projeto Portal do cliente/)).toBeInTheDocument();
     expect(screen.getAllByText("Portal do cliente")).toHaveLength(1);
+    await userEvent.click(screen.getByRole("button", { name: "Projeto e Área" }));
+    expect(screen.getByTitle(/Esta conversa usa o projeto Portal do cliente/)).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Nova conversa neste projeto" })).not.toBeInTheDocument();
   });
 
   it("shows no chip when there is no project to choose", () => {
     render(page({ facts: facts([]) }));
     expect(screen.queryByRole("combobox", { name: "Projeto da conversa" })).not.toBeInTheDocument();
-    expect(screen.queryByText("Sem projeto")).not.toBeInTheDocument();
+    expect(screen.getByText("Sem projeto")).toBeInTheDocument();
   });
 });
