@@ -118,16 +118,34 @@ describe("Codex ACP stdio", () => {
     expect(await client().run({ cwd: process.cwd(), prompt: "EXIT", timeoutMs: 2000 })).toMatchObject({ status: "error", error: expect.stringContaining("encerrou") });
   });
 
-  it("encerra por inatividade, mas nao enquanto uma ferramenta roda ou o operador decide", async () => {
-    expect(await client().run({ cwd: process.cwd(), prompt: "HANG", timeoutMs: 10_000, idleTimeoutMs: 150 }))
+  // This fixture starts a real subprocess. Leave room for Windows startup under suite load,
+  // then prove the exact event that should suspend the inactivity watchdog.
+  const idleWindowMs = 750;
+
+  it("encerra por inatividade quando o agente não envia atividade", async () => {
+    expect(await client().run({ cwd: process.cwd(), prompt: "HANG", timeoutMs: 10_000, idleTimeoutMs: idleWindowMs }))
       .toMatchObject({ status: "error", error: expect.stringContaining("sem enviar atividade") });
-    // A running tool call pauses the inactivity limit; only the total limit ends it.
-    expect(await client().run({ cwd: process.cwd(), prompt: "TOOLHANG", timeoutMs: 900, idleTimeoutMs: 100 }))
-      .toMatchObject({ status: "error", error: expect.stringContaining("limite total") });
-    // The operator takes longer than the inactivity limit to answer the permission.
-    const slowOperator = async () => { await new Promise((resolve) => setTimeout(resolve, 450)); return "allow"; };
-    expect(await client().run({ cwd: process.cwd(), prompt: "Fazer", timeoutMs: 10_000, idleTimeoutMs: 150, onPermission: slowOperator }))
+  });
+
+  it("mantém o turno ativo durante uma ferramenta, até o limite total", async () => {
+    const onUpdate = vi.fn();
+    const result = await client().run({
+      cwd: process.cwd(), prompt: "TOOLHANG", timeoutMs: 2600, idleTimeoutMs: idleWindowMs, onUpdate
+    });
+    expect(onUpdate).toHaveBeenCalledWith(expect.objectContaining({
+      kind: "tool_call", payload: expect.objectContaining({ toolCallId: "tool-long", status: "in_progress" })
+    }));
+    expect(result).toMatchObject({ status: "error", error: expect.stringContaining("limite total") });
+  });
+
+  it("mantém o turno ativo enquanto espera a decisão do operador", async () => {
+    const onPermission = vi.fn(async () => {
+      await new Promise((resolve) => setTimeout(resolve, idleWindowMs + 350));
+      return "allow";
+    });
+    expect(await client().run({ cwd: process.cwd(), prompt: "Fazer", timeoutMs: 10_000, idleTimeoutMs: idleWindowMs, onPermission }))
       .toMatchObject({ status: "success", response: "parte 1 parte 2 permitiu" });
+    expect(onPermission).toHaveBeenCalledTimes(1);
   });
 
   it("le os limites do turno do ambiente, em minutos, com 0 para desligar", () => {
