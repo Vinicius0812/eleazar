@@ -73,9 +73,37 @@ Numa integração, mantenha `stdout` e `stderr` separados. Verifique também os 
 
 ## Integração com outros projetos
 
-O Eleazar **ainda não oferece um servidor [MCP](https://ts.sdk.modelcontextprotocol.io/v2/get-started/first-client.html)**. O **ACP** (*Agent Client Protocol*) conecta o Eleazar aos agentes; não permite registrar o Eleazar como uma ferramenta MCP em outro aplicativo.
+O **MCP** funciona como um adaptador: outro aplicativo pergunta ao Eleazar como está uma tarefa, sem precisar abrir o painel. Já o **ACP** é usado no sentido inverso: o Eleazar o usa para conversar com agentes de IA.
 
-Hoje, um projeto pode chamar o CLI compilado e ler seu JSON, ou integrar-se diretamente ao núcleo TypeScript. A [API HTTP do Control Room](docs/control-room.md#contratos-e-fluxo) é local e não é um endpoint MCP. Para oferecer o Eleazar a um cliente MCP na mesma máquina, a proposta é adicionar um adaptador separado que se comunique pela entrada e saída padrão (`stdio`), reaproveitando o núcleo. Uma primeira versão pode expor só diagnóstico e roteamento, sem executar tarefas, ler código do projeto ou editar arquivos.
+### Piloto MCP: consulte uma tarefa local
+
+O piloto oferece uma única ferramenta, `eleazar_task_status`. Você escolhe **um projeto e uma tarefa** na configuração do cliente. A ferramenta não aceita parâmetros e devolve apenas `status` e `updatedAt`. Ela não lista tarefas, não lê arquivos de projeto, não envia prompts, não executa comandos e não altera o banco.
+
+1. Na raiz do Eleazar, rode `npm ci` e `npm run build`.
+2. No Control Room, abra uma tarefa e procure **Detalhes da tarefa → Consulta via MCP**. Use os dois IDs mostrados ali ou clique em **Copiar argumentos MCP** para copiar a lista `args` completa, com um marcador para o caminho da instalação.
+3. Em um cliente MCP confiável **na mesma máquina**, configure um servidor local por `stdio` com os valores abaixo. Use o caminho absoluto da instalação do Eleazar, a mesma pasta cujo `.eleazar/control-room.sqlite` o painel usa. Não envie o banco nem configure este piloto para acesso remoto. Mesmo sendo local, o cliente pode encaminhar o status a um provedor, dependendo da sua configuração.
+
+Exemplo no formato de clientes que usam `mcpServers` (ajuste os caminhos e os dois IDs):
+
+```json
+{
+  "mcpServers": {
+    "eleazar": {
+      "command": "node",
+      "args": [
+        "C:/Projetos/eleazar/dist/src/mcp/cli.js",
+        "--control-room-dir", "C:/Projetos/eleazar",
+        "--project-id", "<UUID_DO_PROJETO>",
+        "--task-id", "<UUID_DA_TAREFA>"
+      ]
+    }
+  }
+}
+```
+
+Peça ao cliente para chamar `eleazar_task_status` sem parâmetros. Exemplo: `{"status":"queued","updatedAt":"2026-12-12T12:30:00.000Z"}`. Se a tarefa não estiver no projeto escolhido ou for removida, a consulta falha sem revelar outras tarefas. Para trocar de tarefa ou deixar de compartilhá-la, altere ou remova a configuração e reinicie a conexão MCP. Não é necessário manter o painel aberto depois que a tarefa foi criada. Chame o arquivo compilado direto, sem `npm run`: a saída padrão é reservada ao protocolo.
+
+O CLI compilado continua disponível para scripts próprios. A [API HTTP do Control Room](docs/control-room.md#contratos-e-fluxo) não é um endpoint MCP.
 
 ## Provedores e privacidade
 

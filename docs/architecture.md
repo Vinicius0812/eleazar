@@ -65,6 +65,14 @@ O host local isola em worktree as tarefas cujo escopo inteiro é Git: `GitWorktr
 
 Uma tarefa tem vários turnos: cada mensagem de continuação gera uma execução nova a partir de `completed` ou `failed`. Commit, push e pull request passam por `OutboundActionService`, que só executa uma ação registrada depois da aprovação do operador.
 
+## Piloto MCP de leitura
+
+`src/mcp/cli.ts` é uma entrada independente do CLI geral e da API do Control Room. O cliente confiável inicia o processo local por `stdio`; o servidor não abre uma porta, não carrega adaptadores de IA e não chama o orquestrador.
+
+O operador fixa os IDs do projeto e da tarefa ao configurar o processo. A ferramenta não aceita argumentos de chamada. A consulta usa SQLite em modo somente leitura, com parâmetros para os dois IDs, e seleciona apenas o estado e a data da última atualização. Não passa pelo construtor do armazenamento do Control Room, que executa migrações. O cliente não recebe prompts, caminhos, código, histórico ou diagnósticos do banco. Não há listagem nem ações de execução ou publicação.
+
+A configuração local não é um sandbox para o aplicativo cliente. Use um cliente confiável e considere que ele pode enviar a resposta para um provedor externo. Para mudar ou revogar o escopo, reconfigure ou remova o servidor no cliente e encerre a conexão existente. Veja o [exemplo de configuração](../README.md#piloto-mcp-consulte-uma-tarefa-local).
+
 ## Proximos marcos
 
 1. Persistir tarefas, execucoes e metricas em SQLite.

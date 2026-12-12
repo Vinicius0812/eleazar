@@ -1,6 +1,7 @@
 import { Bot, Coins, FolderOpen, GitBranch, GitPullRequest, Info, Send, Sparkles } from "lucide-react";
 
 import { AgentGlyph } from "./AgentGlyph.js";
+import { TaskMcpDetails } from "./TaskMcpDetails.js";
 import type { AgentProfile, Project, ProviderStatus, Run, Skill, Task, TaskOutboundAction, TaskPullRequest } from "../services/contracts.js";
 import { runStatusLabel } from "../services/labels.js";
 
@@ -120,6 +121,8 @@ export function TaskSidePanel({ task, project, runs, siblings = [], providers, a
           <div><dt>Pastas</dt><dd>{directories.map((directory) => directory.name).join(", ") || "Indisponível"}</dd></div>
         </dl>
       </section>
+
+      <section><TaskMcpDetails key={task.id} projectId={task.projectId} taskId={task.id} /></section>
 
       {(pending.length > 0 || pullRequests.length > 0) && (
         <section>

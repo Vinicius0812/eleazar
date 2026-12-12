@@ -3275,6 +3275,11 @@ dialog.command-palette:not([open]) { display: none; }
 .task-side > section { display: grid; gap: 10px; padding: 16px; border: 1px solid var(--border); border-radius: 14px; background: var(--surface); }
 .task-side h2 { display: flex; gap: 8px; align-items: center; margin: 0; color: var(--text-strong); font-size: var(--type-control); }
 .task-side-empty { margin: 0; color: var(--text-muted); font-size: var(--type-support); line-height: 1.5; }
+.task-mcp summary { cursor: pointer; color: var(--text-muted); font-size: var(--type-support); }
+.task-mcp > div { display: grid; gap: 10px; margin-top: 10px; }
+.task-mcp dl { display: grid; gap: 8px; margin: 0; font-size: var(--type-meta); }
+.task-mcp dd { margin: 2px 0 0; overflow-wrap: anywhere; }
+.task-mcp button { justify-self: start; }
 .task-side-agents { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
 .task-side-agents li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px; padding: 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-subtle); }
 .task-side-agents li > div { display: grid; gap: 4px; min-width: 0; }
