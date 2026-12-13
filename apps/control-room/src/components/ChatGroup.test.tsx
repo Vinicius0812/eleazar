@@ -80,3 +80,17 @@ it("confirms the exact live draft on each send, labels APIs distinctly, and keep
   expect(consent).not.toBeChecked();
   expect(client.sendConversationMessage).not.toHaveBeenCalled();
 });
+
+it("shows CLI readiness without enabling a group send or requiring API keys", async () => {
+  const client = display({ getGroupChatOptions: async () => ({ demo: false, live: false, providers: [], cli: {
+    state: "blocked", providers: [{ id: "codex", label: "Codex", reason: "O modo somente leitura ainda expõe recursos além do texto." }]
+  } }) });
+  const user = userEvent.setup();
+  await user.click(await screen.findByText("Chat em grupo (CLI/ACP)"));
+  expect(screen.getByText(/sem pedir chaves de API/i)).toBeVisible();
+  expect(screen.getByText(/ainda expõe recursos/i)).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Chat em grupo (APIs externas)" })).toBeNull();
+  expect(screen.queryByRole("textbox", { name: /tarefa para/i })).toBeNull();
+  expect(client.sendGroupMessage).not.toHaveBeenCalled();
+  expect(client.sendConversationMessage).not.toHaveBeenCalled();
+});

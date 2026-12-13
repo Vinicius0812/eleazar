@@ -401,6 +401,12 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
         <form className="chat-composer" onSubmit={(event) => void send(event)}>
           {recoverable && !text && !files.length && !context.references.length && <button type="button" className="text-button chat-recover"
             disabled={recovering || sending} onClick={() => void recoverDraft(recoverable)}>{recovering ? "Recuperando…" : "Recuperar última mensagem no rascunho"}</button>}
+          {general && !groupMode && groupOptions?.cli?.state === "blocked" && <details className="chat-group-cli-status">
+            <summary>Chat em grupo (CLI/ACP) <span>Em validação</span></summary>
+            <p>A proposta é usar as contas já conectadas nos CLIs, sem pedir chaves de API. Este modo ainda não envia tarefas: só será liberado com dois provedores validados sem arquivos, ferramentas ou histórico.</p>
+            <ul>{groupOptions.cli.providers.map((provider) => <li key={provider.id}><strong>{provider.label}:</strong> {provider.reason}</li>)}</ul>
+            <p>O Chat normal continua disponível e não é usado como alternativa automática.</p>
+          </details>}
           {groupMode === "live" && <p className="chat-composer-hint">A mensagem abaixo é uma nota local. Somente as tarefas de cada campo são enviadas.</p>}
           <textarea ref={textarea} aria-label="Mensagem" value={text} rows={3} maxLength={20000} disabled={sending || recovering}
             onKeyDown={(event) => {

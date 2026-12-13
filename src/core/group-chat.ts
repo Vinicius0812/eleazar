@@ -1,4 +1,14 @@
 export const groupProviders = [{ id: "claude", label: "Claude" }, { id: "codex", label: "Codex" }] as const;
+// This describes the build, not the local account or the installed CLI version.
+// A connected account must never be treated as proof of a text-only capability.
+export const groupCliReadiness = {
+  state: "blocked",
+  providers: [
+    { id: "claude", label: "Claude Code", reason: "O modo restrito ainda não passou na validação sem plugins." },
+    { id: "codex", label: "Codex", reason: "O modo somente leitura ainda expõe recursos além do texto." },
+    { id: "antigravity", label: "Antigravity", reason: "O CLI ainda não oferece uma sessão ACP verificada sem ferramentas." }
+  ]
+} as const;
 export type GroupChatMode = "demo" | "live";
 export type GroupProvider = typeof groupProviders[number]["id"];
 export type GroupChatResponder = (input: { text: string; task: string; signal: AbortSignal; onText(text: string): void }) => Promise<void>;
@@ -11,6 +21,7 @@ export function parseGroupMessage(input: unknown): { mode: GroupChatMode; text: 
     bad("O chat em grupo aceita apenas texto e atribuições.");
   }
   const mode = input.mode === undefined ? "demo" : input.mode;
+  if (mode === "cli") throw Object.assign(new Error("O grupo via CLI/ACP ainda não foi liberado. Nenhuma tarefa foi enviada."), { statusCode: 409 });
   if (mode !== "demo" && mode !== "live") bad("Modo de chat em grupo inválido.");
   if (mode === "live" ? input.confirmExternal !== true : Object.hasOwn(input, "confirmExternal")) {
     bad("Confirme o envio externo antes de usar as APIs.");

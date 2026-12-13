@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { agentImage, attachmentMetadata, parseImages, type ConversationImage } from "./conversation-attachments.js";
 import type { ChatReference } from "./chat-reference-types.js";
 import type { ProjectArea } from "./project-area.js";
-import { groupProviders, parseGroupMessage, type GroupChatResponder, type GroupProvider } from "./group-chat.js";
+import { groupCliReadiness, groupProviders, parseGroupMessage, type GroupChatResponder, type GroupProvider } from "./group-chat.js";
 
 import {
   areaChatPrompt, chatPrompt, conversationTitle, coordinatorPrompt, generalChatPrompt, isEconomicalConversationModel, modeInSpace, parseCoordinatorReply, readRedirect,
@@ -269,7 +269,7 @@ export class ConversationService {
   groupChatOptions(localLiveAccess = false) {
     const demo = Boolean(this.deps.groupDemo);
     const live = Boolean(localLiveAccess && this.deps.groupLive);
-    return { demo, live, providers: demo || live ? groupProviders : [] };
+    return { demo, live, providers: demo || live ? groupProviders : [], cli: groupCliReadiness };
   }
 
   sendGroup(conversationId: string, input: unknown, localLiveAccess = false): { user: ConversationMessage; replies: ConversationMessage[] } {

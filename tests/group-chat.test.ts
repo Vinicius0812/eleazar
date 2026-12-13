@@ -48,6 +48,7 @@ it("isolates demo replies over the local API, preserves their cursor on reconnec
     const code = await create("code");
     expect((await post(groupPath(code), input)).status).toBe(400);
     const id = await create("chat");
+    expect((await post(groupPath(id), { ...input, mode: "cli" })).status).toBe(409);
     expect((await post(groupPath(id), { ...input, images: [] })).status).toBe(400);
     expect((await post(groupPath(id), { ...input, assignments: [assignments[0], assignments[0]] })).status).toBe(400);
     expect(conversations.get(id).messages).toHaveLength(0);
@@ -99,7 +100,9 @@ it("fails closed when the demo is absent and isolates an error from its peer", a
   try {
     const disabled = new ConversationService(db, agent, deps);
     const chat = disabled.create({ space: "chat" });
-    expect(disabled.groupChatOptions()).toEqual({ demo: false, live: false, providers: [] });
+    expect(disabled.groupChatOptions()).toMatchObject({ demo: false, live: false, providers: [], cli: { state: "blocked" } });
+    expect(disabled.groupChatOptions().cli.providers.map(({ id }) => id)).toEqual(["claude", "codex", "antigravity"]);
+    expect(() => disabled.sendGroup(chat.id, { ...input, mode: "cli" }, true)).toThrow(/Nenhuma tarefa foi enviada/);
     expect(() => disabled.sendGroup(chat.id, input)).toThrow(/não está habilitado/);
     expect(disabled.get(chat.id).messages).toEqual([]);
     const enabled = new ConversationService(db, agent, { ...deps, groupDemo: {

@@ -7,6 +7,11 @@
 }
 .chat-composer textarea:focus-visible { outline-offset: -2px; }
 .chat-composer-hint { margin: 0; padding-inline: 4px; color: var(--text-muted); font-size: var(--type-meta); line-height: 1.4; }
+.chat-group-cli-status { min-width: 0; padding: 6px 8px; font-size: var(--type-meta); line-height: 1.5; color: var(--text-muted); }
+.chat-group-cli-status > summary { width: fit-content; cursor: pointer; color: var(--text); font-weight: 600; }
+.chat-group-cli-status > summary > span { color: var(--text-muted); margin-inline-start: 5px; font-weight: 400; }
+.chat-group-cli-status > :is(p, ul) { margin: 6px 0 0; }
+.chat-group-cli-status > ul { padding-inline-start: 18px; }
 /* Project of the conversation: a chip next to the references button. */
 .chat-project-chip { max-width: min(100%, 260px); }
 .chat-project-chip .select-trigger, .chat-project-chip.is-locked { max-width: 100%; }

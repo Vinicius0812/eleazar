@@ -33,7 +33,13 @@ npm run control-room
 
 **Onde os arquivos mudam?** Por padrão, o painel usa uma cópia separada (uma *worktree*) para tarefas cujas pastas são repositórios Git. Essa cópia parte do último commit e não inclui suas alterações não commitadas. Em pastas comuns, o agente trabalha nos arquivos originais. Confira esse modo na página do projeto antes de executar. Commit, push e abertura de PR pelo painel têm uma etapa explícita de revisão e aprovação.
 
-## Chat em grupo (demonstração local)
+## Chat em grupo
+
+A integração principal do grupo deve usar as contas que o usuário já conectou aos CLIs, via ACP quando compatível, sem pedir chaves de API. A aba **Chat → Chat em grupo (CLI/ACP)** mostra o estado dessa integração. O modo permanece fechado para envios até termos dois provedores com uma sessão de texto validada, sem acesso a arquivos, ferramentas, plugins ou histórico do projeto. Estar conectado no CLI não libera o grupo.
+
+Não há fallback para as APIs externas nem para o Chat normal. O uso dos CLIs e o login nas outras funções do Eleazar não mudam. Veja os [critérios e limites da validação](docs/chat-em-grupo-cli.md).
+
+### Demonstração local
 
 Para experimentar a divisão manual de duas tarefas sem usar modelos reais, inicie o Control Room no PowerShell assim:
 
@@ -46,7 +52,7 @@ Na aba **Chat**, escolha **Chat em grupo (demonstração)**. Escreva a mensagem 
 
 ### Provedores reais por API (piloto separado, desabilitado por padrão)
 
-O modo **Chat em grupo (APIs externas)** usa [OpenAI Responses](https://developers.openai.com/api/reference/resources/responses/methods/create) e [Anthropic Messages](https://platform.claude.com/docs/en/api/messages/create), não os CLIs ou o saldo incluído em suas assinaturas. As APIs exigem chaves próprias e podem cobrar separadamente. Não há opção para criar uma conta, fazer login ou comprar créditos pelo Eleazar.
+Este modo é um experimento separado, não um requisito para usar o Eleazar ou para conectar as contas dos CLIs. O modo **Chat em grupo (APIs externas)** usa [OpenAI Responses](https://developers.openai.com/api/reference/resources/responses/methods/create) e [Anthropic Messages](https://platform.claude.com/docs/en/api/messages/create), não os CLIs ou o saldo incluído em suas assinaturas. As APIs exigem chaves próprias e podem cobrar separadamente. Não há opção para criar uma conta, fazer login ou comprar créditos pelo Eleazar.
 
 No PowerShell 7, em um terminal local e separado dos projetos, configure as variáveis do grupo. Digite as chaves sem as colocar no comando, em arquivos ou em commits:
 

@@ -150,7 +150,12 @@ export interface ConversationMessage { id: string; conversationId: string; role:
 export type GroupChatMode = "demo" | "live";
 export type GroupProvider = "claude" | "codex";
 export interface GroupAssignment { provider: GroupProvider; task: string; }
-export interface GroupChatOptions { demo: boolean; live: boolean; providers: Array<{ id: GroupProvider; label: string }>; }
+export interface GroupChatOptions {
+  demo: boolean;
+  live: boolean;
+  providers: Array<{ id: GroupProvider; label: string }>;
+  cli?: { state: "blocked"; providers: ReadonlyArray<{ id: string; label: string; reason: string }> };
+}
 export interface ConversationDetail { conversation: Conversation; messages: ConversationMessage[]; active: boolean; lastEventId: string | null; }
 export interface ConversationEvent { conversationId: string; sequence: number; id: string; kind: "message" | "chunk" | "updated"; payload: { message?: ConversationMessage; messageId?: string; text?: string }; createdAt: string; }
 export interface ConversationStreamOptions { afterId?: string | undefined; signal: AbortSignal; onEvent(event: ConversationEvent): void; }
