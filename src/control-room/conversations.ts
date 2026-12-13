@@ -13,10 +13,11 @@ import { ProjectAreas } from "./project-areas.js";
  * Host wiring of the main chat: the catalog the coordinator may choose from (registered projects and
  * the enabled implementer agents) and the folders a read-only chat may read.
  */
-export function createConversationService(store: ConversationStore, service: ControlRoomService, registry: ProviderRegistry, agent: ConversationAgent, executor?: ControlRoomTaskExecutor, groupDemo?: ConversationServiceDeps["groupDemo"]): ConversationService {
+export function createConversationService(store: ConversationStore, service: ControlRoomService, registry: ProviderRegistry, agent: ConversationAgent, executor?: ControlRoomTaskExecutor, groupDemo?: ConversationServiceDeps["groupDemo"], groupLive?: ConversationServiceDeps["groupLive"]): ConversationService {
   return new ConversationService(store, agent, {
     catalog: () => conversationCatalog(service, registry),
     ...(groupDemo ? { groupDemo } : {}),
+    ...(groupLive ? { groupLive } : {}),
     codeModel: () => registry.preferences("claude").defaultModel,
     workspace: (projectId) => conversationWorkspace(service, projectId),
     areas: new ProjectAreas(service),

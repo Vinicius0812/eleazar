@@ -9,6 +9,7 @@ export interface ManagedCommand {
   /** Fixed arguments; nothing user-provided is interpolated. */
   args: string[];
   cwd: string;
+  env?: NodeJS.ProcessEnv;
 }
 
 export interface SignalSource {
@@ -85,7 +86,7 @@ export function superviseProcesses(options: SupervisorOptions): Promise<number> 
     for (const spec of options.commands) {
       let child: ChildProcess;
       try {
-        child = launch(spec.command, spec.args, { cwd: spec.cwd, stdio: options.stdio ?? "inherit", shell: false, windowsHide: true, detached: isolated });
+        child = launch(spec.command, spec.args, { cwd: spec.cwd, ...(spec.env ? { env: spec.env } : {}), stdio: options.stdio ?? "inherit", shell: false, windowsHide: true, detached: isolated });
       } catch (error) {
         void stop(1, `${spec.name} nao pode ser iniciado: ${error instanceof Error ? error.message : String(error)}`);
         return;

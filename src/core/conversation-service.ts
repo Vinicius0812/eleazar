@@ -30,6 +30,7 @@ export interface ConversationServiceDeps {
   codeModel?(): string | null;
   /** Explicit opt-in. These responders may never read files or use tools. */
   groupDemo?: Readonly<Record<GroupProvider, GroupChatResponder>>;
+  groupLive?: Readonly<Record<GroupProvider, GroupChatResponder>>;
   groupReplyTimeoutMs?: number;
 }
 
@@ -265,25 +266,28 @@ export class ConversationService {
     for (const controller of group?.values() ?? []) controller.abort();
   }
 
-  groupChatOptions() {
-    return { demo: Boolean(this.deps.groupDemo), providers: this.deps.groupDemo ? groupProviders : [] };
+  groupChatOptions(localLiveAccess = false) {
+    const demo = Boolean(this.deps.groupDemo);
+    const live = Boolean(localLiveAccess && this.deps.groupLive);
+    return { demo, live, providers: demo || live ? groupProviders : [] };
   }
 
-  sendGroup(conversationId: string, input: unknown): { user: ConversationMessage; replies: ConversationMessage[] } {
+  sendGroup(conversationId: string, input: unknown, localLiveAccess = false): { user: ConversationMessage; replies: ConversationMessage[] } {
     const conversation = this.#require(conversationId);
-    const agents = this.deps.groupDemo;
-    if (!agents) throw failure("O chat em grupo em demonstração não está habilitado.", 409);
+    const { mode, text, assignments } = parseGroupMessage(input);
+    if (mode === "live" && !localLiveAccess) throw failure("Use a interface local direta para enviar às APIs.", 403);
+    const agents = mode === "live" ? this.deps.groupLive : this.deps.groupDemo;
+    if (!agents) throw failure("Este modo de chat em grupo não está habilitado.", 409);
     if (conversation.space !== "chat" || conversation.projectId !== null || conversation.areaId !== undefined) {
       throw failure("O chat em grupo só aceita texto no espaço Chat, sem projeto nem área.", 400);
     }
-    const { text, assignments } = parseGroupMessage(input);
     if (this.isActive(conversationId)) throw failure("Aguarde a resposta anterior terminar.", 409);
     const first = !this.store.listConversationMessages(conversationId).length;
-    const display = [text, ...assignments.map(({ provider, task }) => `${groupProviders.find((item) => item.id === provider)!.label}: ${task}`)].join("\n\n");
+    const display = [text, ...assignments.map(({ provider, task }) => `${mode === "live" ? (provider === "codex" ? "OpenAI API" : "Anthropic API") : groupProviders.find((item) => item.id === provider)!.label}: ${task}`)].join("\n\n");
     const user = { ...this.#message(conversationId, "user", "general", display, "done"), contextRequiresReview: true };
     const active = new Map<string, AbortController>();
     const runs = assignments.map(({ provider, task }) => {
-      const reply = { ...this.#message(conversationId, "assistant", "general", "", "streaming"), provider: `${provider}-demo`, contextRequiresReview: true };
+      const reply = { ...this.#message(conversationId, "assistant", "general", "", "streaming"), provider: `${provider}-${mode === "live" ? "api" : "demo"}`, contextRequiresReview: true };
       const controller = new AbortController();
       active.set(reply.id, controller);
       return { reply, controller, task, provider };
@@ -295,7 +299,7 @@ export class ConversationService {
     this.#emit(conversationId, "message", { message: user });
     for (const { reply } of runs) this.#emit(conversationId, "message", { message: reply });
     for (const { reply, controller, task, provider } of runs) {
-      void this.#answerGroup(reply, controller, agents[provider], { text, task }, active);
+      void this.#answerGroup(reply, controller, agents[provider], { text: mode === "live" ? "" : text, task }, active);
     }
     return { user, replies: runs.map(({ reply }) => reply) };
   }

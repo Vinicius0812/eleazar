@@ -44,6 +44,25 @@ npm run control-room
 
 Na aba **Chat**, escolha **Chat em grupo (demonstração)**. Escreva a mensagem comum e uma tarefa diferente para cada participante. As duas respostas simuladas aparecem separadas e podem ser interrompidas individualmente. A demonstração não envia mensagens ao Claude ou ao Codex, não usa cota, não lê arquivos e não executa comandos. As respostas só mostram a tarefa recebida; o modo fica desabilitado sem a variável. O chat normal permanece disponível.
 
+### Provedores reais por API (piloto separado, desabilitado por padrão)
+
+O modo **Chat em grupo (APIs externas)** usa [OpenAI Responses](https://developers.openai.com/api/reference/resources/responses/methods/create) e [Anthropic Messages](https://platform.claude.com/docs/en/api/messages/create), não os CLIs ou o saldo incluído em suas assinaturas. As APIs exigem chaves próprias e podem cobrar separadamente. Não há opção para criar uma conta, fazer login ou comprar créditos pelo Eleazar.
+
+No PowerShell 7, em um terminal local e separado dos projetos, configure as variáveis do grupo. Digite as chaves sem as colocar no comando, em arquivos ou em commits:
+
+```powershell
+$env:ELEAZAR_GROUP_CHAT_OPENAI_API_KEY = Read-Host -MaskInput "Chave de API OpenAI para o grupo"
+$env:ELEAZAR_GROUP_CHAT_ANTHROPIC_API_KEY = Read-Host -MaskInput "Chave de API Anthropic para o grupo"
+$env:ELEAZAR_GROUP_CHAT_OPENAI_MODEL = Read-Host "Identificador de modelo OpenAI com saída textual"
+$env:ELEAZAR_GROUP_CHAT_ANTHROPIC_MODEL = Read-Host "Identificador de modelo Anthropic com saída textual"
+$env:ELEAZAR_GROUP_CHAT_LIVE = "1"
+npm run control-room
+```
+
+Abra o painel diretamente em [127.0.0.1:5173](http://127.0.0.1:5173), na mesma máquina, sem proxy, túnel ou acesso remoto. Na aba **Chat**, selecione **Chat em grupo (APIs externas)**, escreva uma tarefa para cada provedor e confirme o envio. Cada API recebe somente a tarefa que lhe foi atribuída; a mensagem principal é uma nota local. Nenhum histórico, resposta de outro provedor, arquivo, ferramenta ou configuração do CLI é incluído. Respostas não textuais não são aceitas. O cancelamento interrompe a espera local, mas não garante que um provedor reverta processamento ou cobrança já iniciados. As políticas de tratamento de dados de cada provedor continuam aplicáveis.
+
+Sem as quatro configurações e o opt-in explícito, o modo real não fica disponível. A demonstração continua separada e não há troca automática de modo ou de provedor. Ao terminar, feche o terminal usado para configurar as chaves.
+
 ## Use pelo terminal
 
 Para experimentar **só o CLI**, basta instalar as dependências da raiz com `npm ci`; não é preciso iniciar o Control Room.

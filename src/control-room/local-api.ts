@@ -529,7 +529,7 @@ async function routeConversations(conversations: ConversationService | undefined
     return true;
   }
   if (method === "GET" && url.pathname === "/api/control-room/conversation-spaces/group-chat") {
-    json(response, 200, conversations.groupChatOptions());
+    json(response, 200, conversations.groupChatOptions(isDirectGroupUi(request)));
     return true;
   }
   const spaceSettings = /^\/api\/control-room\/conversation-spaces\/([^/]+)\/settings$/.exec(url.pathname);
@@ -569,8 +569,8 @@ async function routeConversations(conversations: ConversationService | undefined
   if (method === "GET" && !action && !match[3] && !match[4]) { json(response, 200, conversations.get(id)); return true; }
   if (method === "GET" && action === "events") { streamConversationEvents(conversations, id, request, response); return true; }
   if (method !== "POST") { json(response, 404, { error: "Rota nao encontrada." }); return true; }
-  const body = await readBody(request, action === "messages/context" ? maxMessageBodyBytes : undefined);
-  if (action === "messages/group") { json(response, 202, conversations.sendGroup(id, body)); return true; }
+  const body = await readBody(request, action === "messages/context" ? maxMessageBodyBytes : action === "messages/group" ? 150_000 : undefined);
+  if (action === "messages/group") { json(response, 202, conversations.sendGroup(id, body, isDirectGroupUi(request))); return true; }
   if (action === "messages" || action === "messages/context") {
     const mode = body.mode === undefined ? conversations.defaultMode(id) : body.mode;
     if (!conversationModes.includes(mode as ConversationMode)) throw new Error("Modo de conversa invalido.");
@@ -849,6 +849,16 @@ function assertSafeLocalRequest(request: IncomingMessage): void {
     (error as Error & { statusCode?: number }).statusCode = 403;
     throw error;
   }
+}
+
+/** Live group requests must come from the direct loopback browser UI, never a forwarded UI. */
+function isDirectGroupUi(request: IncomingMessage): boolean {
+  const origin = request.headers.origin;
+  const host = loopbackHost(request.headers.host);
+  if (!origin || !uiOrigins.has(origin) || !host || Number(host.port || "80") !== request.socket.localPort ||
+      !isLoopbackAddress(request.socket.localAddress) || request.headers["sec-fetch-mode"] !== "cors" ||
+      request.headers["sec-fetch-site"] !== "same-site") return false;
+  return !Object.keys(request.headers).some((name) => name === "forwarded" || name === "via" || name.startsWith("x-forwarded-"));
 }
 
 function assertJsonMutation(request: IncomingMessage): void {

@@ -99,7 +99,7 @@ it("fails closed when the demo is absent and isolates an error from its peer", a
   try {
     const disabled = new ConversationService(db, agent, deps);
     const chat = disabled.create({ space: "chat" });
-    expect(disabled.groupChatOptions()).toEqual({ demo: false, providers: [] });
+    expect(disabled.groupChatOptions()).toEqual({ demo: false, live: false, providers: [] });
     expect(() => disabled.sendGroup(chat.id, input)).toThrow(/não está habilitado/);
     expect(disabled.get(chat.id).messages).toEqual([]);
     const enabled = new ConversationService(db, agent, { ...deps, groupDemo: {

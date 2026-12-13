@@ -159,3 +159,16 @@ describe("HTTP Control Room client", () => {
     expect(fetch).toHaveBeenNthCalledWith(2, expect.stringContaining("/tasks"), expect.objectContaining({ body: expect.stringContaining("directoryIds") }));
   });
 });
+
+it("never forwards live assignments to a remote Control Room address", async () => {
+  const fetchMock = vi.fn(async () => Response.json({ live: true, demo: false, providers: [] }));
+  vi.stubGlobal("fetch", fetchMock);
+  try {
+    const client = createHttpControlRoomClient("https://public.example/api/control-room");
+    await expect(client.getGroupChatOptions!()).resolves.toMatchObject({ live: false });
+    await expect(client.sendGroupMessage!("group", "nota", [
+      { provider: "claude", task: "A" }, { provider: "codex", task: "B" }
+    ], { mode: "live", confirmExternal: true })).rejects.toThrow(/local direto/);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  } finally { vi.unstubAllGlobals(); }
+});

@@ -18,7 +18,7 @@ import { ComposerPopover } from "./ComposerPopover.js";
 import { submitOnShortcut } from "./TaskComposer.js";
 import { placeTask } from "../services/board.js";
 import { taskStatusLabel } from "../services/labels.js";
-import type { ControlRoomClient, Conversation, ConversationMessage, ConversationMode, ConversationSendContext, ConversationSpace, ConversationSpaceSettings, GroupChatOptions, GroupProvider, Project, ProjectArea, ProviderStatus, Run, Task, TaskOutboundAction, TaskProposal, TaskPullRequest } from "../services/contracts.js";
+import type { ControlRoomClient, Conversation, ConversationMessage, ConversationMode, ConversationSendContext, ConversationSpace, ConversationSpaceSettings, GroupChatMode, GroupChatOptions, GroupProvider, Project, ProjectArea, ProviderStatus, Run, Task, TaskOutboundAction, TaskProposal, TaskPullRequest } from "../services/contracts.js";
 
 /** `#/chat` (new conversation) or `#/chat/:id`; the start page `#/` is the chat too. */
 export function chatRoute(hash: string): { conversationId: string | null; space?: ConversationSpace } | null {
@@ -39,6 +39,7 @@ export function preferredChatHash(): string {
 type ImageDelivery = { imageIds: string[]; provider: string };
 type DraftContext = { key: string; files: File[]; references: ChatReference[]; projectId: string | null };
 const emptyAssignments = { claude: "", codex: "" };
+function isGroupReply(provider?: string) { return provider === "claude-demo" || provider === "codex-demo" || provider === "claude-api" || provider === "codex-api"; }
 const draftKey = (conversationId: string | null, projectId: string | null, space: ConversationSpace, areaId: string | null) =>
   `eleazar.chatDraft:${JSON.stringify(areaId ? [projectId, conversationId, areaId] : space === "chat" ? [projectId, conversationId, space] : [projectId, conversationId])}`;
 function readDraft(key: string): string {
@@ -86,16 +87,22 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
   const knownSpace = !conversationId || Boolean(current);
   const general = space === "chat";
   const [groupOptions, setGroupOptions] = useState<GroupChatOptions | null>(null);
-  const [groupSelection, setGroupSelection] = useState<{ key: string; enabled: boolean } | null>(null);
+  const [groupSelection, setGroupSelection] = useState<{ key: string; mode: GroupChatMode | null } | null>(null);
+  const [externalConsent, setExternalConsent] = useState(false);
   const [assignments, setAssignments] = useState<Record<GroupProvider, string>>(emptyAssignments);
   const query = new URLSearchParams(window.location.hash.split("?")[1]);
   const draftProject = !conversationId && !general ? query.get("project") : null;
   const areaId = general ? null : conversationId ? current?.areaId ?? null : query.get("area");
   const key = draftKey(conversationId, projectId ?? (areaId ? current?.projectId ?? draftProject : null), space, areaId);
-  const existingDemo = chat.messages.some((message) => message.provider === "claude-demo" || message.provider === "codex-demo");
-  const groupMode = general && (groupSelection?.key === key ? groupSelection.enabled : existingDemo);
-  const groupAvailable = Boolean(general && client.sendGroupMessage && groupOptions?.demo && groupOptions.providers.length === 2);
-  const groupBlocked = groupMode && (!groupAvailable || !assignments.claude.trim() || !assignments.codex.trim());
+  const newestGroupReply = [...chat.messages].reverse().find((message) => isGroupReply(message.provider));
+  const previousMode = newestGroupReply?.provider?.endsWith("-api") ? "live" : newestGroupReply ? "demo" : null;
+  const groupMode = general ? (groupSelection?.key === key ? groupSelection.mode : previousMode) : null;
+  const groupAvailable = Boolean(general && client.sendGroupMessage && groupOptions?.providers.length === 2);
+  const demoAvailable = Boolean(groupAvailable && groupOptions?.demo);
+  const liveAvailable = Boolean(groupAvailable && groupOptions?.live);
+  const selectedGroupAvailable = groupMode === "live" ? liveAvailable : demoAvailable;
+  const groupBlocked = Boolean(groupMode && (!selectedGroupAvailable || !assignments.claude.trim() || !assignments.codex.trim() ||
+    (groupMode === "live" && !externalConsent)));
   const [draft, setDraft] = useState(() => ({ key, text: readDraft(key) }));
   const text = draft.key === key ? draft.text : readDraft(key);
   const [draftContexts, setDraftContexts] = useState<DraftContext[]>([]);
@@ -157,7 +164,7 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
     if (general && knownSpace) void client.getGroupChatOptions?.().then((options) => { if (alive) setGroupOptions(options); }).catch(() => { if (alive) setGroupOptions(null); });
     return () => { alive = false; };
   }, [client, general, knownSpace]);
-  useEffect(() => { setAssignments(emptyAssignments); }, [key]);
+  useEffect(() => { setAssignments(emptyAssignments); setExternalConsent(false); }, [key]);
   useEffect(() => { end.current?.scrollIntoView?.({ block: "end" }); }, [chat.messages.length, chat.active]);
   useEffect(() => { setMention(null); setBrief(null); setIncludeAreaContents(false); setAttachmentError(""); setToolbarPanel(null); }, [key]);
   useEffect(() => {
@@ -210,6 +217,7 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
   const permissions = usePendingPermissions(client, chatFacts.runs.filter((run) => taskIds.has(run.taskId)), chatFacts.tasks, 3_000, permissionVersion);
 
   function updateText(value: string) {
+    setExternalConsent(false);
     setDraft({ key, text: value });
     saveDraft(key, value);
   }
@@ -254,8 +262,13 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
         }
       }
       if (groupMode) {
-        if (!client.sendGroupMessage || !groupAvailable) throw new Error("Demonstração indisponível. Nada foi enviado.");
-        await client.sendGroupMessage(id, message, groupOptions!.providers.map(({ id: provider }) => ({ provider, task: assignments[provider].trim() })));
+        if (!client.sendGroupMessage || !selectedGroupAvailable) throw new Error("Modo de grupo indisponível. Nada foi enviado.");
+        const tasks = groupOptions!.providers.map(({ id: provider }) => ({ provider, task: assignments[provider].trim() }));
+        if (groupMode === "live") {
+          if (!externalConsent) throw new Error("Confirme o envio às APIs ou selecione a demonstração.");
+          setExternalConsent(false);
+          await client.sendGroupMessage(id, message, tasks, { mode: "live", confirmExternal: true });
+        } else await client.sendGroupMessage(id, message, tasks);
       } else {
         const extra: ConversationSendContext = {};
         if (!areaId && files.length) extra.images = await Promise.all(files.map(readChatImage));
@@ -388,6 +401,7 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
         <form className="chat-composer" onSubmit={(event) => void send(event)}>
           {recoverable && !text && !files.length && !context.references.length && <button type="button" className="text-button chat-recover"
             disabled={recovering || sending} onClick={() => void recoverDraft(recoverable)}>{recovering ? "Recuperando…" : "Recuperar última mensagem no rascunho"}</button>}
+          {groupMode === "live" && <p className="chat-composer-hint">A mensagem abaixo é uma nota local. Somente as tarefas de cada campo são enviadas.</p>}
           <textarea ref={textarea} aria-label="Mensagem" value={text} rows={3} maxLength={20000} disabled={sending || recovering}
             onKeyDown={(event) => {
               if (event.key === "Escape" && mention) { event.preventDefault(); setMention(null); return; }
@@ -406,12 +420,20 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
             }}
             placeholder={general ? "Escreva sua mensagem…" : areaId ? (mode === "chat" ? "O que você quer entender nesta Área?" : "O que você quer mudar nesta Área?") : mode === "chat" ? "O que você quer entender sobre o projeto?" : "O que você quer mudar?"} />
           {groupMode && <fieldset className="chat-group-assignments">
-            <legend>Divida a mensagem entre os participantes simulados</legend>
-            <label>Para Claude<textarea aria-label="Tarefa para Claude" disabled={sending || chat.active} rows={2} maxLength={2000}
-              value={assignments.claude} onChange={(event) => setAssignments((previous) => ({ ...previous, claude: event.target.value }))} /></label>
-            <label>Para Codex<textarea aria-label="Tarefa para Codex" disabled={sending || chat.active} rows={2} maxLength={2000}
-              value={assignments.codex} onChange={(event) => setAssignments((previous) => ({ ...previous, codex: event.target.value }))} /></label>
+            <legend>{groupMode === "live" ? "Divida as tarefas entre as APIs externas" : "Divida a mensagem entre os participantes simulados"}</legend>
+            {(["claude", "codex"] as const).map((provider) => {
+              const label = groupMode === "live" ? (provider === "claude" ? "Anthropic API" : "OpenAI API") : (provider === "claude" ? "Claude" : "Codex");
+              return <label key={provider}>Para {label}<textarea aria-label={`Tarefa para ${label}`} disabled={sending || chat.active} rows={2} maxLength={2000}
+                value={assignments[provider]} onChange={(event) => {
+                  setExternalConsent(false);
+                  setAssignments((previous) => ({ ...previous, [provider]: event.target.value }));
+                }} /></label>;
+            })}
           </fieldset>}
+          {groupMode === "live" && <label className="chat-area-context">
+            <input type="checkbox" checked={externalConsent} disabled={sending || chat.active || !liveAvailable ||
+              !assignments.claude.trim() || !assignments.codex.trim()} onChange={(event) => setExternalConsent(event.target.checked)} /> Confirmo o envio das tarefas à OpenAI e à Anthropic pelas APIs. Pode haver cobrança separada das assinaturas dos CLIs.
+          </label>}
           {files.length > 0 && <ul className="chat-image-list" aria-label="Imagens para enviar">{files.map((file, index) =>
             <ChatImagePreview key={`${index}-${file.name}-${file.lastModified}`} file={file} disabled={sending} onRemove={() => {
               setDraftContext({ ...context, files: files.filter((_, i) => i !== index) });
@@ -426,10 +448,18 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
           {pinned && !areaId && <ProjectBriefPicker key={pinned.id} client={client} projectId={pinned.id} selection={brief} onSelectionChange={setBrief} />}
           {!general && (!areaId || area) && <ChatReferenceChips value={context.references} onChange={(references) => setDraftContext({ ...context, references })} />}
           <div className="chat-composer-footer">
-            {(groupAvailable || groupMode) && <button type="button" aria-pressed={groupMode} className="secondary" disabled={sending || chat.active || files.length > 0}
-              onClick={() => { setGroupSelection({ key, enabled: !groupMode }); setAttachmentError(""); }}>
-              {groupMode ? "Para: Claude e Codex (simulados)" : "Chat em grupo (demonstração)"}
-            </button>}
+            {((demoAvailable || groupMode === "demo") || (liveAvailable || groupMode === "live")) && (
+              <>
+                {(demoAvailable || groupMode === "demo") && <button type="button" aria-pressed={groupMode === "demo"} className="secondary" disabled={sending || chat.active || files.length > 0}
+                  onClick={() => { setGroupSelection({ key, mode: groupMode === "demo" ? null : "demo" }); setAttachmentError(""); setAssignments(emptyAssignments); setExternalConsent(false); }}>
+                  {groupMode === "demo" ? "Para: Claude e Codex (simulados)" : "Chat em grupo (demonstração)"}
+                </button>}
+                {(liveAvailable || groupMode === "live") && <button type="button" aria-pressed={groupMode === "live"} className="secondary" disabled={sending || chat.active || files.length > 0}
+                  onClick={() => { setGroupSelection({ key, mode: groupMode === "live" ? null : "live" }); setAttachmentError(""); setAssignments(emptyAssignments); setExternalConsent(false); }}>
+                  {groupMode === "live" ? "Para: OpenAI e Anthropic (APIs)" : "Chat em grupo (APIs externas)"}
+                </button>}
+              </>
+            )}
             {general ? (!groupMode && <button type="button" className="secondary" onClick={() => fileInput.current?.click()}>Anexar imagem</button>) : <>
               {(!areaId || area) && <ChatReferences separateChips key={key} client={client} project={pinned ?? null} area={area} value={context.references} onChange={(references) => setDraftContext({ ...context, references })} query={mention?.query ?? null}
                 onMentionDismiss={(selected) => {
@@ -482,7 +512,8 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
               </button>}
           </div>
           {settingsError && !groupMode && <p role="alert" className="chat-composer-hint">{settingsError}</p>}
-          {groupMode && <p className="chat-composer-hint">Demonstração local: nenhum modelo recebe dados e nenhum arquivo ou comando é acessado.{!groupAvailable && " O piloto não está habilitado neste servidor."}</p>}
+          {groupMode === "demo" && <p className="chat-composer-hint">Demonstração local: nenhum modelo recebe dados e nenhum arquivo ou comando é acessado.{!demoAvailable && " O piloto não está habilitado neste servidor."}</p>}
+          {groupMode === "live" && <p className="chat-composer-hint">Sem histórico, arquivos ou ferramentas. Parar não desfaz um pedido já recebido pelo provedor.{!liveAvailable && " As APIs só estão disponíveis no painel local quando configuradas."}</p>}
           {general && !groupMode && !settingsError && settingsReady && chatBlocked && <p className="chat-composer-hint">Selecione um Haiku anunciado pelo Claude Code para conversar.</p>}
           {areaBlocked && <p role="status" className="chat-composer-hint">{scoped.loading ? "Carregando a Área…" : scoped.error || "A Área está indisponível. Nenhuma mensagem será enviada ao projeto inteiro."}</p>}
           {!areaBlocked && scoped.error && <p role="status" className="chat-composer-hint">{scoped.error}</p>}
@@ -569,12 +600,13 @@ function ChatMessage({ message, facts, busy, permissions, area, client, reloadAr
     );
   }
   const demoLabel = message.provider === "claude-demo" ? "Claude" : message.provider === "codex-demo" ? "Codex" : null;
-  const who = demoLabel ? `${demoLabel} (simulado)` : message.mode === "coordinator" ? "Coordenador" : "Assistente";
+  const apiLabel = message.provider === "claude-api" ? "Anthropic API (Claude)" : message.provider === "codex-api" ? "OpenAI API" : null;
+  const who = apiLabel ?? (demoLabel ? `${demoLabel} (simulado)` : message.mode === "coordinator" ? "Coordenador" : "Assistente");
   const sources = facts.tasks.filter((task) => message.briefSourceTaskIds?.includes(task.id));
   return (
     <article className={`chat-message from-agent mode-${message.mode}`} aria-label={`Resposta do ${who.toLocaleLowerCase()}`}>
       <span className="chat-author"><Bot size={14} aria-hidden="true" /> {who}</span>
-      {message.content && <AgentMarkdown>{message.content}</AgentMarkdown>}
+      {message.content && (apiLabel ? <p className="task-request-text">{message.content}</p> : <AgentMarkdown>{message.content}</AgentMarkdown>)}
       {message.model && <p className="chat-note">{message.model}{message.usage?.total !== undefined && ` · ${message.usage.total.toLocaleString("pt-BR")} tokens`}</p>}
       {sources.length > 0 && message.status === "done" && <details>
         <summary>Tarefas ligadas à memória usada</summary>
@@ -583,7 +615,7 @@ function ChatMessage({ message, facts, busy, permissions, area, client, reloadAr
       {message.status === "streaming" && <p className="chat-note" role="status">{message.mode === "coordinator" ? "Montando as propostas…" : message.mode === "chat" && !message.content ? "Lendo e pensando…" : "Escrevendo…"}</p>}
       {message.status === "failed" && <div className="task-failure" role="alert"><strong>A resposta não terminou</strong><p>{message.error ?? "O agente não respondeu."}</p></div>}
       {message.status === "cancelled" && <p className="chat-note">Resposta interrompida.</p>}
-      {demoLabel && message.status === "streaming" && onCancel && <button type="button" className="text-button" onClick={onCancel}>Parar resposta de {demoLabel}</button>}
+      {(apiLabel || demoLabel) && message.status === "streaming" && onCancel && <button type="button" className="text-button" onClick={onCancel}>Parar resposta de {apiLabel ?? demoLabel}</button>}
       {message.kind === "redirect" && !keptChatting && (
         <div className="chat-card redirect-card" role="group" aria-label="Levar ao coordenador">
           <strong>Isso precisa de um agente trabalhando</strong>

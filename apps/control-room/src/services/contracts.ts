@@ -147,9 +147,10 @@ export interface ConversationSendContext {
 }
 export interface TaskProposal { areaId?: string; id: string; projectId: string; targetDirectoryId: string; directoryIds: string[]; title: string; prompt: string; agent: string; status: "proposed" | "executed" | "dismissed"; taskId: string | null; attachments?: ConversationAttachment[]; references?: import("./chat-reference-types.js").ChatReference[]; }
 export interface ConversationMessage { id: string; conversationId: string; role: "user" | "assistant"; mode: ConversationMode; kind: "text" | "proposals" | "redirect"; content: string; proposals: TaskProposal[]; status: "streaming" | "done" | "failed" | "cancelled"; error: string | null; createdAt: string; updatedAt: string; attachments?: ConversationAttachment[]; references?: import("./chat-reference-types.js").ChatReference[]; briefSourceTaskIds?: string[]; model?: string; provider?: string; usage?: TokenUsage; }
+export type GroupChatMode = "demo" | "live";
 export type GroupProvider = "claude" | "codex";
 export interface GroupAssignment { provider: GroupProvider; task: string; }
-export interface GroupChatOptions { demo: boolean; providers: Array<{ id: GroupProvider; label: string }>; }
+export interface GroupChatOptions { demo: boolean; live: boolean; providers: Array<{ id: GroupProvider; label: string }>; }
 export interface ConversationDetail { conversation: Conversation; messages: ConversationMessage[]; active: boolean; lastEventId: string | null; }
 export interface ConversationEvent { conversationId: string; sequence: number; id: string; kind: "message" | "chunk" | "updated"; payload: { message?: ConversationMessage; messageId?: string; text?: string }; createdAt: string; }
 export interface ConversationStreamOptions { afterId?: string | undefined; signal: AbortSignal; onEvent(event: ConversationEvent): void; }
@@ -170,7 +171,7 @@ export interface ControlRoomClient {
   /** Resolves when the stream ends; rejects on network/HTTP failure or abort. */
   streamConversationEvents(conversationId: string, options: ConversationStreamOptions): Promise<void>;
   getGroupChatOptions?(): Promise<GroupChatOptions>;
-  sendGroupMessage?(conversationId: string, text: string, assignments: GroupAssignment[]): Promise<void>;
+  sendGroupMessage?(conversationId: string, text: string, assignments: GroupAssignment[], confirmation?: { mode: "live"; confirmExternal: true }): Promise<void>;
   cancelConversation(conversationId: string, messageId?: string): Promise<void>;
   deleteConversation(conversationId: string): Promise<void>;
   /** Sends the request behind a redirect card to the coordinator, with the conversation as context. */

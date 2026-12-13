@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 
+import { scrubGroupApiKeys } from "../adapters/group-chat-http.js";
 import type { ManagedCommand } from "./dev-supervisor.js";
 
 /**
@@ -15,8 +16,10 @@ export function resolveDevCommands(root: string): ManagedCommand[] {
   const tsxCli = createRequire(join(root, "package.json")).resolve("tsx/cli");
   const vitePackage = createRequire(join(uiRoot, "package.json")).resolve("vite/package.json");
   const viteBin = (JSON.parse(readFileSync(vitePackage, "utf8")) as { bin: { vite: string } }).bin.vite;
+  const uiEnv = { ...process.env };
+  scrubGroupApiKeys(uiEnv);
   return [
     { name: "API", command: process.execPath, args: [tsxCli, "src/control-room/serve.ts"], cwd: root },
-    { name: "Vite", command: process.execPath, args: [join(dirname(vitePackage), viteBin), "--host", "127.0.0.1", "--port", "5173", "--strictPort"], cwd: uiRoot }
+    { name: "Vite", command: process.execPath, args: [join(dirname(vitePackage), viteBin), "--host", "127.0.0.1", "--port", "5173", "--strictPort"], cwd: uiRoot, env: uiEnv }
   ];
 }

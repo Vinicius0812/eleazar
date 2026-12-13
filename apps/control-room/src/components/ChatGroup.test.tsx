@@ -15,7 +15,7 @@ function display(extra: Partial<ControlRoomClient> = {}) {
     getConversation: vi.fn(async () => ({ conversation, messages: [], active: false, lastEventId: null })),
     streamConversationEvents: vi.fn(() => new Promise<void>(() => undefined)),
     getConversationSpaceSettings: vi.fn(async () => ({ space: "chat", model: null, defaultMode: "general", activeModel: null, models: [] })),
-    getGroupChatOptions: vi.fn(async () => ({ demo: true, providers: [{ id: "claude", label: "Claude" }, { id: "codex", label: "Codex" }] })),
+    getGroupChatOptions: vi.fn(async () => ({ demo: true, live: false, providers: [{ id: "claude", label: "Claude" }, { id: "codex", label: "Codex" }] })),
     sendConversationMessage: vi.fn(),
     sendGroupMessage: vi.fn(async () => undefined),
     cancelConversation: vi.fn(async () => undefined),
@@ -53,4 +53,30 @@ it("cancels a specific reply in a restored demonstration chat", async () => {
   await user.click(await screen.findByRole("button", { name: "Parar resposta de Claude" }));
   expect(client.cancelConversation).toHaveBeenCalledExactlyOnceWith("group", "reply-1");
   expect(screen.getByText("Codex (simulado)")).toBeInTheDocument();
+});
+
+it("confirms the exact live draft on each send, labels APIs distinctly, and keeps the normal route unused", async () => {
+  const client = display({
+    getGroupChatOptions: async () => ({ demo: true, live: true, providers: [{ id: "claude", label: "Claude" }, { id: "codex", label: "Codex" }] })
+  });
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Chat em grupo (APIs externas)" }));
+  expect(screen.getByRole("button", { name: "Chat em grupo (demonstração)" })).toBeInTheDocument();
+  expect(screen.getByText(/a mensagem abaixo é uma nota local/i)).toBeInTheDocument();
+  await user.type(screen.getByRole("textbox", { name: "Mensagem" }), "Nota local");
+  await user.type(screen.getByRole("textbox", { name: "Tarefa para Anthropic API" }), "Tarefa A");
+  await user.type(screen.getByRole("textbox", { name: "Tarefa para OpenAI API" }), "Tarefa B");
+  const consent = screen.getByRole("checkbox", { name: /confirmo o envio das tarefas/i });
+  expect(screen.getByRole("button", { name: "Enviar" })).toBeDisabled();
+  await user.click(consent);
+  await user.type(screen.getByRole("textbox", { name: "Tarefa para OpenAI API" }), "!");
+  expect(consent).not.toBeChecked();
+  expect(screen.getByRole("button", { name: "Enviar" })).toBeDisabled();
+  await user.click(consent);
+  await user.click(screen.getByRole("button", { name: "Enviar" }));
+  await waitFor(() => expect(client.sendGroupMessage).toHaveBeenCalledExactlyOnceWith("group", "Nota local", [
+    { provider: "claude", task: "Tarefa A" }, { provider: "codex", task: "Tarefa B!" }
+  ], { mode: "live", confirmExternal: true }));
+  expect(consent).not.toBeChecked();
+  expect(client.sendConversationMessage).not.toHaveBeenCalled();
 });

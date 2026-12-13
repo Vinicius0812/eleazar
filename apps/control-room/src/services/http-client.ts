@@ -18,6 +18,14 @@ export function createHttpControlRoomClient(baseUrl = apiBase): ControlRoomClien
     if (!response.ok) throw Object.assign(new Error(errorMessage(body, response.status)), { status: response.status });
     return body as T;
   }
+  const liveGroupIsLocal = () => {
+    if (typeof window === "undefined" || !/^http:\/\/(?:127\.0\.0\.1|localhost):(?:5173|4173)$/.test(window.location.origin)) return false;
+    try {
+      const target = new URL(baseUrl);
+      return target.protocol === "http:" && target.hostname === window.location.hostname &&
+        Boolean(target.port) && !target.username && !target.password && target.pathname === "/api/control-room" && !target.search && !target.hash;
+    } catch { return false; }
+  };
   const conversation = (id: string) => `/conversations/${encodeURIComponent(id)}`;
   const areas = (id: string) => `/projects/${encodeURIComponent(id)}/areas`;
   const area = (scope: import("./contracts.js").AreaScope) => `${areas(scope.projectId)}/${encodeURIComponent(scope.areaId)}`;
@@ -49,9 +57,14 @@ export function createHttpControlRoomClient(baseUrl = apiBase): ControlRoomClien
       }) : pending;
     },
     conversationImageUrl(id, imageId) { return `${baseUrl}${conversation(id)}/images/${encodeURIComponent(imageId)}`; },
-    getGroupChatOptions() { return request("/conversation-spaces/group-chat"); },
-    async sendGroupMessage(id, text, assignments) {
-      await request(`${conversation(id)}/messages/group`, { method: "POST", body: JSON.stringify({ text, assignments }) });
+    async getGroupChatOptions() {
+      const options = await request<import("./contracts.js").GroupChatOptions>("/conversation-spaces/group-chat");
+      return { ...options, live: options.live && liveGroupIsLocal() };
+    },
+    async sendGroupMessage(id, text, assignments, confirmation) {
+      if (confirmation && !liveGroupIsLocal()) throw new Error("Use o Control Room local direto para enviar às APIs.");
+      await request(`${conversation(id)}/messages/group`, { method: "POST", redirect: "error",
+        body: JSON.stringify({ text, assignments, ...(confirmation ?? { mode: "demo" }) }) });
     },
     async cancelConversation(id, messageId) {
       await request<unknown>(`${conversation(id)}/cancel`, { method: "POST", body: JSON.stringify({ messageId }) });
