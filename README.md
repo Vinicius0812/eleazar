@@ -33,6 +33,17 @@ npm run control-room
 
 **Onde os arquivos mudam?** Por padrão, o painel usa uma cópia separada (uma *worktree*) para tarefas cujas pastas são repositórios Git. Essa cópia parte do último commit e não inclui suas alterações não commitadas. Em pastas comuns, o agente trabalha nos arquivos originais. Confira esse modo na página do projeto antes de executar. Commit, push e abertura de PR pelo painel têm uma etapa explícita de revisão e aprovação.
 
+## Chat em grupo (demonstração local)
+
+Para experimentar a divisão manual de duas tarefas sem usar modelos reais, inicie o Control Room no PowerShell assim:
+
+```powershell
+$env:ELEAZAR_GROUP_CHAT_DEMO = "1"
+npm run control-room
+```
+
+Na aba **Chat**, escolha **Chat em grupo (demonstração)**. Escreva a mensagem comum e uma tarefa diferente para cada participante. As duas respostas simuladas aparecem separadas e podem ser interrompidas individualmente. A demonstração não envia mensagens ao Claude ou ao Codex, não usa cota, não lê arquivos e não executa comandos. As respostas só mostram a tarefa recebida; o modo fica desabilitado sem a variável. O chat normal permanece disponível.
+
 ## Use pelo terminal
 
 Para experimentar **só o CLI**, basta instalar as dependências da raiz com `npm ci`; não é preciso iniciar o Control Room.

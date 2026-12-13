@@ -528,6 +528,10 @@ async function routeConversations(conversations: ConversationService | undefined
       : await conversations.settings(conversationSpace(space), discover));
     return true;
   }
+  if (method === "GET" && url.pathname === "/api/control-room/conversation-spaces/group-chat") {
+    json(response, 200, conversations.groupChatOptions());
+    return true;
+  }
   const spaceSettings = /^\/api\/control-room\/conversation-spaces\/([^/]+)\/settings$/.exec(url.pathname);
   if (method === "POST" && spaceSettings) {
     json(response, 200, await conversations.saveSettings(conversationSpace(spaceSettings[1]), await readBody(request)));
@@ -558,7 +562,7 @@ async function routeConversations(conversations: ConversationService | undefined
     response.end(image.bytes);
     return true;
   }
-  const match = /^\/api\/control-room\/conversations\/([^/]+)(?:\/(messages\/context|messages|events|cancel|delete)|\/messages\/([^/]+)\/redirect|\/proposals\/([^/]+)\/(execute|dismiss|link))?$/.exec(url.pathname);
+  const match = /^\/api\/control-room\/conversations\/([^/]+)(?:\/(messages\/context|messages\/group|messages|events|cancel|delete)|\/messages\/([^/]+)\/redirect|\/proposals\/([^/]+)\/(execute|dismiss|link))?$/.exec(url.pathname);
   if (!match?.[1]) { json(response, 404, { error: "Rota nao encontrada." }); return true; }
   const id = decodeURIComponent(match[1]);
   const action = match[2];
@@ -566,13 +570,20 @@ async function routeConversations(conversations: ConversationService | undefined
   if (method === "GET" && action === "events") { streamConversationEvents(conversations, id, request, response); return true; }
   if (method !== "POST") { json(response, 404, { error: "Rota nao encontrada." }); return true; }
   const body = await readBody(request, action === "messages/context" ? maxMessageBodyBytes : undefined);
+  if (action === "messages/group") { json(response, 202, conversations.sendGroup(id, body)); return true; }
   if (action === "messages" || action === "messages/context") {
     const mode = body.mode === undefined ? conversations.defaultMode(id) : body.mode;
     if (!conversationModes.includes(mode as ConversationMode)) throw new Error("Modo de conversa invalido.");
     json(response, 202, await conversations.sendInput(id, typeof body.text === "string" ? body.text : "", mode as ConversationMode, body));
     return true;
   }
-  if (action === "cancel") { conversations.cancel(id); json(response, 200, conversations.get(id)); return true; }
+  if (action === "cancel") {
+    const messageId = body.messageId;
+    if (messageId !== undefined && (typeof messageId !== "string" || !messageId)) throw Object.assign(new Error("Resposta inválida."), { statusCode: 400 });
+    conversations.cancel(id, messageId);
+    json(response, 200, conversations.get(id));
+    return true;
+  }
   if (action === "delete") { conversations.delete(id); json(response, 200, { deleted: id }); return true; }
   if (match[3]) { json(response, 202, await conversations.redirectInput(id, decodeURIComponent(match[3]))); return true; }
   const proposalId = decodeURIComponent(match[4] ?? "");

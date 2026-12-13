@@ -14,6 +14,7 @@ import { TaskFileExplorer } from "./file-explorer.js";
 import { ProjectTerminals } from "./project-terminal.js";
 import { CommitSuggestionService } from "./commit-suggestion.js";
 import { createConversationService } from "./conversations.js";
+import { groupChatDemo } from "./group-chat-demo.js";
 import { AcpConversationAgent } from "../adapters/acp-conversation-agent.js";
 
 const port = Number(process.env.ELEAZAR_CONTROL_ROOM_PORT ?? "4317");
@@ -44,7 +45,7 @@ orchestrator.router.useQuota((provider) => providers.quotaSignal(provider));
 const terminals = new ProjectTerminals(service);
 // The main chat and its coordinator run on the Claude account the operator already connected, never with write tools.
 const conversations = createConversationService(store, service, orchestrator.registry,
-  new AcpConversationAgent(() => orchestrator.registry.get("claude")?.adapter, () => orchestrator.registry.preferences("claude").defaultModel), executor);
+  new AcpConversationAgent(() => orchestrator.registry.get("claude")?.adapter, () => orchestrator.registry.preferences("claude").defaultModel), executor, process.env.ELEAZAR_GROUP_CHAT_DEMO === "1" ? groupChatDemo : undefined);
 const server = createControlRoomServer(service, executor, providers, actions, pullRequests, new TaskFileExplorer(service), terminals,
   new CommitSuggestionService(store, publisher, orchestrator), conversations);
 // The shells belong to this host: they end with it.

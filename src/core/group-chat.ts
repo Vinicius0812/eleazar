@@ -1,0 +1,26 @@
+export const groupProviders = [{ id: "claude", label: "Claude" }, { id: "codex", label: "Codex" }] as const;
+export type GroupProvider = typeof groupProviders[number]["id"];
+export type GroupChatResponder = (input: { text: string; task: string; signal: AbortSignal; onText(text: string): void }) => Promise<void>;
+
+export function parseGroupMessage(input: unknown): { text: string; assignments: Array<{ provider: GroupProvider; task: string }> } {
+  function bad(message: string): never { throw Object.assign(new Error(message), { statusCode: 400 }); }
+  const plain = (value: unknown): value is Record<string, unknown> =>
+    typeof value === "object" && value !== null && !Array.isArray(value);
+  if (!plain(input) || Object.keys(input).some((key) => key !== "text" && key !== "assignments")) {
+    bad("O chat em grupo aceita apenas texto e atribuições.");
+  }
+  const text = typeof input.text === "string" ? input.text.trim() : "";
+  if (!text || text.length > 20_000) bad("Escreva uma mensagem de até 20.000 caracteres.");
+  if (!Array.isArray(input.assignments) || input.assignments.length !== 2) bad("Distribua uma tarefa para cada participante.");
+  const selected = new Set<GroupProvider>();
+  const assignments = input.assignments.map((item: unknown): { provider: GroupProvider; task: string } => {
+    if (!plain(item) || Object.keys(item).some((key) => key !== "provider" && key !== "task")) bad("Atribuição inválida.");
+    const provider = item.provider;
+    if ((provider !== "claude" && provider !== "codex") || selected.has(provider)) bad("Escolha Claude e Codex uma vez cada.");
+    const task = typeof item.task === "string" ? item.task.trim() : "";
+    if (!task || task.length > 2_000) bad("Cada tarefa deve ter de 1 a 2.000 caracteres.");
+    selected.add(provider);
+    return { provider, task };
+  });
+  return { text, assignments };
+}

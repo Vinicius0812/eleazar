@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { agentImage, attachmentMetadata, parseImages, type ConversationImage } from "./conversation-attachments.js";
 import type { ChatReference } from "./chat-reference-types.js";
 import type { ProjectArea } from "./project-area.js";
+import { groupProviders, parseGroupMessage, type GroupChatResponder, type GroupProvider } from "./group-chat.js";
 
 import {
   areaChatPrompt, chatPrompt, conversationTitle, coordinatorPrompt, generalChatPrompt, isEconomicalConversationModel, modeInSpace, parseCoordinatorReply, readRedirect,
@@ -27,7 +28,12 @@ export interface ConversationServiceDeps {
   autoDelegate?(conversation: Conversation, proposals: TaskProposal[]): Promise<Array<{ proposalId: string; taskId: string }>>;
   now?(): string;
   codeModel?(): string | null;
+  /** Explicit opt-in. These responders may never read files or use tools. */
+  groupDemo?: Readonly<Record<GroupProvider, GroupChatResponder>>;
+  groupReplyTimeoutMs?: number;
 }
+
+const groupReplyTimeout = Symbol("groupReplyTimeout");
 
 function failure(message: string, statusCode: number): Error { return Object.assign(new Error(message), { statusCode }); }
 
@@ -39,6 +45,7 @@ function failure(message: string, statusCode: number): Error { return Object.ass
 export class ConversationService {
   readonly #listeners = new Map<string, Set<(event: ConversationEvent) => void>>();
   readonly #active = new Map<string, AbortController>();
+  readonly #groupActive = new Map<string, Map<string, AbortController>>();
 
   constructor(private readonly store: ConversationStore, private readonly agent: ConversationAgent, private readonly deps: ConversationServiceDeps) {}
 
@@ -87,7 +94,7 @@ export class ConversationService {
   get(id: string): { conversation: Conversation; messages: ConversationMessage[]; active: boolean; lastEventId: string | null } {
     const conversation = this.#require(id);
     const sequence = this.store.lastConversationEventSequence(id);
-    return { conversation, messages: this.store.listConversationMessages(id), active: this.#active.has(id), lastEventId: sequence ? `${id}:${sequence}` : null };
+    return { conversation, messages: this.store.listConversationMessages(id), active: this.isActive(id), lastEventId: sequence ? `${id}:${sequence}` : null };
   }
 
   create(input: { title?: string; projectId?: string | null; space?: ConversationSpace; areaId?: string } = {}): Conversation {
@@ -108,7 +115,7 @@ export class ConversationService {
 
   delete(id: string): void {
     this.#require(id);
-    if (this.#active.has(id)) throw failure("Aguarde a resposta terminar ou cancele antes de excluir a conversa.", 409);
+    if (this.isActive(id)) throw failure("Aguarde a resposta terminar ou cancele antes de excluir a conversa.", 409);
     this.store.deleteConversation(id);
   }
 
@@ -165,7 +172,7 @@ export class ConversationService {
     const images = options.images ?? [];
     if (!content && !images.length) throw failure("Escreva uma mensagem ou anexe uma imagem.", 400);
     if (content.length > 20_000) throw failure("A mensagem passa de 20.000 caracteres.", 400);
-    if (this.#active.has(conversationId)) throw failure("Aguarde a resposta anterior terminar.", 409);
+    if (this.isActive(conversationId)) throw failure("Aguarde a resposta anterior terminar.", 409);
     const previous = this.store.listConversationMessages(conversationId);
     const user = this.#message(conversationId, "user", mode, content, "done");
     if (images.length) {
@@ -247,9 +254,85 @@ export class ConversationService {
     return ids.map((id) => this.image(conversationId, id));
   }
 
-  cancel(conversationId: string): void {
+  cancel(conversationId: string, messageId?: string): void {
     this.#require(conversationId);
+    const group = this.#groupActive.get(conversationId);
+    if (messageId !== undefined) {
+      group?.get(messageId)?.abort();
+      return;
+    }
     this.#active.get(conversationId)?.abort();
+    for (const controller of group?.values() ?? []) controller.abort();
+  }
+
+  groupChatOptions() {
+    return { demo: Boolean(this.deps.groupDemo), providers: this.deps.groupDemo ? groupProviders : [] };
+  }
+
+  sendGroup(conversationId: string, input: unknown): { user: ConversationMessage; replies: ConversationMessage[] } {
+    const conversation = this.#require(conversationId);
+    const agents = this.deps.groupDemo;
+    if (!agents) throw failure("O chat em grupo em demonstração não está habilitado.", 409);
+    if (conversation.space !== "chat" || conversation.projectId !== null || conversation.areaId !== undefined) {
+      throw failure("O chat em grupo só aceita texto no espaço Chat, sem projeto nem área.", 400);
+    }
+    const { text, assignments } = parseGroupMessage(input);
+    if (this.isActive(conversationId)) throw failure("Aguarde a resposta anterior terminar.", 409);
+    const first = !this.store.listConversationMessages(conversationId).length;
+    const display = [text, ...assignments.map(({ provider, task }) => `${groupProviders.find((item) => item.id === provider)!.label}: ${task}`)].join("\n\n");
+    const user = { ...this.#message(conversationId, "user", "general", display, "done"), contextRequiresReview: true };
+    const active = new Map<string, AbortController>();
+    const runs = assignments.map(({ provider, task }) => {
+      const reply = { ...this.#message(conversationId, "assistant", "general", "", "streaming"), provider: `${provider}-demo`, contextRequiresReview: true };
+      const controller = new AbortController();
+      active.set(reply.id, controller);
+      return { reply, controller, task, provider };
+    });
+    this.store.saveConversationMessage(user);
+    if (first && conversation.title === "Nova conversa") this.store.updateConversation({ ...conversation, title: conversationTitle(text), updatedAt: user.createdAt });
+    for (const { reply } of runs) this.store.saveConversationMessage(reply);
+    this.#groupActive.set(conversationId, active);
+    this.#emit(conversationId, "message", { message: user });
+    for (const { reply } of runs) this.#emit(conversationId, "message", { message: reply });
+    for (const { reply, controller, task, provider } of runs) {
+      void this.#answerGroup(reply, controller, agents[provider], { text, task }, active);
+    }
+    return { user, replies: runs.map(({ reply }) => reply) };
+  }
+
+  async #answerGroup(reply: ConversationMessage, controller: AbortController, responder: GroupChatResponder,
+    input: { text: string; task: string }, active: Map<string, AbortController>): Promise<void> {
+    let content = "";
+    let finished = false;
+    let status: ConversationMessage["status"] = "done";
+    const onText = (chunk: string) => {
+      if (finished || controller.signal.aborted || !chunk) return;
+      content += chunk;
+      // A fresh snapshot during streaming includes everything up to its replay cursor.
+      this.store.saveConversationMessage({ ...reply, content });
+      this.#emit(reply.conversationId, "chunk", { messageId: reply.id, text: chunk });
+    };
+    const { signal } = controller;
+    let endOnAbort!: () => void;
+    const aborted = new Promise<void>((resolve) => { endOnAbort = resolve; });
+    signal.addEventListener("abort", endOnAbort, { once: true });
+    const timer = setTimeout(() => controller.abort(groupReplyTimeout), this.deps.groupReplyTimeoutMs ?? 30_000);
+    timer.unref();
+    try {
+      if (!signal.aborted) await Promise.race([aborted, responder({ ...input, signal, onText })]);
+    } catch {
+      status = "failed";
+    } finally {
+      finished = true;
+      clearTimeout(timer);
+      signal.removeEventListener("abort", endOnAbort);
+      active.delete(reply.id);
+      if (!active.size) this.#groupActive.delete(reply.conversationId);
+      const timedOut = signal.reason === groupReplyTimeout;
+      if (signal.aborted) status = timedOut ? "failed" : "cancelled";
+      this.#update({ ...reply, content, status, error: timedOut ? "O tempo desta resposta acabou." :
+        status === "failed" ? "A resposta deste participante não chegou." : null });
+    }
   }
 
   /** Marks a proposal as run (with its task) or set aside; the card follows the task afterwards. */
@@ -284,7 +367,7 @@ export class ConversationService {
     return () => { listeners.delete(listener); if (!listeners.size) this.#listeners.delete(conversationId); };
   }
 
-  isActive(conversationId: string): boolean { return this.#active.has(conversationId); }
+  isActive(conversationId: string): boolean { return this.#active.has(conversationId) || this.#groupActive.has(conversationId); }
 
   async #answer(conversation: Conversation, previous: ConversationMessage[], user: ConversationMessage, images: ConversationImage[], context: string | undefined, pinCatalog: boolean | undefined, assistant: ConversationMessage, controller: AbortController): Promise<void> {
     const mode = assistant.mode;

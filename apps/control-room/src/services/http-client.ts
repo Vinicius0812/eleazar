@@ -49,7 +49,13 @@ export function createHttpControlRoomClient(baseUrl = apiBase): ControlRoomClien
       }) : pending;
     },
     conversationImageUrl(id, imageId) { return `${baseUrl}${conversation(id)}/images/${encodeURIComponent(imageId)}`; },
-    async cancelConversation(id) { await request<unknown>(`${conversation(id)}/cancel`, { method: "POST", body: "{}" }); },
+    getGroupChatOptions() { return request("/conversation-spaces/group-chat"); },
+    async sendGroupMessage(id, text, assignments) {
+      await request(`${conversation(id)}/messages/group`, { method: "POST", body: JSON.stringify({ text, assignments }) });
+    },
+    async cancelConversation(id, messageId) {
+      await request<unknown>(`${conversation(id)}/cancel`, { method: "POST", body: JSON.stringify({ messageId }) });
+    },
     async deleteConversation(id) { await request<unknown>(`${conversation(id)}/delete`, { method: "POST", body: "{}" }); },
     redirectConversation(id, messageId) { return request(`${conversation(id)}/messages/${encodeURIComponent(messageId)}/redirect`, { method: "POST", body: "{}" }); },
     executeProposal(id, proposalId, options = {}) { return request(`${conversation(id)}/proposals/${encodeURIComponent(proposalId)}/execute`, { method: "POST", body: JSON.stringify(options) }); },

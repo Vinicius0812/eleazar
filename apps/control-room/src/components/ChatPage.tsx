@@ -18,7 +18,7 @@ import { ComposerPopover } from "./ComposerPopover.js";
 import { submitOnShortcut } from "./TaskComposer.js";
 import { placeTask } from "../services/board.js";
 import { taskStatusLabel } from "../services/labels.js";
-import type { ControlRoomClient, Conversation, ConversationMessage, ConversationMode, ConversationSendContext, ConversationSpace, ConversationSpaceSettings, Project, ProjectArea, ProviderStatus, Run, Task, TaskOutboundAction, TaskProposal, TaskPullRequest } from "../services/contracts.js";
+import type { ControlRoomClient, Conversation, ConversationMessage, ConversationMode, ConversationSendContext, ConversationSpace, ConversationSpaceSettings, GroupChatOptions, GroupProvider, Project, ProjectArea, ProviderStatus, Run, Task, TaskOutboundAction, TaskProposal, TaskPullRequest } from "../services/contracts.js";
 
 /** `#/chat` (new conversation) or `#/chat/:id`; the start page `#/` is the chat too. */
 export function chatRoute(hash: string): { conversationId: string | null; space?: ConversationSpace } | null {
@@ -38,6 +38,7 @@ export function preferredChatHash(): string {
 }
 type ImageDelivery = { imageIds: string[]; provider: string };
 type DraftContext = { key: string; files: File[]; references: ChatReference[]; projectId: string | null };
+const emptyAssignments = { claude: "", codex: "" };
 const draftKey = (conversationId: string | null, projectId: string | null, space: ConversationSpace, areaId: string | null) =>
   `eleazar.chatDraft:${JSON.stringify(areaId ? [projectId, conversationId, areaId] : space === "chat" ? [projectId, conversationId, space] : [projectId, conversationId])}`;
 function readDraft(key: string): string {
@@ -84,10 +85,17 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
   const space = projectId ? "code" : current?.space ?? requestedSpace ?? (preferredChatHash().includes("?") ? "chat" : "code");
   const knownSpace = !conversationId || Boolean(current);
   const general = space === "chat";
+  const [groupOptions, setGroupOptions] = useState<GroupChatOptions | null>(null);
+  const [groupSelection, setGroupSelection] = useState<{ key: string; enabled: boolean } | null>(null);
+  const [assignments, setAssignments] = useState<Record<GroupProvider, string>>(emptyAssignments);
   const query = new URLSearchParams(window.location.hash.split("?")[1]);
   const draftProject = !conversationId && !general ? query.get("project") : null;
   const areaId = general ? null : conversationId ? current?.areaId ?? null : query.get("area");
   const key = draftKey(conversationId, projectId ?? (areaId ? current?.projectId ?? draftProject : null), space, areaId);
+  const existingDemo = chat.messages.some((message) => message.provider === "claude-demo" || message.provider === "codex-demo");
+  const groupMode = general && (groupSelection?.key === key ? groupSelection.enabled : existingDemo);
+  const groupAvailable = Boolean(general && client.sendGroupMessage && groupOptions?.demo && groupOptions.providers.length === 2);
+  const groupBlocked = groupMode && (!groupAvailable || !assignments.claude.trim() || !assignments.codex.trim());
   const [draft, setDraft] = useState(() => ({ key, text: readDraft(key) }));
   const text = draft.key === key ? draft.text : readDraft(key);
   const [draftContexts, setDraftContexts] = useState<DraftContext[]>([]);
@@ -144,6 +152,12 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
     return () => { alive = false; };
   }, [client, space, knownSpace]);
 
+  useEffect(() => {
+    let alive = true;
+    if (general && knownSpace) void client.getGroupChatOptions?.().then((options) => { if (alive) setGroupOptions(options); }).catch(() => { if (alive) setGroupOptions(null); });
+    return () => { alive = false; };
+  }, [client, general, knownSpace]);
+  useEffect(() => { setAssignments(emptyAssignments); }, [key]);
   useEffect(() => { end.current?.scrollIntoView?.({ block: "end" }); }, [chat.messages.length, chat.active]);
   useEffect(() => { setMention(null); setBrief(null); setIncludeAreaContents(false); setAttachmentError(""); setToolbarPanel(null); }, [key]);
   useEffect(() => {
@@ -210,6 +224,7 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
 
   function addFiles(added: File[]) {
     if (!added.length || sending || chat.active) return;
+    if (groupMode) { setAttachmentError("O chat em grupo aceita apenas texto."); return; }
     if (areaId) { setAttachmentError("Anexos não estão disponíveis nas Áreas."); return; }
     const error = validateChatImages(files, added);
     setAttachmentError(error ?? "");
@@ -219,7 +234,8 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
   async function send(event?: FormEvent) {
     event?.preventDefault();
     const message = text.trim();
-    if ((!message && !files.length) || sending || chat.active || chatBlocked || savingSettings || !knownSpace || areaBlocked) return;
+    if (sending || chat.loading || chat.active || savingSettings || !knownSpace || areaBlocked ||
+      (groupMode ? groupBlocked || !message || files.length > 0 : chatBlocked || (!message && !files.length))) return;
     const startHash = window.location.hash;
     setSending(true);
     try {
@@ -237,17 +253,23 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
           pendingConversation.current = { key, projectId: selectedProjectId, id };
         }
       }
-      const extra: ConversationSendContext = {};
-      if (!areaId && files.length) extra.images = await Promise.all(files.map(readChatImage));
-      if (!general && context.references.length) extra.references = context.references.filter((reference) =>
-        areaId ? "areaId" in reference && reference.areaId === areaId : !("areaId" in reference && reference.areaId));
-      if (!areaId && !general && brief && brief.projectId === selectedProjectId) extra.projectBriefRevision = brief.revision;
-      if (areaId) {
-        extra.areaId = areaId;
-        if (mode === "chat" && includeAreaContents && extra.references?.some((ref) => ref.kind === "file")) extra.includeReferenceContents = true;
+      if (groupMode) {
+        if (!client.sendGroupMessage || !groupAvailable) throw new Error("Demonstração indisponível. Nada foi enviado.");
+        await client.sendGroupMessage(id, message, groupOptions!.providers.map(({ id: provider }) => ({ provider, task: assignments[provider].trim() })));
+      } else {
+        const extra: ConversationSendContext = {};
+        if (!areaId && files.length) extra.images = await Promise.all(files.map(readChatImage));
+        if (!general && context.references.length) extra.references = context.references.filter((reference) =>
+          areaId ? "areaId" in reference && reference.areaId === areaId : !("areaId" in reference && reference.areaId));
+        if (!areaId && !general && brief && brief.projectId === selectedProjectId) extra.projectBriefRevision = brief.revision;
+        if (areaId) {
+          extra.areaId = areaId;
+          if (mode === "chat" && includeAreaContents && extra.references?.some((ref) => ref.kind === "file")) extra.includeReferenceContents = true;
+        }
+        if (Object.keys(extra).length) await client.sendConversationMessage(id, message, mode, extra);
+        else await client.sendConversationMessage(id, message, mode);
       }
-      if (Object.keys(extra).length) await client.sendConversationMessage(id, message, mode, extra);
-      else await client.sendConversationMessage(id, message, mode);
+      setAssignments(emptyAssignments);
       updateText("");
       setDraftContext({ key, files: [], references: [], projectId: context.projectId });
       setAttachmentError("");
@@ -353,6 +375,7 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
             <ChatMessage key={message.id} message={message} facts={chatFacts} busy={busy} permissions={permissions.waiting} area={area} client={client} reloadArea={scoped.reload}
               imageUrl={client.conversationImageUrl ? (id) => client.conversationImageUrl!(message.conversationId, id) : undefined}
               keptChatting={keptChatting.includes(message.id)}
+              onCancel={conversationId ? () => void act(() => client.cancelConversation(conversationId, message.id)) : undefined}
               onKeepChatting={() => setKeptChatting((items) => [...items, message.id])}
               onRedirect={() => conversationId && void act(() => client.redirectConversation(conversationId, message.id))}
               onExecute={(proposal, options) => !areaBlocked && conversationId && (options ? onExecute(conversationId, proposal, options) : onExecute(conversationId, proposal))}
@@ -382,6 +405,13 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
               if (pasted.length) { event.preventDefault(); addFiles(pasted); }
             }}
             placeholder={general ? "Escreva sua mensagem…" : areaId ? (mode === "chat" ? "O que você quer entender nesta Área?" : "O que você quer mudar nesta Área?") : mode === "chat" ? "O que você quer entender sobre o projeto?" : "O que você quer mudar?"} />
+          {groupMode && <fieldset className="chat-group-assignments">
+            <legend>Divida a mensagem entre os participantes simulados</legend>
+            <label>Para Claude<textarea aria-label="Tarefa para Claude" disabled={sending || chat.active} rows={2} maxLength={2000}
+              value={assignments.claude} onChange={(event) => setAssignments((previous) => ({ ...previous, claude: event.target.value }))} /></label>
+            <label>Para Codex<textarea aria-label="Tarefa para Codex" disabled={sending || chat.active} rows={2} maxLength={2000}
+              value={assignments.codex} onChange={(event) => setAssignments((previous) => ({ ...previous, codex: event.target.value }))} /></label>
+          </fieldset>}
           {files.length > 0 && <ul className="chat-image-list" aria-label="Imagens para enviar">{files.map((file, index) =>
             <ChatImagePreview key={`${index}-${file.name}-${file.lastModified}`} file={file} disabled={sending} onRemove={() => {
               setDraftContext({ ...context, files: files.filter((_, i) => i !== index) });
@@ -396,7 +426,11 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
           {pinned && !areaId && <ProjectBriefPicker key={pinned.id} client={client} projectId={pinned.id} selection={brief} onSelectionChange={setBrief} />}
           {!general && (!areaId || area) && <ChatReferenceChips value={context.references} onChange={(references) => setDraftContext({ ...context, references })} />}
           <div className="chat-composer-footer">
-            {general ? <button type="button" className="secondary" onClick={() => fileInput.current?.click()}>Anexar imagem</button> : <>
+            {(groupAvailable || groupMode) && <button type="button" aria-pressed={groupMode} className="secondary" disabled={sending || chat.active || files.length > 0}
+              onClick={() => { setGroupSelection({ key, enabled: !groupMode }); setAttachmentError(""); }}>
+              {groupMode ? "Para: Claude e Codex (simulados)" : "Chat em grupo (demonstração)"}
+            </button>}
+            {general ? (!groupMode && <button type="button" className="secondary" onClick={() => fileInput.current?.click()}>Anexar imagem</button>) : <>
               {(!areaId || area) && <ChatReferences separateChips key={key} client={client} project={pinned ?? null} area={area} value={context.references} onChange={(references) => setDraftContext({ ...context, references })} query={mention?.query ?? null}
                 onMentionDismiss={(selected) => {
                   if (mention && selected) {
@@ -428,7 +462,7 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
               value={mode} disabled={sending} onChange={(value) => setMode(value === "chat" ? "chat" : "coordinator")}
               renderTrigger={() => mode === "chat" ? "Perguntar" : "Propor"}
               options={[{ value: "coordinator", label: "Propor tarefas" }, { value: "chat", label: "Perguntar sobre o projeto" }]} />}
-            <ComposerPopover label="Mais opções" className="composer-options" open={toolbarPanel === "options"}
+            {!groupMode && <ComposerPopover label="Mais opções" className="composer-options" open={toolbarPanel === "options"}
               onOpen={(open) => setToolbarPanel(open ? "options" : null)} trigger={<Ellipsis size={18} aria-hidden="true" />}>
             <Select key={space} aria-label={general ? "Modelo do Chat" : "Modelo do Code"} className="chat-model-picker"
               size="compact" variant="chip" value={(general ? activeSettings?.activeModel : activeSettings?.model) ?? ""}
@@ -439,15 +473,17 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
               }, ...modelOptions]}
               onChange={(model) => saveModel(model || null)} />
             {!general && !areaId && <a className="text-button" href="#/tasks/new"><ClipboardList size={14} aria-hidden="true" /> Tarefa detalhada</a>}
-            </ComposerPopover>
+            </ComposerPopover>}
             {chat.active && conversationId
               ? <button type="button" className="secondary chat-send" onClick={() => void act(() => client.cancelConversation(conversationId))}><Square size={14} aria-hidden="true" /> Parar</button>
-              : <button className="primary chat-send" aria-label={sending ? "Enviando" : "Enviar"} aria-keyshortcuts="Control+Enter" title="Enviar (Ctrl+Enter)" disabled={sending || savingSettings || chatBlocked || areaBlocked || !knownSpace || (!text.trim() && !files.length)}>
+              : <button className="primary chat-send" aria-label={sending ? "Enviando" : "Enviar"} aria-keyshortcuts="Control+Enter" title="Enviar (Ctrl+Enter)" disabled={sending || chat.loading || savingSettings || areaBlocked || !knownSpace ||
+                (groupMode ? groupBlocked || !text.trim() || files.length > 0 : chatBlocked || (!text.trim() && !files.length))}>
                 <ArrowUp size={17} aria-hidden="true" />
               </button>}
           </div>
-          {settingsError && <p role="alert" className="chat-composer-hint">{settingsError}</p>}
-          {general && !settingsError && settingsReady && chatBlocked && <p className="chat-composer-hint">Selecione um Haiku anunciado pelo Claude Code para conversar.</p>}
+          {settingsError && !groupMode && <p role="alert" className="chat-composer-hint">{settingsError}</p>}
+          {groupMode && <p className="chat-composer-hint">Demonstração local: nenhum modelo recebe dados e nenhum arquivo ou comando é acessado.{!groupAvailable && " O piloto não está habilitado neste servidor."}</p>}
+          {general && !groupMode && !settingsError && settingsReady && chatBlocked && <p className="chat-composer-hint">Selecione um Haiku anunciado pelo Claude Code para conversar.</p>}
           {areaBlocked && <p role="status" className="chat-composer-hint">{scoped.loading ? "Carregando a Área…" : scoped.error || "A Área está indisponível. Nenhuma mensagem será enviada ao projeto inteiro."}</p>}
           {!areaBlocked && scoped.error && <p role="status" className="chat-composer-hint">{scoped.error}</p>}
           {scoped.taskError && areaId && <p role="status" className="chat-composer-hint">{scoped.taskError}</p>}
@@ -504,7 +540,7 @@ function ChatProjectChip({ client, projects, project, locked, disabled, imagesHi
       ...projects.map((item) => ({ value: item.id, label: item.name, icon: <ProjectIcon client={client} projectId={item.id} size={14} /> }))]} />;
 }
 
-function ChatMessage({ message, facts, busy, permissions, area, client, reloadArea, keptChatting, imageUrl, onKeepChatting, onRedirect, onExecute, onAdjust, onDismiss, onPermission }: {
+function ChatMessage({ message, facts, busy, permissions, area, client, reloadArea, keptChatting, imageUrl, onCancel, onKeepChatting, onRedirect, onExecute, onAdjust, onDismiss, onPermission }: {
   message: ConversationMessage;
   facts: ChatFacts;
   busy: boolean;
@@ -513,6 +549,7 @@ function ChatMessage({ message, facts, busy, permissions, area, client, reloadAr
   client: ControlRoomClient;
   reloadArea(): void;
   keptChatting: boolean;
+  onCancel?: (() => void) | undefined;
   onKeepChatting(): void;
   onRedirect(): void;
   imageUrl?: ((id: string) => string) | undefined;
@@ -531,7 +568,8 @@ function ChatMessage({ message, facts, busy, permissions, area, client, reloadAr
       </article>
     );
   }
-  const who = message.mode === "coordinator" ? "Coordenador" : "Assistente";
+  const demoLabel = message.provider === "claude-demo" ? "Claude" : message.provider === "codex-demo" ? "Codex" : null;
+  const who = demoLabel ? `${demoLabel} (simulado)` : message.mode === "coordinator" ? "Coordenador" : "Assistente";
   const sources = facts.tasks.filter((task) => message.briefSourceTaskIds?.includes(task.id));
   return (
     <article className={`chat-message from-agent mode-${message.mode}`} aria-label={`Resposta do ${who.toLocaleLowerCase()}`}>
@@ -545,6 +583,7 @@ function ChatMessage({ message, facts, busy, permissions, area, client, reloadAr
       {message.status === "streaming" && <p className="chat-note" role="status">{message.mode === "coordinator" ? "Montando as propostas…" : message.mode === "chat" && !message.content ? "Lendo e pensando…" : "Escrevendo…"}</p>}
       {message.status === "failed" && <div className="task-failure" role="alert"><strong>A resposta não terminou</strong><p>{message.error ?? "O agente não respondeu."}</p></div>}
       {message.status === "cancelled" && <p className="chat-note">Resposta interrompida.</p>}
+      {demoLabel && message.status === "streaming" && onCancel && <button type="button" className="text-button" onClick={onCancel}>Parar resposta de {demoLabel}</button>}
       {message.kind === "redirect" && !keptChatting && (
         <div className="chat-card redirect-card" role="group" aria-label="Levar ao coordenador">
           <strong>Isso precisa de um agente trabalhando</strong>
