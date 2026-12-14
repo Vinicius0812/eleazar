@@ -41,7 +41,7 @@ describe("parseCoordinatorReply", () => {
       { projectId: "p2", targetDirectoryId: "d3", directoryIds: ["d3"], title: "Texto", prompt: "Ajuste o texto", agent: "auto" }
     ]);
     expect(parsed.rejected).toEqual(["Proposta 3: projeto inexistente.", "Proposta 4: pasta principal inexistente neste projeto.",
-      "Proposta 5: pasta inexistente neste projeto.", "Proposta 6: agente inexistente."]);
+      "Proposta 5: pasta inexistente neste projeto.", "Proposta 6: provedor inexistente."]);
   });
 
   it("keeps an answer that is not JSON as plain text", () => {

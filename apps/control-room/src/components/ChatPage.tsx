@@ -677,7 +677,7 @@ export function ProposalCard({ proposal, facts, busy, permissions, area, client,
         {areaProposal && <div><dt>Área</dt><dd>{boundArea?.name ?? "Área vinculada"}</dd></div>}
         <div><dt>{folders.length > 1 ? "Pastas" : "Pasta"}</dt><dd>{folders.join(", ")}</dd></div>
         <div><dt>Provedor</dt><dd>{facts.providers.find((entry) => entry.provider === recipient && imageIds.length)?.label ?? agent}</dd></div>
-        {proposal.references?.filter((item) => item.kind === "profile").map((item, index) => <div key={index}><dt>Perfil</dt><dd>{chatReferenceLabel(item)}</dd></div>)}
+        {proposal.references?.filter((item) => item.kind === "profile").map((item, index) => <div key={index}><dt>Agente</dt><dd>{chatReferenceLabel(item)}</dd></div>)}
       </dl>
       {proposal.references?.length ? <ul className="chat-sent-references" aria-label="Referências que serão aplicadas na tarefa">
         {proposal.references.map((item, index) => <li className="chat-tag" key={index}>{chatReferenceLabel(item)}</li>)}
@@ -688,9 +688,9 @@ export function ProposalCard({ proposal, facts, busy, permissions, area, client,
         <p>Por padrão, o agente recebe só as instruções. Marque as imagens que você quer enviar, inclusive se a tarefa for retomada depois.</p>
         {proposal.attachments?.map((item) => <label key={item.id}><input type="checkbox" checked={imageIds.includes(item.id)}
           onChange={(event) => setImageIds(event.target.checked ? [...imageIds, item.id] : imageIds.filter((id) => id !== item.id))} /> {item.name}</label>)}
-        {imageIds.length > 0 && <label>Agente que receberá as imagens <Select value={recipient} onChange={setRecipient}
-          options={[{ value: "", label: "Escolha um agente" }, ...recipients.map((item) => ({ value: item.provider, label: item.label }))]} /></label>}
-        {imageIds.length > 0 && !recipients.length && <p>Nenhum agente disponível para verificar. Abra Configurações → Agentes ou desmarque as imagens.</p>}
+        {imageIds.length > 0 && <label>Provedor que receberá as imagens <Select value={recipient} onChange={setRecipient}
+          options={[{ value: "", label: "Escolha um provedor" }, ...recipients.map((item) => ({ value: item.provider, label: item.label }))]} /></label>}
+        {imageIds.length > 0 && !recipients.length && <p>Nenhum provedor disponível para verificar. Abra Configurações → Provedores ou desmarque as imagens.</p>}
       </fieldset>}
       {proposal.status === "proposed" && (
         <div className="chat-card-actions">

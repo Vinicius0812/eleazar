@@ -39,11 +39,11 @@ interface Props {
 /** Each person connects their own account here: the screen shows the official command and checks the result. */
 export function ProvidersPage({ providers, loading, error, pending, onVerify, onChange, onUpdate, loginRequest, onLoginConfirmed }: Props) {
   return (
-    <section className="providers-page" aria-label="Agentes">
+    <section className="providers-page" aria-label="Provedores">
       {error && <div className="error" role="alert">{error}</div>}
-      {!providers.length && !loading && <div className="empty" role="status">Nenhum agente registrado.</div>}
+      {!providers.length && !loading && <div className="empty" role="status">Nenhum provedor registrado.</div>}
       <div className={`provider-cards loading-host${loading && !providers.length ? " loading-area" : ""}`}>
-        {loading && <LoadingOverlay label="Consultando os agentes…" />}
+        {loading && <LoadingOverlay label="Consultando os provedores…" />}
         {providers.map((status) => (
           <ProviderCard key={status.provider} status={status} busy={pending !== null || loading} checkingLogin={loading && status.provider === "antigravity" && status.authenticated === null && status.available && status.preferences.enabled} verifying={pending === status.provider} onVerify={onVerify} onChange={onChange} onUpdate={onUpdate} loginRequest={loginRequest} onLoginConfirmed={onLoginConfirmed} />
         ))}
@@ -101,7 +101,7 @@ function ProviderCard({ status, busy, checkingLogin, verifying, onVerify, onChan
           Modelo padrão
           <Select value={savedModel ?? ""} disabled={busy || (!models.length && !savedModel)} onChange={(value) => onChange(provider, { defaultModel: value || null })}
             searchable={models.length > 8}
-            options={[{ value: "", label: "Padrão do agente" },
+            options={[{ value: "", label: "Padrão do provedor" },
               ...(savedModel && !models.some((model) => model.id === savedModel) ? [{ value: savedModel, label: savedModel }] : []),
               ...models.map((model) => ({ value: model.id, label: model.name }))]} />
         </label>
@@ -176,7 +176,7 @@ function QuotaPanel({ status, busy, onChange }: { status: ProviderStatus; busy: 
         </label>
         <button className="secondary" disabled={busy || parsed === saved || (parsed !== null && parsed <= 0)}>Salvar orçamento</button>
       </form>
-      <small>A partir de 80% o Automático prefere os outros agentes; com 100% ele deixa de escolher este até o dia seguinte. Escolher o {label} manualmente continua possível.</small>
+      <small>A partir de 80% o Automático prefere os outros provedores; com 100% ele deixa de escolher este até o dia seguinte. Escolher o {label} manualmente continua possível.</small>
     </section>
   );
 }
@@ -216,7 +216,7 @@ function ProviderSetupActions({ status, needsLogin, busy, onUpdate }: { status: 
           : <>
             {action === "install" && <p>{status.provider === "codex" ? "No terminal com Node.js e npm instalados:" : status.provider === "claude" ? "No Windows, com WinGet instalado:" : "No PowerShell do Windows:"} Para outros métodos ou sistemas, consulte a documentação oficial.</p>}
             {action === "update" && (release
-              ? <><p>Atualização de <strong>{displayVersion(status.version)}</strong> para <strong>{release}</strong>. Destino <code>{status.executable?.path}</code>. Feche outras sessões deste agente antes de continuar.</p>
+              ? <><p>Atualização de <strong>{displayVersion(status.version)}</strong> para <strong>{release}</strong>. Destino <code>{status.executable?.path}</code>. Feche outras sessões deste provedor antes de continuar.</p>
                 <p><code>{status.updateCommand?.replace(/@latest$/, `@${release}`)}</code></p>
                 <button type="button" className="secondary" disabled={busy} onClick={() => { onUpdate?.(status.provider, status.version!, release); setStep(null); }}>Confirmar atualização</button></>
               : <p>{update?.state === "unavailable" ? "A versão mais recente não pôde ser confirmada." : status.provider === "codex" && status.executable?.source === "desktop" ? "Esta cópia acompanha o app Codex." : status.provider === "codex" && status.executable?.source === "bundled" ? "Esta cópia acompanha as dependências do Eleazar." : "O atualizador desta instalação não está confirmado."} Use o mesmo método de instalação para não atualizar outra cópia.</p>)}

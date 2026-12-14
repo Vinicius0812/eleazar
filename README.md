@@ -4,7 +4,7 @@
 
 **Organize tarefas de código e acompanhe o trabalho dos seus agentes de IA em um só lugar.**
 
-O Eleazar roda na sua máquina e coordena agentes como **Codex**, **Claude Code** e **Antigravity**. Você descreve uma tarefa, escolhe quem vai executá-la ou deixa o Eleazar sugerir um agente, e revisa o resultado. O projeto leva o nome do maestro brasileiro Eleazar de Carvalho: o Eleazar coordena; os agentes executam.
+O Eleazar roda na sua máquina e coordena provedores como **Codex**, **Claude Code** e **Antigravity**. Você descreve uma tarefa, escolhe quem vai executá-la ou deixa o Eleazar escolher um provedor, e revisa o resultado. O projeto leva o nome do maestro brasileiro Eleazar de Carvalho: o Eleazar coordena; os agentes executam.
 
 - **Control Room:** interface visual para conversar, organizar projetos, acompanhar execuções e revisar alterações.
 - **CLI:** interface de linha de comando para diagnosticar provedores, ver o roteamento de uma tarefa ou executar um pedido sem abrir o painel.
@@ -24,7 +24,7 @@ npm run control-room
 ```
 
 1. Abra [127.0.0.1:5173](http://127.0.0.1:5173).
-2. Em **Configurações → Agentes**, confira se o provedor que você quer usar está disponível e conectado.
+2. Em **Configurações → Provedores**, confira se o provedor que você quer usar está disponível e conectado.
 3. Em **Projetos**, cadastre a pasta do projeto em que quer trabalhar. Ela pode ser diferente da pasta onde você instalou o Eleazar.
 4. Em **Tarefas**, crie um pedido pequeno, como “Revise o tratamento de erros deste projeto e sugira melhorias”. Use **Só salvar na fila** para revisar o pedido antes de executar, ou **Criar e executar** para começar na hora.
 5. Acompanhe o andamento na tarefa e revise a resposta e os arquivos antes de publicar qualquer mudança. Decisões pendentes aparecem em **Precisa de você**.

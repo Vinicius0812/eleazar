@@ -281,7 +281,7 @@ Opcional: o prompt geral pode sugerir "isso parece uma tarefa, use Transformar e
 | **Vazamento de contexto entre espaços** (catálogo e caminhos no Chat) | Exposição de caminhos locais ao modelo do Chat sem necessidade | `generalChatPrompt` não recebe catálogo; teste que garante que o prompt geral não contém caminhos nem ids de projeto. |
 | **Provedores sem sessão sem ferramentas** escolhidos para o Chat | O Chat roda com ferramentas ou falha | Recusar na configuração (capacidade declarada), além do fail-closed que já existe em `acp-client.ts:93-98`. |
 | **Migração** do SQLite | Banco legado não abre | Só colunas com `DEFAULT`/`NULL` e tabela nova com `IF NOT EXISTS`; teste com banco legado. |
-| **Orçamento diário** passando a contar o chat | O Automático passa a evitar um provedor antes | Decisão explícita (Dúvidas); se for aceita, mostrar "chat" e "tarefas" separados na tela Agentes. |
+| **Orçamento diário** passando a contar o chat | O Automático passa a evitar um provedor antes | Decisão explícita (Dúvidas); se for aceita, mostrar "chat" e "tarefas" separados na tela Provedores. |
 
 ---
 

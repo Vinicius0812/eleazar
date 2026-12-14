@@ -32,6 +32,6 @@ describe("TaskSidePanel", () => {
     expect(panel.getByRole("link", { name: "Abrir versão" })).toHaveAttribute("href", "#/tasks/s");
     expect(panel.getByText("eleazar/t")).toBeInTheDocument();
     expect(panel.getByText("Principal")).toBeInTheDocument();
-    expect(panel.getAllByText("Padrão do agente")).toHaveLength(2);
+    expect(panel.getAllByText("Padrão do provedor")).toHaveLength(2);
   });
 });

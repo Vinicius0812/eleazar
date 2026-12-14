@@ -117,7 +117,7 @@ const navigation: ReadonlyArray<{ id: PageRoute; label: string; icon: typeof Act
   { id: "executions", label: "Histórico", icon: Activity, pages: ["executions", "logs"] },
   { id: "settings", label: "Configurações", icon: Settings, pages: ["settings", "providers", "agents", "skills"] },
 ];
-const settingsPages: Record<string, string> = { providers: "Agentes", agents: "Perfis", skills: "Skills" };
+const settingsPages: Record<string, string> = { providers: "Provedores", agents: "Agentes", skills: "Skills" };
 const sidebarTaskLimit = 6;
 type Crumb = { label: string; href?: string; onClick?: () => void };
 function readCollapsedProjects(): string[] {
@@ -167,7 +167,7 @@ function Panel({
 function importSummary(result: { skills: { added: string[]; replaced: string[]; skipped: string[] }; agents: { added: string[]; replaced: string[]; skipped: string[] }; warnings: string[] }): string {
   const part = (label: string, group: { added: string[]; replaced: string[]; skipped: string[] }) =>
     `${label}: ${group.added.length} nova(s), ${group.replaced.length} substituída(s), ${group.skipped.length} mantida(s)`;
-  return `Importação concluída. ${part("Skills", result.skills)}; ${part("perfis", result.agents)}.${result.warnings.length ? ` Avisos: ${result.warnings.join(" ")}` : ""}`;
+  return `Importação concluída. ${part("Skills", result.skills)}; ${part("agentes", result.agents)}.${result.warnings.length ? ` Avisos: ${result.warnings.join(" ")}` : ""}`;
 }
 function message(reason: unknown) {
   return reason instanceof Error
@@ -206,7 +206,7 @@ function ExecutionFeedback({ run, latestLog }: { run: Run; latestLog?: LogEntry 
       <p className="execution-summary">{readableRunSummary(run.summary)}</p>
       {failed && <p className="execution-hint">{failureHint(run.summary, run.transport)}</p>}
       <dl>
-        <div><dt>Agente</dt><dd>{run.provider ?? "Não informado"}</dd></div>
+        <div><dt>Provedor</dt><dd>{run.provider ?? "Não informado"}</dd></div>
         <div><dt>Encerrada</dt><dd>{run.finishedAt ? new Date(run.finishedAt).toLocaleString("pt-BR") : "Ainda em andamento"}</dd></div>
       </dl>
       {latestLog && <p className="execution-log"><strong>Último log:</strong> {latestLog.message}</p>}
@@ -547,7 +547,7 @@ export function App({ client }: { client: ControlRoomClient }) {
       const link = document.createElement("a");
       link.href = url; link.download = fileName; document.body.append(link); link.click(); link.remove();
       window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
-      setNotice(`Exportado: ${skills.length} skill(s) e ${agentProfiles.length} perfil(is) em ${fileName}.`);
+      setNotice(`Exportado: ${skills.length} skill(s) e ${agentProfiles.length} agente(s) em ${fileName}.`);
     } catch (reason) { setFormError(message(reason)); }
     finally { setBusy(false); }
   }
@@ -618,7 +618,7 @@ export function App({ client }: { client: ControlRoomClient }) {
     });
   }
   function submitComparison(input: CreateTaskInput, rivals: string[]) {
-    void mutate(() => client.startComparison(input, rivals), "Comparação criada. Acompanhe o andamento de cada agente aqui.", (started) => {
+    void mutate(() => client.startComparison(input, rivals), "Comparação criada. Acompanhe o andamento de cada provedor aqui.", (started) => {
       setProjectFilter(input.projectId);
       window.location.hash = `/comparisons/${encodeURIComponent(started.comparisonId)}`;
       if (started.errors[0]) setError(`Uma das versões não começou e ficou na fila: ${started.errors[0].error}`);
@@ -711,7 +711,7 @@ export function App({ client }: { client: ControlRoomClient }) {
     actions={selectedActions} pullRequests={selectedPullRequests}
     profile={agentProfiles.find((agent) => agent.id === selectedTask.agentProfileId)} skills={skills} /> : null;
   const pageTitle: Record<Exclude<PageRoute, "not-found">, [string, string]> = {
-    chat: ["Chat", ""], settings: ["Configurações", "Agentes, perfis, skills e a própria interface."], overview: ["Chat", ""], inbox: ["Precisa de você", "Tudo o que espera uma decisão sua, em todos os projetos: permissões, pastas, entregas e erros."], skills: ["Skills", "Instruções reutilizáveis que qualquer agente pode seguir."], agents: ["Perfis", "Função, instruções e skills que acompanham o pedido, qualquer que seja o agente."], projects: ["Projetos", "Cadastre e acompanhe as pastas do workspace."], tasks: ["Fila de tarefas", "Priorize, execute e acompanhe o próximo trabalho."], executions: ["Histórico", "Cada rodada de um agente numa tarefa, com o resultado."], approvals: ["Precisa de você", ""], providers: ["Agentes", "Conecte a sua conta em cada agente e escolha quem participa do Automático."], logs: ["Histórico", "Registros recentes do núcleo local."]
+    chat: ["Chat", ""], settings: ["Configurações", ""], overview: ["Chat", ""], inbox: ["Precisa de você", "Tudo o que espera uma decisão sua, em todos os projetos: permissões, pastas, entregas e erros."], skills: ["Skills", "Instruções reutilizáveis que qualquer agente pode seguir."], agents: ["Agentes", "Defina a função, as instruções e as skills que acompanham cada tarefa."], projects: ["Projetos", "Cadastre e acompanhe as pastas do workspace."], tasks: ["Fila de tarefas", "Priorize, execute e acompanhe o próximo trabalho."], executions: ["Histórico", "Cada rodada de um agente numa tarefa, com o resultado."], approvals: ["Precisa de você", ""], providers: ["Provedores", "Conecte suas contas, consulte versões e escolha quem participa do Automático."], logs: ["Histórico", "Registros recentes do núcleo local."]
   };
   const newConversationHash = () => {
     const space = projectView?.section === "chat" ? "code" : chatView?.space;
@@ -743,7 +743,7 @@ export function App({ client }: { client: ControlRoomClient }) {
   const viewedProject = projectView ? projects.find((project) => project.id === projectView.projectId) : undefined;
   const crumbs: Crumb[] = projectView ? [{ label: "Projetos", href: "#/projects" }, viewedProject ? { label: viewedProject.name, href: projectHash(viewedProject.id) } : { label: "Projeto" },
       ...(projectView.section === "files" ? [{ label: "Arquivos" }] : projectView.section === "terminal" ? [{ label: "Terminal" }] : projectView.section === "chat" ? [{ label: "Chat" }] : projectView.section === "brief" ? [{ label: "Memória" }] : [])]
-    : comparisonId ? [tasksCrumb, { label: "Comparação de agentes" }]
+    : comparisonId ? [tasksCrumb, { label: "Comparação de provedores" }]
     : filesRoute ? [...taskCrumbs(filesTask, undefined, false), { label: "Arquivos" }]
     : publishRoute ? [...taskCrumbs(selectedTask, undefined, false), { label: "Entregar" }]
     : conversationRoute && selectedTask?.status === "completed" ? [...taskCrumbs(selectedTask, undefined, false), { label: "Conversa" }]
@@ -950,7 +950,7 @@ export function App({ client }: { client: ControlRoomClient }) {
            ) : comparisonId ? (
              <section className="task-workspace comparison-workspace" aria-labelledby="comparison-title">
                <header className="task-workspace-heading">
-                 <span className="eyebrow">Comparação de agentes</span>
+                 <span className="eyebrow">Comparação de provedores</span>
                  <h1 id="comparison-title" tabIndex={-1}>{tasks.find((task) => task.comparisonId === comparisonId)?.title.replace(/ · [^·]+$/, "") ?? "Comparação"}</h1>
                </header>
                <div className="feedback" role="status">{notice}</div>
@@ -1019,7 +1019,7 @@ export function App({ client }: { client: ControlRoomClient }) {
                      {selectedApproval && selectedTask.status === "waiting_approval" && <button className="primary" disabled={busy} onClick={() => open({ kind: "approval", approval: selectedApproval })}><ShieldCheck size={16} aria-hidden="true" /> Revisar aprovação</button>}
                      {selectedTask.status === "failed" && <button className="primary" disabled={busy} onClick={() => tryAgain(selectedTask, selectedRun)}><RefreshCw size={16} aria-hidden="true" /> {busy ? "Aguarde…" : "Tentar de novo"}</button>}
                      {(selectedTask.status === "failed" || selectedTask.status === "completed" || selectedTask.comparisonId) && <MoreMenu>
-                       {selectedTask.comparisonId && <a href={`#/comparisons/${encodeURIComponent(selectedTask.comparisonId)}`}><GitCompare size={15} aria-hidden="true" /> Comparar agentes</a>}
+                       {selectedTask.comparisonId && <a href={`#/comparisons/${encodeURIComponent(selectedTask.comparisonId)}`}><GitCompare size={15} aria-hidden="true" /> Comparar provedores</a>}
                        {selectedTask.status === "failed" && <button type="button" disabled={busy} onClick={() => void mutate(() => client.retryTask(selectedTask.id), "Tarefa de volta na fila.")}><ListTodo size={15} aria-hidden="true" /> Reenfileirar sem executar</button>}
                        {selectedTask.status === "completed" && <button type="button" disabled={busy} onClick={() => open({ kind: "related", task: selectedTask })}><Plus size={15} aria-hidden="true" /> Criar tarefa relacionada</button>}
                      </MoreMenu>}
@@ -1036,14 +1036,14 @@ export function App({ client }: { client: ControlRoomClient }) {
                </div>
              </section>
            ) : active === "not-found" ? <section className="route-not-found"><img className="maestro-mark" src={maestroUrl} alt="" width={72} height={72} /><div className="eyebrow">ROTA LOCAL</div><h1>Página não encontrada</h1><p>Essa rota não faz parte da Control Room.</p><button className="primary" onClick={() => navigate("chat")}>Voltar ao chat</button></section> : <>
-          <div className="page-heading">
+          <div className={active === "settings" ? "page-heading settings-heading" : "page-heading"}>
             <div>
               <div className="eyebrow">ELEAZAR / OPERAÇÕES</div>
               <h1>
                 {pageTitle[active as Exclude<PageRoute, "not-found">]?.[0] ?? "Sala de controle"}
                 <span className="dot green" />
               </h1>
-              <p>{pageTitle[active as Exclude<PageRoute, "not-found">]?.[1] ?? "Acompanhe o trabalho. Direcione o próximo passo."}</p>
+              {active !== "settings" && <p>{pageTitle[active as Exclude<PageRoute, "not-found">]?.[1] ?? "Acompanhe o trabalho. Direcione o próximo passo."}</p>}
             </div>
             <div className="heading-actions">
               <button
@@ -1077,11 +1077,11 @@ export function App({ client }: { client: ControlRoomClient }) {
               : active === "skills" ? <SkillsPage skills={skills} busy={busy} catalogActions={catalogActions}
                 onCreate={(input) => void mutate(() => client.createSkill(input), "Skill criada.", reloadCatalog)}
                 onUpdate={(id, input) => void mutate(() => client.updateSkill(id, input), "Skill salva. O arquivo original, se houver, não foi alterado.", reloadCatalog)}
-                onDelete={(skill) => { if (window.confirm(`Excluir a skill "${skill.name}" do Eleazar? Ela sai dos perfis que a usam. ${skill.sourcePath ? "O arquivo original não é apagado." : ""}`)) void mutate(() => client.deleteSkill(skill.id), "Skill excluída.", reloadCatalog); }} />
+                onDelete={(skill) => { if (window.confirm(`Excluir a skill "${skill.name}" do Eleazar? Ela sai dos agentes que a usam. ${skill.sourcePath ? "O arquivo original não é apagado." : ""}`)) void mutate(() => client.deleteSkill(skill.id), "Skill excluída.", reloadCatalog); }} />
               : active === "agents" ? <AgentsPage agents={agentProfiles} skills={skills} providers={providers} busy={busy} catalogActions={catalogActions}
-                onCreate={(input) => void mutate(() => client.createAgent(input), "Perfil criado. Escolha-o ao criar uma tarefa.", reloadCatalog)}
-                onUpdate={(id, input) => void mutate(() => client.updateAgent(id, input), "Perfil salvo.", reloadCatalog)}
-                onDelete={(agent) => { if (window.confirm(`Excluir o perfil "${agent.name}"? As tarefas que já o usaram mantêm o histórico.`)) void mutate(() => client.deleteAgent(agent.id), "Perfil excluído.", reloadCatalog); }} />
+                onCreate={(input) => void mutate(() => client.createAgent(input), "Agente criado. Escolha-o ao criar uma tarefa.", reloadCatalog)}
+                onUpdate={(id, input) => void mutate(() => client.updateAgent(id, input), "Agente salvo.", reloadCatalog)}
+                onDelete={(agent) => { if (window.confirm(`Excluir o agente "${agent.name}"? As tarefas que já o usaram mantêm o histórico.`)) void mutate(() => client.deleteAgent(agent.id), "Agente excluído.", reloadCatalog); }} />
               : active === "providers" ? <ProvidersPage providers={providers} loading={providersLoading} error={providersError} pending={providerPending}
                 loginRequest={client.antigravityLogin} onLoginConfirmed={onLoginConfirmed}
                 onUpdate={client.updateProviderCli ? (provider, version, release) => void updateProviderCli(provider, version, release) : undefined}
@@ -1265,7 +1265,7 @@ export function App({ client }: { client: ControlRoomClient }) {
                                 {run.id}
                               </span>
                               <span className="provider-tag">
-                                {run.provider ?? "Nenhum agente"}
+                                {run.provider ?? "Nenhum provedor"}
                               </span>
                             </div>
                             <h3>{task?.title ?? "Tarefa indisponível"}</h3>
@@ -1365,7 +1365,7 @@ export function App({ client }: { client: ControlRoomClient }) {
               : dialog.kind === "edit-project"
               ? "Editar projeto"
               : dialog.kind === "catalog-import"
-              ? "Importar skills e perfis"
+              ? "Importar skills e agentes"
                : dialog.kind === "execute"
                  ? "Executar tarefa"
                  : dialog.kind === "related"
@@ -1480,7 +1480,7 @@ export function App({ client }: { client: ControlRoomClient }) {
               <p className="form-intro">
                 A rodada começa assim que houver vaga. O resultado fica no histórico da tarefa.
               </p>
-              {providersError && <div className="error" role="alert">Não foi possível consultar os agentes: {providersError}</div>}
+              {providersError && <div className="error" role="alert">Não foi possível consultar os provedores: {providersError}</div>}
               <ExecutionLaunchFields launch={launch} busy={busy} roots={(data?.projects.find((item) => item.id === dialog.task.projectId)?.directories ?? []).filter((item) => dialog.task.directoryIds.includes(item.id))} worktree={dialog.task.usesWorktree} />
               <div className="form-actions">
                 <button type="button" className="secondary" disabled={busy} onClick={() => setDialog(null)}>Cancelar</button>

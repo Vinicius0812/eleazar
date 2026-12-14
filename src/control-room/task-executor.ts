@@ -315,7 +315,7 @@ export class ControlRoomTaskExecutor {
       const config = await this.providerConfig(route.selected, directory.id).catch(() => null);
       if (config?.models.some((item) => item.id === preferredModel)) model = preferredModel;
     }
-    if (sessionId && !(await this.providerConfig(route.selected, directory.id)).capabilities?.loadSession) throw new Error("Agente ACP nao anuncia retomada de sessao.");
+    if (sessionId && !(await this.providerConfig(route.selected, directory.id)).capabilities?.loadSession) throw new Error("O provedor ACP não anuncia retomada de sessão.");
 
     const provider = route.selected;
     if (this.runner.router.quotaExhausted?.(provider)) throw conflict(this.quotaMessage(provider));

@@ -21,15 +21,15 @@ export function ExecutionLaunchFields({ launch, busy, roots = [], worktree = fal
   return (
     <>
       <label>
-        Agente
+        Provedor
         <Select value={launch.provider} onChange={launch.setProvider} disabled={busy}
           options={[{ value: "auto", label: "Automático (recomendado)" }, ...choices.map((item) => ({ value: item.provider, label: choiceLabel(item), disabled: !item.available || item.authenticated === false }))]} />
       </label>
       {launch.provider === "auto" && choices.length > 0 && (
         <small>{automatic.length
           ? `Escolhe entre ${automatic.map((item) => item.label).join(", ")} conforme o tipo da tarefa e a cota disponível, e só usa quem já entrou na conta.`
-          : exhausted.length ? "Todos os agentes do Automático estão com a cota esgotada hoje. Escolha um acima ou ajuste o orçamento em Agentes."
-          : "Nenhum agente participa do Automático. Ajuste em Agentes ou escolha um acima."}
+          : exhausted.length ? "Todos os provedores do Automático estão com a cota esgotada hoje. Escolha um acima ou ajuste o orçamento em Provedores."
+          : "Nenhum provedor participa do Automático. Ajuste em Provedores ou escolha um acima."}
           {automatic.length > 0 && exhausted.length > 0 && ` ${exhausted.map((item) => item.label).join(", ")} ${exhausted.length === 1 ? "está" : "estão"} fora por cota esgotada.`}</small>
       )}
       {acp && (
@@ -66,7 +66,7 @@ export function ExecutionLaunchFields({ launch, busy, roots = [], worktree = fal
           </dl>
         )}
       </details>
-      <small>{chosen ? `O ${name} usa a conta em que você já entrou` : "O agente usa a conta em que você já entrou"} e trabalha só nas pastas desta tarefa. O título e o pedido vão para o agente: inclua apenas o que pode compartilhar. Enviar para o GitHub, fazer merge ou deploy continua bloqueado.</small>
+      <small>{chosen ? `O ${name} usa a conta em que você já entrou` : "O provedor usa a conta em que você já entrou"} e trabalha só nas pastas desta tarefa. O título e o pedido vão para o agente: inclua apenas o que pode compartilhar. Enviar para o GitHub, fazer merge ou deploy continua bloqueado.</small>
     </>
   );
 }

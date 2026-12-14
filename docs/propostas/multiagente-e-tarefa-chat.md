@@ -5,7 +5,7 @@ Base: `main` em `9f723b3`. As referências `arquivo:linha` apontam para esse est
 
 ## Resumo
 
-- **Multiagente já é viável hoje, em parte.** O modo *fan-out* existe como "Comparar agentes": cria N tarefas com o mesmo `comparisonId`, cada uma na própria branch e worktree, e as mostra lado a lado em `#/comparisons/:id`. Hoje ele aceita de 2 a 3 agentes pela API, 2 pela UI, só no formulário de tarefa e só com uma pasta Git. Generalizar esse modo (chat, N agentes, cancelamento em grupo e limite de concorrência) leva **cerca de 3 a 4 dias**.
+- **Multiagente já é viável hoje, em parte.** O modo *fan-out* existe como "Comparar provedores": cria N tarefas com o mesmo `comparisonId`, cada uma na própria branch e worktree, e as mostra lado a lado em `#/comparisons/:id`. Hoje ele aceita de 2 a 3 agentes pela API, 2 pela UI, só no formulário de tarefa e só com uma pasta Git. Generalizar esse modo (chat, N agentes, cancelamento em grupo e limite de concorrência) leva **cerca de 3 a 4 dias**.
 - O modo *pipeline* (um executa, outro revisa) já pode ser feito **manualmente**: uma continuação da tarefa aceita outro provedor e roda na mesma worktree. Ainda falta encadear os passos automaticamente e dar ao revisor um modo só leitura. Esforço: **cerca de 4 a 6 dias**.
 - O modo *subtarefas* já existe sem dependências: o coordenador propõe até 8 tarefas, cada uma com seu agente. Faltam dependências entre tarefas, integração das branches e uma visão de grupo. Esforço: **cerca de 2 semanas**. Recomendo deixá-lo por último.
 - **Recomendação para tarefa/chat:** unificar, mas sem trocar a tabela de tarefas. A **conversa** passa a ser o contêiner do pedido e a **tarefa** continua como a unidade de execução (worktree, branch, turnos, publicação). Cada mensagem pode gerar 0..N tarefas, e essa ligação passa a ter uma coluna própria. A migração é aditiva e não altera dados existentes.
@@ -53,7 +53,7 @@ Base: `main` em `9f723b3`. As referências `arquivo:linha` apontam para esse est
 - O núcleo: `ControlRoomService.createComparison` (`control-room-service.ts:260-276`) cria uma tarefa por agente com um `comparisonId` compartilhado. `chooseComparisonAttempt` (`:278-286`) cancela as outras e preserva as branches.
 - O executor: `startComparison` (`task-executor.ts:91-105`).
 - A API: `POST /api/control-room/comparisons` e `GET|POST /comparisons/:id[/choose]` (`local-api.ts:325-346`).
-- A UI: um checkbox "Comparar agentes" em `TaskComposer.tsx:261-312`. `ComparisonPage.tsx` mostra os cartões e os diffs em uma grade `repeat(N)` (`:86, :139`). `TaskSidePanel.tsx:45, 90` liga cada tentativa à comparação.
+- A UI: um checkbox "Comparar provedores" em `TaskComposer.tsx:261-312`. `ComparisonPage.tsx` mostra os cartões e os diffs em uma grade `repeat(N)` (`:86, :139`). `TaskSidePanel.tsx:45, 90` liga cada tentativa à comparação.
 - O isolamento de escrita **já é obrigatório**: a comparação exige Git com worktree (`control-room-service.ts:271-272`). Como cada tarefa tem a própria branch e worktree, as tentativas não entram em conflito de escrita.
 
 **O que falta:**

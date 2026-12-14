@@ -14,7 +14,7 @@ export const shortcutList: ReadonlyArray<{ keys: string[]; label: string }> = [
   { keys: ["G", "P"], label: "Ir para projetos" },
   { keys: ["G", "E"], label: "Ir para o histórico" },
   { keys: ["G", "S"], label: "Ir para configurações" },
-  { keys: ["G", "V"], label: "Ir para agentes" },
+  { keys: ["G", "V"], label: "Ir para provedores" },
   { keys: ["1"], label: "Na tarefa: aba Conversa" },
   { keys: ["2"], label: "Na tarefa: aba Arquivos" },
   { keys: ["3"], label: "Na tarefa: aba Entregar" },

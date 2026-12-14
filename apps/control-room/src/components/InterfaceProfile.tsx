@@ -123,10 +123,10 @@ export function WorkspaceGuide({ projects, providers, providersLoading, provider
   const agent = providers.find((provider) => providerState(provider).tone === "completed");
   const agentState = agent
     ? `${agent.label} conectado.`
-    : providersLoading ? "Verificando os agentes…"
-    : providersError ? "Não foi possível verificar os agentes."
-    : providers.some((provider) => providerState(provider).tone === "waiting_approval") ? "Há agente disponível, mas a conta ainda não foi confirmada."
-    : "Conecte a conta de um agente para enviar pedidos.";
+    : providersLoading ? "Verificando os provedores…"
+    : providersError ? "Não foi possível verificar os provedores."
+    : providers.some((provider) => providerState(provider).tone === "waiting_approval") ? "Há provedor disponível, mas a conta ainda não foi confirmada."
+    : "Conecte a conta de um provedor para enviar pedidos.";
   return <details className="interface-guide" open={!folderReady || (!agent && !providersLoading)}>
     <summary><Compass size={17} aria-hidden="true" /> Primeiros passos</summary>
     <ol>
@@ -136,9 +136,9 @@ export function WorkspaceGuide({ projects, providers, providersLoading, provider
         {!folderReady && <button type="button" className="secondary" onClick={onAddProject}><FolderPlus size={15} aria-hidden="true" /> Cadastrar projeto</button>}
       </li>
       <li>
-        <strong>{agent ? <Check size={16} aria-hidden="true" /> : <PlugZap size={16} aria-hidden="true" />} Confira a conta de um agente</strong>
+        <strong>{agent ? <Check size={16} aria-hidden="true" /> : <PlugZap size={16} aria-hidden="true" />} Confira a conta de um provedor</strong>
         <p>{agentState}</p>
-        {!agent && <a className="secondary" href="#/providers">Ver agentes <ArrowRight size={15} aria-hidden="true" /></a>}
+        {!agent && <a className="secondary" href="#/providers">Ver provedores <ArrowRight size={15} aria-hidden="true" /></a>}
       </li>
     </ol>
     <p>Git guarda versões no computador. GitHub é um serviço separado para hospedar e compartilhar projetos. Nenhum dos dois é exigido para cadastrar uma pasta, mas, sem Git, o agente trabalha nos arquivos originais e o Eleazar não pode desfazer automaticamente. Faça uma cópia antes.</p>

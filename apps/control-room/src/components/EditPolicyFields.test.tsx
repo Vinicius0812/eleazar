@@ -24,7 +24,7 @@ describe("Edit policy controls", () => {
     await user.click(screen.getByText("Pastas desta tarefa (2)")); expect(screen.getByText("C:\\P\\API")).toBeInTheDocument(); expect(screen.getByText(/cópia separada/)).toBeInTheDocument();
     await chooseOption(user, screen.getByRole("combobox"), "review"); expect(onChange).toHaveBeenCalledWith("review");
     view.rerender(<EditPolicyFields value="scope" onChange={onChange} busy={false} supportsScope="auto" />);
-    expect(screen.getByText(/Se o Automático escolher o Claude/)).toHaveTextContent("os outros agentes seguem o próprio jeito");
+    expect(screen.getByText(/Se o Automático escolher o Claude/)).toHaveTextContent("os outros provedores seguem o próprio jeito");
   });
 
   it("resets the execution dialog to in-scope edits for a new turn", () => {

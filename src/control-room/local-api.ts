@@ -614,7 +614,7 @@ async function routeConversations(conversations: ConversationService | undefined
   }
   const images = conversations.proposalImages(id, proposal, body.imageIds);
   if (images.length && (!optionalString(body, "provider") || provider === "auto")) {
-    throw Object.assign(new Error("Escolha qual agente receberá as imagens."), { statusCode: 400 });
+    throw Object.assign(new Error("Escolha qual provedor receberá as imagens."), { statusCode: 400 });
   }
   const model = optionalString(body, "model");
   startingProposals.add(proposalId);

@@ -61,13 +61,13 @@ describe("Skills", () => {
   });
 
   it("entrega o perfil do agente e as skills a qualquer provedor, que vem do perfil quando o operador nao escolhe", async () => {
-    const { store, roots } = await home();
+    const { directory, store, roots } = await home();
     try {
       const service = new ControlRoomService(store, undefined, { useWorktrees: false });
       const catalog = new SkillCatalog(store);
       const [skill] = catalog.importSkills(await discoverSkills(roots)).added;
       const revisor = catalog.createAgent({ name: "Revisor", role: "Revisa codigo com rigor", instructions: "Aponte riscos antes de elogios.", skillIds: [skill!.id], provider: "claude" });
-      const project = service.registerProject({ name: "Core", path: process.cwd() });
+      const project = service.registerProject({ name: "Core", path: directory });
       const task = service.createTask({ projectId: project.id, title: "Revisar", prompt: "Revise o modulo", agentProfileId: revisor.id });
       expect(() => service.createTask({ projectId: project.id, title: "X", prompt: "Y", skillIds: ["nao-existe"] })).toThrow("Skill nao encontrada");
 

@@ -77,7 +77,7 @@ describe("explicit chat references", () => {
     expect(result.context).not.toContain("codex");
     await expect(resolveChatReferences([{ kind: "skill", id: "removed" }], null, deps)).rejects.toThrow(/não existe mais/);
     await expect(resolveChatReferences([{ kind: "profile", id: "codex" }], null, deps)).rejects.toThrow(/não existe mais/);
-    await expect(resolveChatReferences([{ kind: "profile", id: "profile-1" }, { kind: "profile", id: "another" }], null, deps)).rejects.toThrow(/apenas um perfil/);
+    await expect(resolveChatReferences([{ kind: "profile", id: "profile-1" }, { kind: "profile", id: "another" }], null, deps)).rejects.toThrow(/apenas um agente/);
   }));
 
   it("persists canonical references and revalidates them on explicit redirection without adding workspaces", () => workspace(async (explorer, project) => {
@@ -131,7 +131,7 @@ describe("explicit chat references", () => {
     expect(result).not.toHaveProperty("model");
     await expect(resolveProposalChatReferences(chosen, { ...scope, directoryIds: [] }, deps)).rejects.toThrow(/fora das pastas confirmadas/);
     await expect(resolveProposalChatReferences(chosen, { ...scope, projectId: "p2" }, deps)).rejects.toThrow(/fora das pastas confirmadas/);
-    await expect(resolveProposalChatReferences([...chosen, { kind: "profile", id: "profile-2" }], scope, deps)).rejects.toThrow(/apenas um perfil/);
+    await expect(resolveProposalChatReferences([...chosen, { kind: "profile", id: "profile-2" }], scope, deps)).rejects.toThrow(/apenas um agente/);
     await rm(join(project.path, "src", "main.ts"));
     await expect(resolveProposalChatReferences(chosen, scope, deps)).rejects.toThrow(/não está mais disponível/);
   }));

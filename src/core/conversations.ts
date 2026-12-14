@@ -211,7 +211,7 @@ export function coordinatorPrompt(text: string, previous: readonly ConversationM
     "Responda SOMENTE com um objeto JSON, sem texto antes ou depois, neste formato:",
     '{"reply": "resposta curta ao usuário", "proposals": [{"projectId": "...", "targetDirectoryId": "...", "directoryIds": ["..."], "title": "até 80 caracteres", "prompt": "instruções completas para o agente", "agent": "auto"}]}',
     "Regras: use somente ids do catálogo; targetDirectoryId é a pasta principal e deve estar em directoryIds; um pedido pode gerar várias tarefas, inclusive em projetos diferentes, uma por projeto ou parte independente;",
-    `"agent" é "auto" ou um id de agente do catálogo; o prompt de cada tarefa deve ser autossuficiente; se faltar informação para propor, pergunte em "reply" e deixe "proposals" vazio.${pinnedProjectId ? " O projeto marcado como fixado é o contexto desta conversa: prefira-o." : ""}`,
+    `"agent" é "auto" ou o id do provedor que fará a tarefa, listado em "agentes" no catálogo; o prompt de cada tarefa deve ser autossuficiente; se faltar informação para propor, pergunte em "reply" e deixe "proposals" vazio.${pinnedProjectId ? " O projeto marcado como fixado é o contexto desta conversa: prefira-o." : ""}`,
     "",
     "Catálogo:",
     catalogText(catalog, pinnedProjectId),
@@ -270,7 +270,7 @@ function checkProposal(item: unknown, catalog: CoordinatorCatalog): Omit<TaskPro
   if (!title || title.length > 160) return "título ausente ou longo demais.";
   if (!prompt || prompt.length > 20_000) return "instruções ausentes ou longas demais.";
   const agent = text("agent") || "auto";
-  if (agent !== "auto" && !catalog.agents.some((candidate) => candidate.id === agent)) return "agente inexistente.";
+  if (agent !== "auto" && !catalog.agents.some((candidate) => candidate.id === agent)) return "provedor inexistente.";
   return { projectId: project.id, targetDirectoryId: target, directoryIds, title, prompt, agent };
 }
 

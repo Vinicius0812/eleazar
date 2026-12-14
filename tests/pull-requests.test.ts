@@ -6,15 +6,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { GhPullRequestInspector, parsePullRequest } from "../src/adapters/gh-pull-requests.js";
 import { runProcess } from "../src/adapters/process-runner.js";
-import type { AgentRunRequest, RouteDecision } from "../src/core/contracts.js";
 import type { PullRequestInspector, PullRequestState, RepositoryPublisher } from "../src/core/control-room.js";
 import { OutboundActionService } from "../src/core/outbound-actions.js";
 import { PullRequestService } from "../src/core/pull-requests.js";
 import { createControlRoomServer } from "../src/control-room/local-api.js";
 import { createLocalControlRoomService } from "../src/control-room/local-service.js";
-import { ControlRoomTaskExecutor, type ControlRoomTaskRunner } from "../src/control-room/task-executor.js";
 import { SqliteControlRoomStore } from "../src/persistence/sqlite-control-room-store.js";
-import { acpRegistry } from "./helpers.js";
 
 const temporaryDirectories: string[] = [];
 const stores: SqliteControlRoomStore[] = [];
@@ -129,7 +126,7 @@ describe("PullRequestService", () => {
   });
 });
 
-/** A task that already ran once in its own worktree, using real Git and a deterministic runner. */
+/** A finished task with a worktree provisioned by Git. */
 async function finishedTask() {
   const home = await mkdtemp(join(tmpdir(), "eleazar-pull-requests-")); temporaryDirectories.push(home);
   const repository = await mkdtemp(join(tmpdir(), "eleazar-pull-requests-repo-")); temporaryDirectories.push(repository);
@@ -140,12 +137,8 @@ async function finishedTask() {
   const service = createLocalControlRoomService(store, { worktreeRoot: join(home, "worktrees") });
   const project = service.registerProject({ name: "Repo", path: repository });
   const task = service.createTask({ projectId: project.id, title: "Nota", prompt: "Crie nota.txt" });
-  const route: RouteDecision = { taskKind: "implementation", selected: "codex",
-    candidates: [{ provider: "codex", score: 100, reasons: ["teste"], health: { provider: "codex", available: true, authenticated: true, detail: "teste" } }] };
-  const runner: ControlRoomTaskRunner = { router: { route: async () => route },
-    run: async (_request: AgentRunRequest) => ({ route, result: { provider: "codex", status: "success", response: "feito", durationMs: 1 } }) };
-  await new ControlRoomTaskExecutor(service, runner, acpRegistry()).start(task.id, "codex");
-  await vi.waitFor(() => expect(store.getTask(task.id)?.status).toBe("completed"));
+  const running = await service.dispatch(task.id, { selectedProvider: "codex", reason: "teste", candidates: [], requestedActions: ["create_worktree"] });
+  service.finishProviderRun(task.id, running.dispatchLease!, { provider: "codex", status: "success", response: "feito", durationMs: 1 });
   return { service, store, task };
 }
 

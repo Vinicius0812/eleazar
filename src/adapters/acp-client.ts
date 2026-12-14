@@ -117,7 +117,7 @@ export class AcpClient {
     try {
       const result = await this.withConnection({ ...request, ...(timeoutMs === undefined ? {} : { timeoutMs }) }, async (agent, state, setActiveSession) => {
         if (request.images?.length && state.capabilities.promptCapabilities?.image !== true) {
-          throw new Error("O agente selecionado não recebe imagens. Tente um agente compatível ou envie somente texto.");
+          throw new Error("O provedor selecionado não recebe imagens. Escolha um provedor compatível ou envie somente texto.");
         }
         request.assertAreaScope?.();
         const session = await openSession(agent, state.capabilities, request.cwd, request.sessionId, request.additionalDirectories, this.deps.sessionMeta?.(request), request.systemPrompt);

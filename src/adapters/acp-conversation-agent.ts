@@ -20,7 +20,7 @@ export class AcpConversationAgent implements ConversationAgent {
 
   async respond(turn: ConversationTurn): ReturnType<ConversationAgent["respond"]> {
     const adapter = this.adapter();
-    if (!adapter) return { text: "", error: "O agente da conversa não está registrado neste host. Confira a tela Agentes." };
+    if (!adapter) return { text: "", error: "O provedor da conversa não está registrado neste host. Confira a tela Provedores." };
     if (turn.mode === "general" && !turn.model) return { text: "", error: "O Chat exige um modelo econômico explícito." };
     const model = turn.model ?? this.model?.() ?? undefined;
     let activeModel: string | undefined;

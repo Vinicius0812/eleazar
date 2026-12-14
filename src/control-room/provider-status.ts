@@ -159,7 +159,7 @@ export class ProviderStatusService {
       if (before.version !== expectedVersion) throw new Error("A versão mudou. Atualize o status e confira antes de continuar.");
       const hasActiveRun = this.controlRoom.listTasks().some((task) => task.dispatchLease &&
         this.controlRoom.store.listExecutions(task.id).some((run) => run.status === "running" && run.provider === provider));
-      if (hasActiveRun) throw new Error("Espere a tarefa desse agente terminar antes de atualizar.");
+      if (hasActiveRun) throw new Error("Espere a tarefa desse provedor terminar antes de atualizar.");
       const executable = before.executablePath && before.executableSource ? { path: before.executablePath, source: before.executableSource } : null;
       const target = { provider, version: expectedVersion, available: before.available, executable };
       const updateCommand = nativeUpdateCommand(target);

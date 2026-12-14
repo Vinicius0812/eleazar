@@ -69,8 +69,8 @@ export function TaskSidePanel({ task, project, runs, siblings = [], providers, a
   return (
     <aside className="task-side" aria-label="Detalhes da tarefa">
       <section>
-        <h2><Bot size={15} aria-hidden="true" /> Agentes</h2>
-        {!agents.length && <p className="task-side-empty">Nenhum agente trabalhou nesta tarefa ainda. Ao executar, o Automático escolhe um, ou vai quem você indicar.</p>}
+        <h2><Bot size={15} aria-hidden="true" /> Provedores</h2>
+        {!agents.length && <p className="task-side-empty">Nenhum provedor executou esta tarefa. Escolha um provedor ou use o Automático.</p>}
         <ul className="task-side-agents">
           {agents.map((agent) => (
             <li key={agent.key}>
@@ -79,7 +79,7 @@ export function TaskSidePanel({ task, project, runs, siblings = [], providers, a
                 <strong>{agent.label}</strong>
                 <span className="task-side-role">{agent.role}</span>
                 <dl>
-                  <div><dt>Modelo</dt><dd>{agent.model ?? "Padrão do agente"}</dd></div>
+                  <div><dt>Modelo</dt><dd>{agent.model ?? "Padrão do provedor"}</dd></div>
                   <div><dt>Rodadas</dt><dd>{agent.turns} · {runStatusLabel[agent.last.status]}</dd></div>
                   {agent.tokens > 0 && <div><dt>Tokens</dt><dd>{agent.tokens.toLocaleString("pt-BR")}</dd></div>}
                 </dl>
@@ -93,7 +93,7 @@ export function TaskSidePanel({ task, project, runs, siblings = [], providers, a
 
       {(profile || (task.skillIds?.length ?? 0) > 0) && (
         <section>
-          <h2><Sparkles size={15} aria-hidden="true" /> Perfil e skills</h2>
+          <h2><Sparkles size={15} aria-hidden="true" /> Agente e skills</h2>
           {profile && <p className="task-side-profile"><strong>{profile.name}</strong>{profile.role ? ` · ${profile.role}` : ""}<br /><small>Prefere {profile.provider ?? "o Automático"}{profile.model ? ` · ${profile.model}` : ""}</small></p>}
           <ul className="task-side-skills">
             {[...new Set([...(profile?.skillIds ?? []), ...(task.skillIds ?? [])])].map((id) => skills.find((skill) => skill.id === id)).filter((skill): skill is Skill => Boolean(skill))

@@ -196,19 +196,19 @@ export function TaskComposer({ projects, initialProjectId, busy, error, onSubmit
       </div>
       {(agentProfiles.length > 0 || skills.length > 0) && (
         <details className="composer-options" open={Boolean(chosenAgent) || skillIds.length > 0}>
-          <summary>Perfil e skills{chosenAgent || selectedSkillIds.size ? ` · ${[chosenAgent?.name, selectedSkillIds.size ? `${selectedSkillIds.size} skill${selectedSkillIds.size === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · ")}` : ""}</summary>
+          <summary>Agente e skills{chosenAgent || selectedSkillIds.size ? ` · ${[chosenAgent?.name, selectedSkillIds.size ? `${selectedSkillIds.size} skill${selectedSkillIds.size === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · ")}` : ""}</summary>
           {agentProfiles.length > 0 && <label>
-            Perfil
+            Agente
             <Select value={agentProfileId} onChange={setAgentProfileId} searchable={agentProfiles.length > 8}
               options={[{ value: "", label: "Nenhum (só o pedido)" }, ...agentProfiles.map((agent) => ({ value: agent.id, label: agent.name, description: agent.role || undefined }))]} />
-            <small>{chosenAgent ? `Envia a função, as instruções e ${chosenAgent.skillIds.length} skill(s) do perfil${chosenAgent.provider ? `; prefere ${chosenAgent.provider}${chosenAgent.model ? ` (${chosenAgent.model})` : ""} quando você deixar no Automático` : ""}.` : "O perfil vai junto com o pedido, qualquer que seja o agente."}</small>
+            <small>{chosenAgent ? `Envia a função, as instruções e ${chosenAgent.skillIds.length} skill(s) do agente${chosenAgent.provider ? `; prefere ${chosenAgent.provider}${chosenAgent.model ? ` (${chosenAgent.model})` : ""} quando você deixar no Automático` : ""}.` : "A função, as instruções e as skills do agente acompanham o pedido em qualquer provedor."}</small>
           </label>}
           {skills.length > 0 && <fieldset className="task-scope catalog-skills" onKeyDown={handleSkillKey}>
             <legend>Skills desta tarefa ({selectedSkillIds.size})</legend>
             {selectedSkills.length > 0 && <ul className="task-side-skills catalog-skill-chips" aria-label="Skills selecionadas">
               {selectedSkills.map((skill) => <li key={skill.id} title={skill.name}>
                 <span className="catalog-skill-name">{skill.name}</span>
-                {profileSkillIds.has(skill.id) ? <span className="catalog-skill-origin">Do perfil</span>
+                {profileSkillIds.has(skill.id) ? <span className="catalog-skill-origin">Do agente</span>
                   : <button type="button" aria-label={`Remover ${skill.name}`} onClick={() => {
                     removeSkill(skill.id);
                     skillSearch.current?.focus();
@@ -223,13 +223,13 @@ export function TaskComposer({ projects, initialProjectId, busy, error, onSubmit
                 const fromProfile = profileSkillIds.has(skill.id);
                 return <label key={skill.id} className="scope-option" title={skill.description ? `${skill.name} — ${skill.description}` : skill.name}>
                   <input type="checkbox" checked={selectedSkillIds.has(skill.id)} disabled={fromProfile}
-                    aria-description={[fromProfile ? "Do perfil" : "", skill.description].filter(Boolean).join(". ") || undefined}
+                    aria-description={[fromProfile ? "Do agente" : "", skill.description].filter(Boolean).join(". ") || undefined}
                     onChange={(event) => {
                       if (event.target.checked) setSkillIds((current) => [...current, skill.id]);
                       else removeSkill(skill.id);
                     }} />
                   <span className="catalog-skill-name">{skill.name}</span>
-                  {fromProfile && <span className="catalog-skill-origin" aria-hidden="true">Do perfil</span>}
+                  {fromProfile && <span className="catalog-skill-origin" aria-hidden="true">Do agente</span>}
                 </label>;
               })}
             </div>
@@ -261,22 +261,22 @@ export function TaskComposer({ projects, initialProjectId, busy, error, onSubmit
         )}
         {comparable && (
           <fieldset className="task-scope composer-compare">
-            <legend>Comparar agentes</legend>
+            <legend>Comparar provedores</legend>
             <label className="scope-option">
               <input type="checkbox" checked={compare} onChange={(event) => setCompare(event.target.checked)} />
-              Rodar com dois agentes ao mesmo tempo e comparar as alterações
+              Rodar com dois provedores ao mesmo tempo e comparar as alterações
             </label>
             {compare && <div className="composer-target">
               {([0, 1] as const).map((index) => (
                 <label key={index}>
-                  {index === 0 ? "Primeiro agente" : "Segundo agente"}
+                  {index === 0 ? "Primeiro provedor" : "Segundo provedor"}
                   <Select value={rivals[index]} onChange={(value) => setRivals(index === 0 ? [value, rivals[1]] : [rivals[0], value])}
                     options={agents.map((agent) => ({ value: agent.id, label: agent.label }))} />
                 </label>
               ))}
             </div>}
-            <small>Cada agente trabalha na própria cópia separada, com branch própria. Você escolhe qual versão manter depois das execuções.</small>
-            {compare && rivals[0] === rivals[1] && <small className="error-text">Escolha dois agentes diferentes.</small>}
+            <small>Cada provedor trabalha na própria cópia separada, com branch própria. Você escolhe qual versão manter depois das execuções.</small>
+            {compare && rivals[0] === rivals[1] && <small className="error-text">Escolha dois provedores diferentes.</small>}
           </fieldset>
         )}
         <label>
@@ -305,7 +305,7 @@ export function TaskComposer({ projects, initialProjectId, busy, error, onSubmit
         {exhausted.length > 0 && <small role="alert">{exhausted.map((item) => item.label).join(", ")}: cota esgotada. A execução será recusada enquanto a cota estiver esgotada.</small>}
         <small><kbd>Ctrl</kbd> + <kbd>Enter</kbd> {comparing ? "cria" : "cria e executa"}.</small>
         {!comparing && <div className="composer-run" role="group" aria-label="Quem executa">
-          <Select aria-label="Agente que executa" size="compact" value={runProvider} disabled={busy} onChange={(value) => { setRunProvider(value); setRunModel(""); }}
+          <Select aria-label="Provedor que executa" size="compact" value={runProvider} disabled={busy} onChange={(value) => { setRunProvider(value); setRunModel(""); }}
             options={[{ value: "auto", label: "Automático" }, ...runnable.map((item) => ({ value: item.provider, label: `${item.label}${!item.available ? " (não encontrado)" : item.authenticated === false ? " (falta entrar)" : ""}`, disabled: !item.available || item.authenticated === false }))]} />
           {modelChoices.length > 0 && <Select aria-label="Modelo" size="compact" value={runModel} disabled={busy} onChange={setRunModel} searchable={modelChoices.length > 8}
             options={[{ value: "", label: "Modelo padrão" }, ...modelChoices.map((model) => ({ value: model.id, label: model.name }))]} />}

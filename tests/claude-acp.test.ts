@@ -148,16 +148,26 @@ describe("Claude ACP stdio", () => {
     await withTempCwd("slow-report.json", async (cwd, report) => {
       const controller = new AbortController();
       let release: (choice: string) => void = () => undefined;
-      const onPermission = vi.fn(() => new Promise<string>((resolve) => { release = resolve; }));
+      let notifyPermission = () => {};
+      const permissionAsked = new Promise<void>((resolve) => { notifyPermission = resolve; });
+      const onPermission = vi.fn(() => new Promise<string>((resolve) => { release = resolve; notifyPermission(); }));
       const inTeardown = new Promise<void>((resolve) => { cleanup.entered = resolve; });
       const running = client().run({ cwd, prompt: "SLOW", signal: controller.signal, timeoutMs: 10_000, onPermission });
-      await vi.waitFor(() => expect(onPermission).toHaveBeenCalledTimes(1));
-      controller.abort();
-      await inTeardown; // the turn window is closed and the connection is still open
-      release("allow"); // the executor answers only now, after the run ended
-      const result = await running;
-      expect(result).toMatchObject({ status: "error", error: expect.stringContaining("cancelada"), response: "Claude partial " }); // partial output kept
-      expect(readReport(report)).toEqual({ outcome: "cancelled" }); // the late "allow" was never sent as a selection
+      const endedEarly = running.then((result) => { throw new Error(result.error ?? "ACP ended before the test could answer the permission."); });
+      try {
+        await Promise.race([permissionAsked, endedEarly]);
+        expect(onPermission).toHaveBeenCalledTimes(1);
+        controller.abort();
+        await Promise.race([inTeardown, endedEarly]); // the turn window is closed and the connection is still open
+        release("allow");
+        const result = await running;
+        expect(result).toMatchObject({ status: "error", error: expect.stringContaining("cancelada"), response: "Claude partial " });
+        expect(readReport(report)).toEqual({ outcome: "cancelled" });
+      } finally {
+        controller.abort();
+        release("allow");
+        await running;
+      }
     });
   });
   it("denies without a callback and rejects unannounced models", async () => {

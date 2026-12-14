@@ -14,13 +14,40 @@ import { SqliteControlRoomStore } from "../src/persistence/sqlite-control-room-s
 import { acpRegistry } from "./helpers.js";
 
 const directories: string[] = [];
-afterEach(async () => { await Promise.all(directories.splice(0).map((path) => rm(path, { recursive: true, force: true }))); });
+const stores: SqliteControlRoomStore[] = [];
+const executors: Array<{ store: SqliteControlRoomStore; executor: ControlRoomTaskExecutor }> = [];
+afterEach(async () => {
+  try {
+    for (const { store, executor } of executors.splice(0)) {
+      for (const execution of store.listTasks().flatMap((task) => store.listExecutions(task.id))) {
+        if (!executor.isActive(execution.id)) continue;
+        if (execution.status === "running") executor.cancel(execution.id);
+        await vi.waitFor(() => expect(executor.isActive(execution.id)).toBe(false), { timeout: 5_000 });
+      }
+    }
+  } finally {
+    for (const store of stores.splice(0)) store.close();
+    await Promise.all(directories.splice(0).map((path) => rm(path, { recursive: true, force: true })));
+  }
+});
+
+function openStore(path: string) {
+  const store = new SqliteControlRoomStore(path);
+  stores.push(store);
+  return store;
+}
 
 async function fixture() {
   const directory = await mkdtemp(join(tmpdir(), "eleazar-acp-backend-")); directories.push(directory);
   const path = join(directory, ".eleazar", "control-room.sqlite");
-  const store = new SqliteControlRoomStore(path);
-  return { store, path, service: createLocalControlRoomService(store) };
+  const store = openStore(path);
+  const service = createLocalControlRoomService(store);
+  const launch = (runner: ControlRoomTaskRunner, registry: ReturnType<typeof acpRegistry>) => {
+    const executor = new ControlRoomTaskExecutor(service, runner, registry);
+    executors.push({ store, executor });
+    return executor;
+  };
+  return { directory, store, path, service, launch };
 }
 const route: RouteDecision = { selected: "codex", taskKind: "implementation", candidates: [
   { provider: "codex", score: 1, reasons: ["test"], health: { provider: "codex", available: true, authenticated: true, detail: "test" } }
@@ -39,18 +66,21 @@ async function serve(service: ReturnType<typeof createLocalControlRoomService>, 
   const server = createControlRoomServer(service, executor);
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address(); if (!address || typeof address === "string") throw new Error("No address");
-  return { base: `http://127.0.0.1:${address.port}/api/control-room`, close: () => new Promise<void>((resolve) => server.close(() => resolve())) };
+  return { base: `http://127.0.0.1:${address.port}/api/control-room`, close: () => new Promise<void>((resolve) => {
+    server.close(() => resolve());
+    server.closeAllConnections();
+  }) };
 }
 
 describe("ACP Control Room backend", () => {
   it("serves provider-neutral catalogs for Codex and Claude", async () => {
-    const { store, service } = await fixture();
-    const project = service.registerProject({ name: "P", path: process.cwd() });
+    const { directory, service, launch } = await fixture();
+    const project = service.registerProject({ name: "P", path: directory });
     const claudeInspector = { inspect: async () => ({ runtime: { path: "C:/claude.exe", version: "2.1.322", source: "user" },
       protocolVersion: 1, agentName: "claude-acp", capabilities: { loadSession: true }, sessionId: "catalog",
       configOptions: [{ id: "model", category: "model", name: "Model", type: "select", currentValue: "sonnet",
         options: [{ value: "sonnet", name: "Sonnet" }, { value: "opus", name: "Opus" }] }] }) } as unknown as ClaudeAcpClient;
-    const executor = new ControlRoomTaskExecutor(service, runner(async () => ({ route,
+    const executor = launch(runner(async () => ({ route,
       result: { provider: "codex", status: "success", response: "ok", durationMs: 1 } })), acpRegistry({ codex: acpInspector, claude: claudeInspector }));
     const api = await serve(service, executor);
     try {
@@ -61,11 +91,11 @@ describe("ACP Control Room backend", () => {
       expect(codex.models).toContainEqual(expect.objectContaining({ id: "gpt-test" }));
       expect(claude).toMatchObject({ provider: "claude", capabilities: { loadSession: true }, defaultModel: "sonnet" });
       expect(claude.models).toContainEqual(expect.objectContaining({ id: "opus" }));
-    } finally { await api.close(); store.close(); }
+    } finally { await api.close(); }
   });
   it("resumes Claude only from the same provider and scope with advertised capability", async () => {
-    const { store, service } = await fixture();
-    const project = service.registerProject({ name: "P", path: process.cwd() });
+    const { directory, store, service, launch } = await fixture();
+    const project = service.registerProject({ name: "P", path: directory });
     const first = service.createTask({ projectId: project.id, title: "First", prompt: "P" });
     const running = await service.dispatch(first.id, { selectedProvider: "codex", reason: "test", candidates: [], requestedActions: [] });
     const prior = store.listExecutions(first.id)[0]!;
@@ -79,7 +109,7 @@ describe("ACP Control Room backend", () => {
     const run = vi.fn<ControlRoomTaskRunner["run"]>(async () => ({ route: claudeRoute,
       result: { provider: "claude", status: "success", response: "ok", durationMs: 1 } }));
     const fake: ControlRoomTaskRunner = { router: { route: async () => claudeRoute }, run };
-    const executor = new ControlRoomTaskExecutor(service, fake, acpRegistry({ codex: acpInspector, claude: claudeInspector }));
+    const executor = launch(fake, acpRegistry({ codex: acpInspector, claude: claudeInspector }));
     await expect(executor.start(next.id, "claude", undefined, "same-id")).rejects.toThrow("nao pertence");
     expect(store.listExecutions(next.id)).toHaveLength(0);
     const claudeTask = service.createTask({ projectId: project.id, title: "Claude previous", prompt: "P" });
@@ -91,40 +121,37 @@ describe("ACP Control Room backend", () => {
     await executor.start(next.id, "claude", undefined, "claude-id");
     await vi.waitFor(() => expect(run).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "claude-id" }), "claude"));
     await vi.waitFor(() => expect(store.getTask(next.id)?.status).toBe("completed"));
-    store.close();
   });
   it("backfills legacy executions without losing their output", async () => {
-    const { store, path, service } = await fixture();
-    const project = service.registerProject({ name: "P", path: process.cwd() });
+    const { directory, store, path, service } = await fixture();
+    const project = service.registerProject({ name: "P", path: directory });
     const task = service.createTask({ projectId: project.id, title: "Legacy", prompt: "P" });
     const running = await service.dispatch(task.id, { selectedProvider: "codex", reason: "test", candidates: [], requestedActions: [] });
     const id = store.listExecutions(task.id)[0]!.id;
     service.finishProviderRun(task.id, running.dispatchLease!, { provider: "codex", status: "success", response: "old output", durationMs: 1 });
     store.close();
-    const reopened = new SqliteControlRoomStore(path);
+    const reopened = openStore(path);
     expect(reopened.getExecution(id)).toMatchObject({ transport: "legacy", output: "old output", model: null, sessionId: null });
     expect(reopened.listExecutionEvents(id).at(-1)?.kind).toBe("completed");
-    reopened.close();
   });
 
   it("recovers an older running row with no lease", async () => {
-    const { store, path, service } = await fixture();
-    const project = service.registerProject({ name: "P", path: process.cwd() });
+    const { directory, store, path, service } = await fixture();
+    const project = service.registerProject({ name: "P", path: directory });
     const task = service.createTask({ projectId: project.id, title: "Legacy active", prompt: "P" });
     store.updateTask({ ...task, status: "running", dispatchLease: null });
     store.createExecution({ id: "old-run", taskId: task.id, leaseId: null, provider: "codex", status: "running",
       startedAt: new Date().toISOString(), finishedAt: null, summary: null });
     store.close();
-    const reopened = new SqliteControlRoomStore(path);
+    const reopened = openStore(path);
     expect(reopened.recoverInterruptedExecutions("restart")).toBe(1);
     expect(reopened.getTask(task.id)).toMatchObject({ status: "failed", dispatchLease: null });
     expect(reopened.getExecution("old-run")).toMatchObject({ status: "failed", transport: "legacy" });
-    reopened.close();
   });
 
   it("persists ordered visible events, permissions, metadata and recovers a waiting lease without replay", async () => {
-    const { store, path, service } = await fixture();
-    const project = service.registerProject({ name: "P", path: process.cwd() });
+    const { directory, store, path, service } = await fixture();
+    const project = service.registerProject({ name: "P", path: directory });
     const task = service.createTask({ projectId: project.id, title: "T", prompt: "P" });
     const dispatched = await service.dispatch(task.id, { selectedProvider: "codex", reason: "test", candidates: [], requestedActions: [] });
     const execution = store.listExecutions(task.id)[0]!;
@@ -142,7 +169,7 @@ describe("ACP Control Room backend", () => {
     expect(store.getExecutionPermission(permission.id)?.status).toBe("pending");
     store.close();
 
-    const reopened = new SqliteControlRoomStore(path);
+    const reopened = openStore(path);
     expect(reopened.recoverInterruptedExecutions("restart")).toBe(1);
     expect(reopened.recoverInterruptedExecutions("restart")).toBe(0);
     expect(reopened.getExecution(execution.id)).toMatchObject({ status: "failed", sessionId: "session-1", model: "gpt-test" });
@@ -157,12 +184,11 @@ describe("ACP Control Room backend", () => {
       payload: { configOptions: [{ id: "model", currentValue: "default-model" }] } });
     expect(reopened.getExecution(retryExecution.id)).toMatchObject({ model: "default-model", sessionId: "session-2" });
     recovered.finishProviderRun(task.id, retry.dispatchLease!, { provider: "codex", status: "success", response: "ok", durationMs: 1 });
-    reopened.close();
   });
 
   it("records message boundaries and a bounded plan without free-form fields", async () => {
-    const { store, service } = await fixture();
-    const project = service.registerProject({ name: "P", path: process.cwd() });
+    const { directory, store, service } = await fixture();
+    const project = service.registerProject({ name: "P", path: directory });
     const task = service.createTask({ projectId: project.id, title: "T", prompt: "P" });
     const dispatched = await service.dispatch(task.id, { selectedProvider: "codex", reason: "test", candidates: [], requestedActions: [] });
     const execution = store.listExecutions(task.id)[0]!;
@@ -184,12 +210,11 @@ describe("ACP Control Room backend", () => {
     expect(events[2]!.payload).toEqual({ entries: [{ content: "x".repeat(500), status: "in_progress" }, { content: "no status", status: "pending" }] });
     expect(events[3]!.payload.entries).toHaveLength(50);
     expect(JSON.stringify(events)).not.toContain("hidden");
-    store.close();
   });
 
   it("accepts model before dispatch, streams replay in order and resolves permission once", async () => {
-    const { store, service } = await fixture();
-    const project = service.registerProject({ name: "P", path: process.cwd() });
+    const { directory, store, service, launch } = await fixture();
+    const project = service.registerProject({ name: "P", path: directory });
     const task = service.createTask({ projectId: project.id, title: "T", prompt: "P" });
     let seenRequest: AgentRunRequest | undefined;
     const fake = runner(async (request) => {
@@ -201,7 +226,7 @@ describe("ACP Control Room backend", () => {
         { id: "allow", name: "Allow", kind: "allow_once" }, { id: "deny", name: "Deny", kind: "reject_once" }] });
       return { route, result: { provider: "codex", status: "success", response: String(choice), durationMs: 1, sessionId: "s1" } };
     });
-    const executor = new ControlRoomTaskExecutor(service, fake, acpRegistry({ codex: acpInspector }));
+    const executor = launch(fake, acpRegistry({ codex: acpInspector }));
     const api = await serve(service, executor);
     try {
       const config = await (await fetch(`${api.base}/providers/codex/config?directoryId=${project.directories[0]!.id}`)).json();
@@ -243,18 +268,18 @@ describe("ACP Control Room backend", () => {
       expect(seenRequest).toMatchObject({ model: "gpt-test" });
       expect((await post(`${path}/permissions/${permission.id}`, { optionId: "allow" })).status).toBe(409);
       expect((await post(`${path}/cancel`, {})).status).toBe(409);
-    } finally { await api.close(); store.close(); }
+    } finally { await api.close(); }
   });
 
   it("cancels an active permission and keeps cancellation ahead of late results", async () => {
-    const { store, service } = await fixture();
-    const project = service.registerProject({ name: "P", path: process.cwd() });
+    const { directory, store, service, launch } = await fixture();
+    const project = service.registerProject({ name: "P", path: directory });
     const task = service.createTask({ projectId: project.id, title: "T", prompt: "P" });
     const fake = runner(async (request) => {
       await request.onPermission?.({ sessionId: "s1", toolCallId: "tool", title: "Read", options: [{ id: "deny", name: "Deny", kind: "reject_once" }] });
       return { route, result: { provider: "codex", status: "success", response: "late", durationMs: 1 } };
     });
-    const executor = new ControlRoomTaskExecutor(service, fake, acpRegistry({ codex: acpInspector }));
+    const executor = launch(fake, acpRegistry({ codex: acpInspector }));
     await executor.start(task.id, "codex");
     const execution = store.listExecutions(task.id)[0]!;
     await vi.waitFor(() => expect(store.listExecutionPermissions(execution.id)).toHaveLength(1));
@@ -265,13 +290,12 @@ describe("ACP Control Room backend", () => {
     expect(store.listExecutionPermissions(execution.id)[0]?.status).toBe("cancelled");
     await expect(executor.start(task.id, "codex")).rejects.toThrow("Apenas tarefas na fila");
     await vi.waitFor(() => expect(executor.isActive(execution.id)).toBe(false));
-    store.close();
   });
 
   it("keeps a multi-directory lease while permission waits and accepts only matching retries", async () => {
-    const { store, service } = await fixture();
+    const { directory, store, service, launch } = await fixture();
     const extra = await mkdtemp(join(tmpdir(), "eleazar-acp-scope-")); directories.push(extra);
-    const project = service.registerProject({ name: "P", directories: [{ path: process.cwd() }, { path: extra }] });
+    const project = service.registerProject({ name: "P", directories: [{ path: directory }, { path: extra }] });
     const task = service.createTask({ projectId: project.id, targetDirectoryId: project.directories[0]!.id,
       directoryIds: project.directories.map((item) => item.id), title: "T", prompt: "P" });
     service.transitionTask(task.id, "queued", "operator", "scope approved");
@@ -285,31 +309,32 @@ describe("ACP Control Room backend", () => {
       await gate;
       return { route, result: { provider: "codex", status: "success", response: "done", durationMs: 1 } };
     });
-    const executor = new ControlRoomTaskExecutor(service, fake, acpRegistry({ codex: acpInspector }));
+    const executor = launch(fake, acpRegistry({ codex: acpInspector }));
     await executor.start(task.id, "codex");
     const execution = store.listExecutions(task.id)[0]!;
-    await vi.waitFor(() => expect(store.listExecutionPermissions(execution.id)).toHaveLength(1));
-    const permission = store.listExecutionPermissions(execution.id)[0]!;
-    expect(seenRequest?.additionalDirectories).toEqual([extra]);
-    expect(store.hasActiveDispatchForDirectories(project.directories.map((item) => item.id))).toBe(true);
-    expect(() => executor.respondPermission(execution.id, permission.id, "allow")).not.toThrow();
-    expect(() => executor.respondPermission(execution.id, permission.id, "allow")).not.toThrow();
-    expect(() => executor.respondPermission(execution.id, permission.id, "deny")).toThrow();
-    expect(store.listExecutionEvents(execution.id).filter((event) => event.kind === "permission_resolved")).toHaveLength(1);
-    release();
-    await vi.waitFor(() => expect(store.getTask(task.id)?.status).toBe("completed"));
-    expect(() => executor.respondPermission(execution.id, permission.id, "allow")).toThrow();
-    await vi.waitFor(() => expect(executor.isActive(execution.id)).toBe(false));
-    store.close();
+    try {
+      await vi.waitFor(() => expect(store.listExecutionPermissions(execution.id)).toHaveLength(1));
+      const permission = store.listExecutionPermissions(execution.id)[0]!;
+      expect(seenRequest?.additionalDirectories).toEqual([extra]);
+      expect(store.hasActiveDispatchForDirectories(project.directories.map((item) => item.id))).toBe(true);
+      expect(() => executor.respondPermission(execution.id, permission.id, "allow")).not.toThrow();
+      expect(() => executor.respondPermission(execution.id, permission.id, "allow")).not.toThrow();
+      expect(() => executor.respondPermission(execution.id, permission.id, "deny")).toThrow();
+      expect(store.listExecutionEvents(execution.id).filter((event) => event.kind === "permission_resolved")).toHaveLength(1);
+      release();
+      await vi.waitFor(() => expect(store.getTask(task.id)?.status).toBe("completed"));
+      expect(() => executor.respondPermission(execution.id, permission.id, "allow")).toThrow();
+      await vi.waitFor(() => expect(executor.isActive(execution.id)).toBe(false));
+    } finally { release(); }
   });
 
   it("releases SSE listeners when the client disconnects and permits Last-Event-ID preflight", async () => {
-    const { store, service } = await fixture();
-    const project = service.registerProject({ name: "P", path: process.cwd() });
+    const { directory, store, service, launch } = await fixture();
+    const project = service.registerProject({ name: "P", path: directory });
     const task = service.createTask({ projectId: project.id, title: "T", prompt: "P" });
     const dispatched = await service.dispatch(task.id, { selectedProvider: "codex", reason: "test", candidates: [], requestedActions: [] });
     const execution = store.listExecutions(task.id)[0]!;
-    const executor = new ControlRoomTaskExecutor(service, runner(async () => ({ route, result: { provider: "codex", status: "success", response: "ok", durationMs: 1 } })), acpRegistry());
+    const executor = launch(runner(async () => ({ route, result: { provider: "codex", status: "success", response: "ok", durationMs: 1 } })), acpRegistry());
     let removed = false;
     const original = service.onExecutionEvent.bind(service);
     vi.spyOn(service, "onExecutionEvent").mockImplementation((id, listener) => {
@@ -330,12 +355,12 @@ describe("ACP Control Room backend", () => {
       await vi.waitFor(() => expect(removed).toBe(true));
       service.recordAgentUpdate(execution.id, dispatched.dispatchLease!, { sessionId: "s1", kind: "agent_message_chunk", payload: { content: { type: "text", text: "after disconnect" } } });
       expect(service.listExecutionEvents(execution.id).map((event) => event.kind)).toEqual(["started", "agent_message_chunk"]);
-    } finally { await api.close(); store.close(); }
+    } finally { await api.close(); }
   });
 
   it("denies proven scope elevation and persistent permission, but accepts reject_once", async () => {
-    const { store, service } = await fixture();
-    const project = service.registerProject({ name: "P", path: process.cwd() });
+    const { directory, store, service } = await fixture();
+    const project = service.registerProject({ name: "P", path: directory });
     const task = service.createTask({ projectId: project.id, title: "T", prompt: "P" });
     const dispatched = await service.dispatch(task.id, { selectedProvider: "codex", reason: "test", candidates: [], requestedActions: [] });
     const execution = store.listExecutions(task.id)[0]!;
@@ -347,12 +372,11 @@ describe("ACP Control Room backend", () => {
     expect(() => service.decideAgentPermission(permission.id, "always")).toThrow("Elevacao");
     expect(service.decideAgentPermission(permission.id, "reject")).toMatchObject({ status: "selected", selectedOptionId: "reject" });
     expect(store.getTask(task.id)).toMatchObject({ status: "running", dispatchLease: dispatched.dispatchLease });
-    store.close();
   });
 
   it("loads only a prior ACP session from the same project scope", async () => {
-    const { store, service } = await fixture();
-    const project = service.registerProject({ name: "P", path: process.cwd() });
+    const { directory, store, service, launch } = await fixture();
+    const project = service.registerProject({ name: "P", path: directory });
     const first = service.createTask({ projectId: project.id, title: "First", prompt: "P" });
     const running = await service.dispatch(first.id, { selectedProvider: "codex", reason: "test", candidates: [], requestedActions: [] });
     const prior = store.listExecutions(first.id)[0]!;
@@ -362,26 +386,25 @@ describe("ACP Control Room backend", () => {
     let requestSeen: AgentRunRequest | undefined;
     const fake = runner(async (request) => { requestSeen = request; return { route,
       result: { provider: "codex", status: "success", response: "ok", durationMs: 1 } }; });
-    const executor = new ControlRoomTaskExecutor(service, fake, acpRegistry({ codex: acpInspector }));
+    const executor = launch(fake, acpRegistry({ codex: acpInspector }));
     await expect(executor.start(next.id, "codex", undefined, "foreign-session")).rejects.toThrow("nao pertence");
     expect(store.listExecutions(next.id)).toHaveLength(0);
     await executor.start(next.id, "codex", undefined, "owned-session");
     const execution = store.listExecutions(next.id)[0]!;
     await vi.waitFor(() => expect(executor.isActive(execution.id)).toBe(false));
     expect(requestSeen?.sessionId).toBe("owned-session");
-    store.close();
   });
 
   it("clears a pending permission when the provider times out", async () => {
-    const { store, service } = await fixture();
-    const project = service.registerProject({ name: "P", path: process.cwd() });
+    const { directory, store, service, launch } = await fixture();
+    const project = service.registerProject({ name: "P", path: directory });
     const task = service.createTask({ projectId: project.id, title: "T", prompt: "P" });
     const fake = runner(async (request) => {
       void request.onPermission?.({ sessionId: "s1", toolCallId: "tool", title: "Read", options: [
         { id: "allow", name: "Allow", kind: "allow_once" }] });
       return { route, result: { provider: "codex", status: "error", response: "", error: "Tempo ACP esgotado", durationMs: 50 } };
     });
-    const executor = new ControlRoomTaskExecutor(service, fake, acpRegistry({ codex: acpInspector }));
+    const executor = launch(fake, acpRegistry({ codex: acpInspector }));
     await executor.start(task.id, "codex");
     const execution = store.listExecutions(task.id)[0]!;
     await vi.waitFor(() => expect(store.getTask(task.id)?.status).toBe("failed"));
@@ -390,20 +413,19 @@ describe("ACP Control Room backend", () => {
     expect(store.getExecution(execution.id)).toMatchObject({ status: "failed" });
     expect(store.listExecutionPermissions(execution.id)[0]?.status).toBe("cancelled");
     expect(store.listExecutionEvents(execution.id).at(-1)?.kind).toBe("failed");
-    store.close();
   });
 
   it("returns a clear unavailable response when the Codex catalog cannot initialize", async () => {
-    const { store, service } = await fixture();
-    const project = service.registerProject({ name: "P", path: process.cwd() });
+    const { directory, service, launch } = await fixture();
+    const project = service.registerProject({ name: "P", path: directory });
     const unavailable = { inspect: async () => { throw new Error("runtime ausente"); } } as unknown as CodexAcpClient;
-    const executor = new ControlRoomTaskExecutor(service, runner(async () => ({ route,
+    const executor = launch(runner(async () => ({ route,
       result: { provider: "codex", status: "success", response: "ok", durationMs: 1 } })), acpRegistry({ codex: unavailable }));
     const api = await serve(service, executor);
     try {
       const response = await fetch(`${api.base}/providers/codex/config?directoryId=${project.directories[0]!.id}`);
       expect(response.status).toBe(503);
       expect(await response.json()).toMatchObject({ error: expect.stringContaining("runtime ausente") });
-    } finally { await api.close(); store.close(); }
+    } finally { await api.close(); }
   });
 });

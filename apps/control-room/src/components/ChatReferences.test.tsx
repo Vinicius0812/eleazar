@@ -40,14 +40,14 @@ describe("chat reference picker", () => {
     render(<Picker scoped={false} />);
     await user.click(screen.getByRole("button", { name: "Adicionar referência" }));
     expect(screen.getByText(/escolha um projeto/)).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Perfis de agente" }));
-    await user.click(await screen.findByRole("button", { name: /Revisor Perfil de agente/ }));
-    expect(screen.getByText("Perfil de agente: Revisor")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Agentes" }));
+    await user.click(await screen.findByRole("button", { name: /Revisor Agente/ }));
+    expect(screen.getByText("Agente: Revisor")).toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Seletor de referências" })).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Adicionar referência" }));
-    expect(await screen.findByRole("button", { name: /Documentador Remova o perfil selecionado/ })).toBeDisabled();
+    expect(await screen.findByRole("button", { name: /Documentador Remova o agente selecionado/ })).toBeDisabled();
     await user.click(screen.getByRole("button", { name: "Remover referência Revisor" }));
-    expect(screen.queryByText("Perfil de agente: Revisor")).not.toBeInTheDocument();
+    expect(screen.queryByText("Agente: Revisor")).not.toBeInTheDocument();
   });
 
   it("uses @ text to find files only inside the selected project", async () => {

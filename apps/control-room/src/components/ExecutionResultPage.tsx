@@ -34,7 +34,7 @@ export function ExecutionResultPage({ client, onSessionChanged, detail, loading,
         <div className="execution-heading">
           <span className="eyebrow">RESULTADO DA EXECUÇÃO</span>
           <h1>{task.title}</h1>
-          <p>{project.name} · {execution.provider ?? "Agente não informado"}{execution.model ? ` · ${execution.model}` : ""}</p>
+          <p>{project.name} · {execution.provider ?? "Provedor não informado"}{execution.model ? ` · ${execution.model}` : ""}</p>
         </div>
         <span className={`status ${execution.status}`}>{executionStatus[execution.status]}</span>
       </header>
@@ -63,7 +63,7 @@ export function ExecutionResultPage({ client, onSessionChanged, detail, loading,
             {history.map((item) => <button key={item.id} className={`history-item ${item.id === execution.id ? "current" : ""}`} onClick={() => onSelect(item.id)} aria-current={item.id === execution.id ? "page" : undefined}>
               <span className={`status ${item.status}`}>{executionStatus[item.status]}</span>
               <strong>{formatDate(item.finishedAt ?? item.startedAt)}</strong>
-              <small>{item.provider ?? "Agente não informado"}</small>
+              <small>{item.provider ?? "Provedor não informado"}</small>
             </button>)}
           </div>
         </aside>

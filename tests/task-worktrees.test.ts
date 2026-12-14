@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { GitRepositoryPublisher, withoutCredentials } from "../src/adapters/git-publisher.js";
 import { runProcess } from "../src/adapters/process-runner.js";
 import type { AgentRunRequest, AgentRunResult, ProviderName, RouteDecision } from "../src/core/contracts.js";
+import type { ControlRoomService } from "../src/core/control-room-service.js";
 import { OutboundActionService } from "../src/core/outbound-actions.js";
 import { createControlRoomServer } from "../src/control-room/local-api.js";
 import { createLocalControlRoomService } from "../src/control-room/local-service.js";
@@ -18,10 +19,26 @@ import { formatCommitMessage } from "../src/core/commit-message.js";
 
 const temporaryDirectories: string[] = [];
 const stores: SqliteControlRoomStore[] = [];
+const executors: Array<{ service: ControlRoomService; executor: ControlRoomTaskExecutor }> = [];
+const releaseRunners: Array<() => void> = [];
 afterEach(async () => {
-  for (const store of stores.splice(0)) store.close();
-  await Promise.all(temporaryDirectories.splice(0).map((path) => rm(path, { recursive: true, force: true, maxRetries: 3 })));
+  for (const release of releaseRunners.splice(0)) release();
+  try {
+    for (const { service, executor } of executors.splice(0)) {
+      const executions = service.store.listTasks().flatMap((task) => service.store.listExecutions(task.id));
+      await vi.waitFor(() => expect(executions.filter(({ id }) => executor.isActive(id))).toEqual([]), { timeout: 5_000 });
+    }
+  } finally {
+    for (const store of stores.splice(0)) store.close();
+    await Promise.all(temporaryDirectories.splice(0).map((path) => rm(path, { recursive: true, force: true, maxRetries: 3 })));
+  }
 });
+
+function createExecutor(service: ControlRoomService, runner: ControlRoomTaskRunner) {
+  const executor = new ControlRoomTaskExecutor(service, runner, acpRegistry());
+  executors.push({ service, executor });
+  return executor;
+}
 
 describe("tarefa isolada em worktree", () => {
   it("roda em branch propria, continua na mesma worktree e nao toca o checkout do usuario", async () => {
@@ -29,10 +46,10 @@ describe("tarefa isolada em worktree", () => {
     const project = service.registerProject({ name: "Repo", path: repository });
     const task = service.createTask({ projectId: project.id, title: "Criar nota", prompt: "Crie nota.txt" });
     const runner = writingRunner("nota.txt");
-    const executor = new ControlRoomTaskExecutor(service, runner, acpRegistry());
+    const executor = createExecutor(service, runner);
 
     await executor.start(task.id, "codex");
-    await vi.waitFor(() => expect(store.getTask(task.id)?.status).toBe("completed"));
+    await vi.waitFor(() => expect(store.getTask(task.id)?.status).toBe("completed"), { timeout: 5_000 });
     const [worktree] = store.listTaskWorktrees(task.id);
     expect(worktree).toMatchObject({ branch: expect.stringMatching(/^eleazar\/criar-nota-/), directoryId: project.directories[0]!.id });
     expect(runner.requests[0]).toMatchObject({ cwd: worktree!.path, prompt: expect.stringContaining(`Branch da tarefa: ${worktree!.branch}`) });
@@ -42,7 +59,7 @@ describe("tarefa isolada em worktree", () => {
     expect(store.listExecutionFiles(store.listExecutions(task.id)[0]!.id)).toMatchObject([{ path: "nota.txt", kind: "untracked" }]);
 
     await executor.continueTask(task.id, "Agora acrescente uma linha");
-    await vi.waitFor(() => expect(store.getTask(task.id)?.status).toBe("completed"));
+    await vi.waitFor(() => expect(store.getTask(task.id)?.status).toBe("completed"), { timeout: 5_000 });
     expect(runner.requests[1]).toMatchObject({ cwd: worktree!.path });
     expect(runner.requests[1]!.prompt).toContain("Agora acrescente uma linha");
     expect(runner.requests[1]!.prompt).toContain("Crie nota.txt");
@@ -56,12 +73,12 @@ describe("tarefa isolada em worktree", () => {
     const first = service.createTask({ projectId: project.id, title: "A", prompt: "Planeje A" });
     const second = service.createTask({ projectId: project.id, title: "B", prompt: "Planeje B" });
     const runner = writingRunner("a.txt", true);
-    const executor = new ControlRoomTaskExecutor(service, runner, acpRegistry());
+    const executor = createExecutor(service, runner);
     await executor.start(first.id, "codex");
     await expect(executor.start(second.id, "codex")).resolves.toMatchObject({ status: "running", usesWorktree: true });
     expect(store.listTaskWorktrees(first.id)[0]!.path).not.toBe(store.listTaskWorktrees(second.id)[0]!.path);
     runner.release();
-    await vi.waitFor(() => expect(store.getTask(second.id)?.status).toBe("completed"));
+    await vi.waitFor(() => expect([first.id, second.id].map((id) => store.getTask(id)?.status)).toEqual(["completed", "completed"]), { timeout: 5_000 });
   });
 
   it("um projeto em modo direto roda na propria pasta, mesmo sendo Git", async () => {
@@ -70,9 +87,9 @@ describe("tarefa isolada em worktree", () => {
     expect(project.isolation).toBe("worktree");
     const isolatedTask = service.createTask({ projectId: project.id, title: "Isolada", prompt: "Crie nota.txt" });
     const runner = writingRunner("nota.txt");
-    const executor = new ControlRoomTaskExecutor(service, runner, acpRegistry());
+    const executor = createExecutor(service, runner);
     await executor.start(isolatedTask.id, "codex");
-    await vi.waitFor(() => expect(store.getTask(isolatedTask.id)?.status).toBe("completed"));
+    await vi.waitFor(() => expect(store.getTask(isolatedTask.id)?.status).toBe("completed"), { timeout: 5_000 });
 
     const server = createControlRoomServer(service, executor);
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -87,7 +104,7 @@ describe("tarefa isolada em worktree", () => {
 
     const task = service.createTask({ projectId: project.id, title: "Direta", prompt: "Crie nota.txt" });
     await executor.start(task.id, "codex");
-    await vi.waitFor(() => expect(store.getTask(task.id)?.status).toBe("completed"));
+    await vi.waitFor(() => expect(store.getTask(task.id)?.status).toBe("completed"), { timeout: 5_000 });
     expect(runner.requests.at(-1)!.cwd).toBe(repository);
     expect(existsSync(join(repository, "nota.txt"))).toBe(true);
     expect(store.getTask(task.id)).toMatchObject({ usesWorktree: false, branch: null });
@@ -107,7 +124,7 @@ describe("tarefa isolada em worktree", () => {
     await git(repository, ["config", "filter.quebrado.required", "true"]);
     const project = service.registerProject({ name: "Repo", path: repository });
     const task = service.createTask({ projectId: project.id, title: "Falhar", prompt: "Leia" });
-    const executor = new ControlRoomTaskExecutor(service, writingRunner("nota.txt"), acpRegistry());
+    const executor = createExecutor(service, writingRunner("nota.txt"));
     const published: string[] = [];
     const started = executor.start(task.id, "codex");
     started.catch(() => undefined);
@@ -131,7 +148,7 @@ describe("tarefa isolada em worktree", () => {
     await git(repository, ["config", "filter.lento.smudge", "sleep 30"]);
     const project = service.registerProject({ name: "Repo", path: repository });
     const task = service.createTask({ projectId: project.id, title: "Cancelar", prompt: "Leia" });
-    const executor = new ControlRoomTaskExecutor(service, writingRunner("nota.txt"), acpRegistry());
+    const executor = createExecutor(service, writingRunner("nota.txt"));
     const started = executor.start(task.id, "codex");
     started.catch(() => undefined);
     await vi.waitFor(async () => expect((await git(repository, ["worktree", "list", "--porcelain"])).match(/^worktree /gm)).toHaveLength(2), { timeout: 10_000 });
@@ -153,7 +170,7 @@ describe("tarefa isolada em worktree", () => {
     await git(repository, ["commit", "-m", "caminho longo"]);
     const project = service.registerProject({ name: "Repo", path: repository });
     const task = service.createTask({ projectId: project.id, title: "Longa", prompt: "Crie nota.txt" });
-    const executor = new ControlRoomTaskExecutor(service, writingRunner("nota.txt"), acpRegistry());
+    const executor = createExecutor(service, writingRunner("nota.txt"));
     await executor.start(task.id, "codex");
     await vi.waitFor(() => expect(store.getTask(task.id)?.status).toBe("completed"));
     const [worktree] = store.listTaskWorktrees(task.id);
@@ -170,7 +187,7 @@ describe("tarefa isolada em worktree", () => {
     const project = service.registerProject({ name: "Pasta", path: folder });
     const task = service.createTask({ projectId: project.id, title: "Anotar", prompt: "Crie nota.txt" });
     const runner = writingRunner("nota.txt");
-    const executor = new ControlRoomTaskExecutor(service, runner, acpRegistry());
+    const executor = createExecutor(service, runner);
 
     await executor.start(task.id, "codex");
     await vi.waitFor(() => expect(store.getTask(task.id)?.status).toBe("completed"));
@@ -180,7 +197,7 @@ describe("tarefa isolada em worktree", () => {
     expect(store.listTaskWorktrees(task.id)).toEqual([]);
 
     await executor.continueTask(task.id, "Continue");
-    await vi.waitFor(() => expect(store.listExecutions(task.id)).toMatchObject([{ status: "completed" }, { status: "completed" }]));
+    await vi.waitFor(() => expect(store.listExecutions(task.id)).toMatchObject([{ status: "completed" }, { status: "completed" }]), { timeout: 5_000 });
     expect(runner.requests[1]!.cwd).toBe(folder);
 
     const actions = new OutboundActionService(store, new GitRepositoryPublisher());
@@ -192,7 +209,7 @@ describe("tarefa isolada em worktree", () => {
     const project = service.registerProject({ name: "Repo", path: repository });
     const task = service.createTask({ projectId: project.id, title: "A", prompt: "Planeje A" });
     const runner = writingRunner("a.txt");
-    const executor = new ControlRoomTaskExecutor(service, runner, acpRegistry());
+    const executor = createExecutor(service, runner);
     await expect(executor.continueTask(task.id, "cedo demais")).rejects.toThrow("depois que o turno anterior terminar");
     await executor.start(task.id, "codex");
     await vi.waitFor(() => expect(store.getTask(task.id)?.status).toBe("completed"));
@@ -204,7 +221,7 @@ describe("tarefa isolada em worktree", () => {
       const response = await fetch(`http://127.0.0.1:${address.port}/api/control-room/tasks/${task.id}/messages`, {
         method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ prompt: "Mais um passo" }) });
       expect(response.status).toBe(202);
-      await vi.waitFor(() => expect(store.listExecutions(task.id)).toMatchObject([{ prompt: "Mais um passo", status: "completed" }, { status: "completed" }]));
+      await vi.waitFor(() => expect(store.listExecutions(task.id)).toMatchObject([{ prompt: "Mais um passo", status: "completed" }, { status: "completed" }]), { timeout: 5_000 });
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
@@ -214,7 +231,7 @@ describe("tarefa isolada em worktree", () => {
     const { service, store, repository } = await fixture();
     const project = service.registerProject({ name: "Repo", path: repository });
     const task = service.createTask({ projectId: project.id, title: "Limpar", prompt: "Crie nota.txt" });
-    const executor = new ControlRoomTaskExecutor(service, writingRunner("nota.txt"), acpRegistry());
+    const executor = createExecutor(service, writingRunner("nota.txt"));
     await executor.start(task.id, "codex");
     await vi.waitFor(() => expect(store.getTask(task.id)?.status).toBe("completed"));
     const [worktree] = store.listTaskWorktrees(task.id);
@@ -233,7 +250,7 @@ describe("publicacao direta com selecao", () => {
     const context = await fixture();
     const project = context.service.registerProject({ name: "Direto", path: context.repository, isolation: "direct" });
     const task = context.service.createTask({ projectId: project.id, title: "Direto", prompt: "Crie nota.txt" });
-    const executor = new ControlRoomTaskExecutor(context.service, writingRunner("nota.txt"), acpRegistry());
+    const executor = createExecutor(context.service, writingRunner("nota.txt"));
     await executor.start(task.id, "codex");
     await vi.waitFor(() => expect(context.store.getTask(task.id)?.status).toBe("completed"), { timeout: 10_000 });
     const actions = new OutboundActionService(context.store, new GitRepositoryPublisher());
@@ -266,7 +283,7 @@ describe("publicacao direta com selecao", () => {
     const primaryId = project.directories[1]!.id;
     const task = service.createTask({ projectId: project.id, title: "Web", prompt: "Crie nota.txt", targetDirectoryId: primaryId, directoryIds: project.directories.map((directory) => directory.id) });
     service.transitionTask(task.id, "queued", "operator", "scope approved");
-    await new ControlRoomTaskExecutor(service, writingRunner("nota.txt"), acpRegistry()).start(task.id, "codex");
+    await createExecutor(service, writingRunner("nota.txt")).start(task.id, "codex");
     await vi.waitFor(() => expect(store.getTask(task.id)?.status).toBe("completed"), { timeout: 10_000 });
     const actions = new OutboundActionService(store, new GitRepositoryPublisher());
     const [root] = await actions.directDirectories(task.id);
@@ -397,7 +414,7 @@ describe("acoes de saida com aprovacao", () => {
     const { service, store, repository } = await fixture();
     const project = service.registerProject({ name: "Repo", path: repository });
     const task = service.createTask({ projectId: project.id, title: "Selecionar", prompt: "Crie nota.txt" });
-    const executor = new ControlRoomTaskExecutor(service, writingRunner("nota.txt"), acpRegistry());
+    const executor = createExecutor(service, writingRunner("nota.txt"));
     await executor.start(task.id, "codex");
     await vi.waitFor(() => expect(store.getTask(task.id)?.status).toBe("completed"));
     const worktree = store.listTaskWorktrees(task.id)[0]!;
@@ -422,7 +439,7 @@ describe("acoes de saida com aprovacao", () => {
     await git(repository, ["remote", "add", "origin", remote]);
     const project = service.registerProject({ name: "Repo", path: repository });
     const task = service.createTask({ projectId: project.id, title: "Publicar", prompt: "Crie nota.txt" });
-    const executor = new ControlRoomTaskExecutor(service, writingRunner("nota.txt"), acpRegistry());
+    const executor = createExecutor(service, writingRunner("nota.txt"));
     await executor.start(task.id, "codex");
     await vi.waitFor(() => expect(store.getTask(task.id)?.status).toBe("completed"));
     const [worktree] = store.listTaskWorktrees(task.id);
@@ -455,7 +472,7 @@ describe("acoes de saida com aprovacao", () => {
     const project = service.registerProject({ name: "Repo", path: repository });
     const task = service.createTask({ projectId: project.id, title: "PR", prompt: "Crie nota.txt" });
     const runner = writingRunner("nota.txt", true);
-    const executor = new ControlRoomTaskExecutor(service, runner, acpRegistry());
+    const executor = createExecutor(service, runner);
     await executor.start(task.id, "codex");
     const calls: string[][] = [];
     const publisher = new GitRepositoryPublisher(async (command, args) => {
@@ -508,6 +525,7 @@ function writingRunner(file: string, blocked = false) {
   const requests: AgentRunRequest[] = [];
   let release = () => {};
   const gate = blocked ? new Promise<void>((resolve) => { release = resolve; }) : Promise.resolve();
+  if (blocked) releaseRunners.push(release);
   const runner: ControlRoomTaskRunner & { requests: AgentRunRequest[]; release(): void } = {
     requests,
     release: () => release(),

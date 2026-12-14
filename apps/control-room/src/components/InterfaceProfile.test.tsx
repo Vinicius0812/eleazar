@@ -76,7 +76,7 @@ describe("Interface profile", () => {
     const props = { projects: [], providersLoading: false, providersError: "", onAddProject: setup };
     const { rerender } = render(<WorkspaceGuide {...props} providers={[provider({ authenticated: null })]} />);
     expect(screen.getByText(/a conta ainda não foi confirmada/)).toBeVisible();
-    expect(screen.getByRole("link", { name: "Ver agentes" })).toHaveAttribute("href", "#/providers");
+    expect(screen.getByRole("link", { name: "Ver provedores" })).toHaveAttribute("href", "#/providers");
     expect(screen.getByText(/GitHub é um serviço separado/)).toHaveTextContent("não pode desfazer automaticamente");
     await user.click(screen.getByRole("button", { name: "Cadastrar projeto" }));
     expect(setup).toHaveBeenCalledOnce();

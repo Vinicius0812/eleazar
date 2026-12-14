@@ -12,9 +12,9 @@ const categories: { kind: Kind; label: string; Icon: typeof Folder }[] = [
   { kind: "file", label: "Arquivos", Icon: FileText },
   { kind: "folder", label: "Pastas", Icon: Folder },
   { kind: "skill", label: "Skills", Icon: Sparkles },
-  { kind: "profile", label: "Perfis de agente", Icon: Bot },
+  { kind: "profile", label: "Agentes", Icon: Bot },
 ];
-const labels: Record<Kind, string> = { file: "Arquivo", folder: "Pasta", skill: "Skill", profile: "Perfil de agente" };
+const labels: Record<Kind, string> = { file: "Arquivo", folder: "Pasta", skill: "Skill", profile: "Agente" };
 
 /** The unfinished @ token around the current cursor, not emails or ordinary mid-word text. */
 export function chatMention(text: string, cursor: number): { start: number; end: number; query: string } | null {
@@ -222,7 +222,7 @@ export function ChatReferences({ client, project, area, value, onChange, query, 
             const select = !(kind === "file" && reference.kind === "folder");
             return <li key={keyOf(reference)}>
               {select ? <button data-chat-reference-result type="button" className="chat-reference-choice" disabled={added || anotherProfile || value.length >= selectionLimit}
-                onClick={() => attach(reference)} title={label}><span>{label}</span><small>{added ? "Já selecionada" : anotherProfile ? "Remova o perfil selecionado para trocar" : hint}</small></button>
+                onClick={() => attach(reference)} title={label}><span>{label}</span><small>{added ? "Já selecionada" : anotherProfile ? "Remova o agente selecionado para trocar" : hint}</small></button>
                 : <span className="chat-reference-choice" title={label}>{label}</span>}
               {folder && <button data-chat-reference-result type="button" className="text-button" aria-label={`Explorar pasta ${label}`} onClick={() => browse(reference)}>Explorar</button>}
             </li>;

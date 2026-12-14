@@ -130,9 +130,9 @@ it("executes an approved proposal and resumes in the same Area after a backend r
     await expect(restarted.continueTask(task.id, "Continue", "codex")).rejects.toThrow("Claude ACP");
     failNext = true;
     await restarted.continueTask(task.id, "Continue");
-    await vi.waitFor(() => expect(store.getTask(task.id)?.status).toBe("failed"));
+    await vi.waitFor(() => expect(store.getTask(task.id)?.status).toBe("failed"), { timeout: 5_000 });
     await restarted.resume(task.id);
-    await vi.waitFor(() => expect(store.getTask(task.id)?.status).toBe("completed"));
+    await vi.waitFor(() => expect(store.getTask(task.id)?.status).toBe("completed"), { timeout: 5_000 });
     expect(requests).toHaveLength(3);
     for (const request of requests) {
       expect(request).toMatchObject({ cwd, additionalDirectories: [] });
@@ -140,7 +140,7 @@ it("executes an approved proposal and resumes in the same Area after a backend r
     }
     await rename(cwd, join(worktree!.path, "previous-alpha")); await mkdir(cwd);
     await restarted.continueTask(task.id, "Continue");
-    await vi.waitFor(() => expect(store.getTask(task.id)?.status).toBe("failed"));
+    await vi.waitFor(() => expect(store.getTask(task.id)?.status).toBe("failed"), { timeout: 5_000 });
     expect(store.listExecutions(task.id)[0]?.summary).toContain("mudou");
     expect(requests).toHaveLength(3);
     await rename(join(root, "alpha"), join(root, "previous-alpha")); await mkdir(join(root, "alpha"));

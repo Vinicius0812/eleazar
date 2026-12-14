@@ -76,11 +76,11 @@ describe("Comparacao entre agentes", () => {
     } finally { store.close(); }
   });
 
-  it("recusa comparar sem worktree ou com o mesmo agente duas vezes", async () => {
+  it("recusa comparar sem worktree ou com o mesmo provedor duas vezes", async () => {
     const direct = await fixture("direct");
     try {
       await expect(direct.executor.startComparison({ projectId: direct.project.id, title: "T", prompt: "P" }, ["codex", "claude"])).rejects.toThrow("worktree");
-      await expect(direct.executor.startComparison({ projectId: direct.project.id, title: "T", prompt: "P" }, ["codex", "codex"])).rejects.toThrow("agentes diferentes");
+      await expect(direct.executor.startComparison({ projectId: direct.project.id, title: "T", prompt: "P" }, ["codex", "codex"])).rejects.toThrow("provedores diferentes");
       expect(direct.store.listTasks()).toEqual([]);
     } finally { direct.store.close(); }
   });

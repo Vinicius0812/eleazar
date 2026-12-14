@@ -1,6 +1,6 @@
 # Chat em grupo via CLI/ACP: critérios de liberação
 
-O modo usará o login oficial que o CLI já reconhece. O Eleazar não deve ler, copiar ou encaminhar arquivos de credenciais, tokens de sessão ou chaves de API. A disponibilidade depende de validação por versão e não do status “Pronto” na tela Agentes.
+O modo usará o login oficial que o CLI já reconhece. O Eleazar não deve ler, copiar ou encaminhar arquivos de credenciais, tokens de sessão ou chaves de API. A disponibilidade depende de validação por versão e não do status “Pronto” na tela Provedores.
 
 - Cada envio deve iniciar uma sessão nova e receber apenas a tarefa daquele participante, sem nota local, histórico, projeto ou diretórios extras.
 - Antes de enviar, a integração deve conseguir excluir ferramentas, MCP, plugins, skills, memória e permissões herdadas. Uma pasta temporária, o modo somente leitura ou negar pedidos de permissão não comprovam isso por si só.

@@ -82,7 +82,7 @@ export function ComparisonPage({ client, comparisonId, tasks, runs, busy, status
   const shared = paths.filter((path) => attempts.filter((attempt) => attempt.changes?.some((change) => change.path === path)).length > 1).length;
 
   return (
-    <section className="comparison" aria-label="Comparação entre agentes">
+    <section className="comparison" aria-label="Comparação entre provedores">
       <div className="comparison-attempts" style={{ gridTemplateColumns: `repeat(${members.length}, minmax(0, 1fr))` }}>
         {members.map((task) => {
           const attempt = attempts.find((item) => item.task.id === task.id);
@@ -98,7 +98,7 @@ export function ComparisonPage({ client, comparisonId, tasks, runs, busy, status
                 <span className={`status ${task.status}`}>{statusLabel(task)}</span>
               </header>
               {task.branch && <p className="comparison-branch"><code>{task.branch}</code></p>}
-              <p className="comparison-summary">{run?.summary ? readableRunSummary(run.summary) : working.has(task.status) ? "O agente ainda está trabalhando." : "Ainda não executada."}</p>
+              <p className="comparison-summary">{run?.summary ? readableRunSummary(run.summary) : working.has(task.status) ? "A execução ainda está em andamento." : "Ainda não executada."}</p>
               {attempt?.error ? <p className="error">{attempt.error}</p> : <p className="comparison-totals"><span className="add">+{additions}</span> <span className="remove">−{deletions}</span> em {changes.length} arquivo{changes.length === 1 ? "" : "s"}</p>}
               {allFinished && kept.length > 1 && task.status !== "cancelled" && (
                 <button className="secondary" disabled={busy} onClick={() => onChoose(task.id)}><Check size={15} aria-hidden="true" /> Ficar com esta versão</button>
@@ -113,10 +113,10 @@ export function ComparisonPage({ client, comparisonId, tasks, runs, busy, status
         {loading && <LoadingOverlay label="Lendo alterações…" />}
         <div className="comparison-files-heading">
           <h2><GitCompare size={16} aria-hidden="true" /> Arquivos alterados</h2>
-          <span>{paths.length} no total · {shared} alterado{shared === 1 ? "" : "s"} por mais de um agente</span>
+          <span>{paths.length} no total · {shared} alterado{shared === 1 ? "" : "s"} por mais de um provedor</span>
           <button className="text-button" onClick={() => setReload((value) => value + 1)} disabled={loading}><RefreshCw size={14} aria-hidden="true" /> Atualizar</button>
         </div>
-        {!paths.length && !loading && <p className="empty">Nenhum arquivo alterado {allFinished ? "pelos agentes" : "até agora"}.</p>}
+        {!paths.length && !loading && <p className="empty">Nenhum arquivo alterado {allFinished ? "pelos provedores" : "até agora"}.</p>}
         {paths.length > 0 && (
           <table className="comparison-table">
             <thead><tr><th>Arquivo</th>{members.map((task) => <th key={task.id}>{runs.find((run) => run.taskId === task.id)?.provider ?? task.title}</th>)}</tr></thead>
@@ -143,7 +143,7 @@ export function ComparisonPage({ client, comparisonId, tasks, runs, busy, status
             return (
               <div key={task.id} className="comparison-diff">
                 <h3>{runs.find((run) => run.taskId === task.id)?.provider ?? task.title}</h3>
-                {file?.diff ? <DiffView diff={file.diff} truncated={file.diffTruncated} binary={file.binary} /> : <p className="explorer-note">Este agente não alterou <code>{selected}</code>.</p>}
+                {file?.diff ? <DiffView diff={file.diff} truncated={file.diffTruncated} binary={file.binary} /> : <p className="explorer-note">Este provedor não alterou <code>{selected}</code>.</p>}
               </div>
             );
           })}

@@ -175,8 +175,8 @@ describe("Agent comparison", () => {
     render(<App client={controlled} />);
     await user.type(await screen.findByLabelText("Solicitação"), "Corrigir o login");
     await user.click(screen.getByText("Tipo, prioridade e pastas"));
-    await user.click(await screen.findByLabelText(/Rodar com dois agentes/));
-    await chooseOption(user, screen.getByLabelText("Segundo agente"), "claude");
+    await user.click(await screen.findByLabelText(/Rodar com dois provedores/));
+    await chooseOption(user, screen.getByLabelText("Segundo provedor"), "claude");
     await user.click(screen.getByRole("button", { name: /Criar e comparar/ }));
     expect(startComparison).toHaveBeenCalledWith(expect.objectContaining({ prompt: "Corrigir o login", directoryIds: ["directory-1"] }), ["codex", "claude"]);
     await waitFor(() => expect(window.location.hash).toBe("#/comparisons/cmp"));
@@ -351,7 +351,7 @@ describe("Chat", () => {
     expect(run).toBeEnabled();
     await user.click(check);
     expect(run).toBeDisabled();
-    await chooseOption(user, within(card).getByLabelText("Agente que receberá as imagens"), "claude");
+    await chooseOption(user, within(card).getByLabelText("Provedor que receberá as imagens"), "claude");
     await user.click(run);
     expect(execute).toHaveBeenCalledWith("c1", p.id, { imageIds: ["print-1"], provider: "claude" });
   });
@@ -446,7 +446,7 @@ describe("Chat", () => {
     await waitFor(() => expect(window.location.hash).toBe("#/tasks/new"));
     expect(await screen.findByLabelText("Solicitação")).toHaveValue("Corrija o login.");
     expect(screen.getByLabelText("Título")).toHaveValue("Corrigir login");
-    expect(selectValue(screen.getByRole("combobox", { name: "Agente que executa" }))).toBe("claude");
+    expect(selectValue(screen.getByRole("combobox", { name: "Provedor que executa" }))).toBe("claude");
     await user.click(screen.getByRole("button", { name: /Criar e executar/ }));
     await waitFor(() => expect(link).toHaveBeenCalledWith("c1", "p1", "task-1"));
     expect(create).toHaveBeenCalledWith(expect.objectContaining({ prompt: "Corrija o login.", title: "Corrigir login" }), { provider: "claude" });
@@ -534,7 +534,7 @@ describe("Create and execute", () => {
     const user = userEvent.setup();
     render(<App client={controlled} />);
     await user.type(await screen.findByLabelText("Solicitação"), "Corrija o login");
-    await chooseOption(user, await screen.findByRole("combobox", { name: "Agente que executa" }), "codex");
+    await chooseOption(user, await screen.findByRole("combobox", { name: "Provedor que executa" }), "codex");
     await chooseOption(user, await screen.findByRole("combobox", { name: "Modelo" }), "gpt-5.3-codex");
     await user.click(screen.getByRole("button", { name: /Criar e executar/ }));
     await waitFor(() => expect(createTask).toHaveBeenCalledWith(expect.objectContaining({ prompt: "Corrija o login" }), { provider: "codex", model: "gpt-5.3-codex" }));
@@ -650,7 +650,7 @@ describe("Skills and agents", () => {
     const user = userEvent.setup();
     render(<App client={controlled} />);
     await user.click(await screen.findByRole("button", { name: "Importar" }));
-    const dialog = within(await screen.findByRole("dialog", { name: "Importar skills e perfis" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Importar skills e agentes" }));
     expect(dialog.getByRole("note")).toHaveTextContent("skills/<nome>/SKILL.md");
     await user.click(dialog.getByRole("button", { name: /Entendi, escolher arquivos/ }));
     const file = new File(["---\nname: nova\n---\nConteúdo"], "SKILL.md", { type: "text/markdown" });
@@ -674,13 +674,13 @@ describe("Skills and agents", () => {
     const create = vi.spyOn(controlled, "createAgent").mockResolvedValue(agent);
     const user = userEvent.setup();
     render(<App client={controlled} />);
-    await user.click(await screen.findByRole("button", { name: /Novo perfil/ }));
-    const form = within(screen.getByRole("form", { name: "Novo perfil" }));
+    await user.click(await screen.findByRole("button", { name: /Novo agente/ }));
+    const form = within(screen.getByRole("form", { name: "Novo agente" }));
     await user.type(form.getByLabelText("Nome"), "Revisor");
     await user.type(form.getByLabelText("Função"), "Revisa código");
-    await chooseOption(user, form.getByLabelText("Agente preferido"), "claude");
+    await chooseOption(user, form.getByLabelText("Provedor preferido"), "claude");
     await user.click(await form.findByRole("checkbox", { name: /gerar-prompts/ }));
-    await user.click(form.getByRole("button", { name: "Criar perfil" }));
+    await user.click(form.getByRole("button", { name: "Criar agente" }));
     expect(create).toHaveBeenCalledWith({ name: "Revisor", role: "Revisa código", instructions: "", skillIds: ["s1"], provider: "claude", model: null });
   });
 
@@ -695,8 +695,8 @@ describe("Skills and agents", () => {
     const user = userEvent.setup();
     render(<App client={controlled} />);
     await user.type(await screen.findByLabelText("Solicitação"), "Revise o módulo");
-    await user.click(await screen.findByText(/Perfil e skills/));
-    await chooseOption(user, screen.getByRole("combobox", { name: /^Perfil/ }), "a1");
+    await user.click(await screen.findByText(/Agente e skills/));
+    await chooseOption(user, screen.getByRole("combobox", { name: /^Agente/ }), "a1");
     const inherited = screen.getByRole("checkbox", { name: "gerar-prompts" });
     expect(inherited).toBeChecked();
     expect(inherited).toBeDisabled();
@@ -708,7 +708,7 @@ describe("Skills and agents", () => {
     await user.keyboard("{ArrowDown}{Enter}");
     expect(screen.getByRole("checkbox", { name: "documentacao" })).toBeChecked();
     const chips = within(screen.getByRole("list", { name: "Skills selecionadas" }));
-    expect(chips.getByText("Do perfil")).toBeInTheDocument();
+    expect(chips.getByText("Do agente")).toBeInTheDocument();
     expect(chips.getByRole("button", { name: "Remover documentacao" })).toBeInTheDocument();
     await user.clear(search);
     await user.keyboard("{ArrowDown} ");
@@ -736,7 +736,7 @@ describe("Task workspace", () => {
     render(<App client={controlled} />);
 
     await user.click(await screen.findByRole("button", { name: "Executar tarefa" }));
-    const provider = screen.getByLabelText("Agente");
+    const provider = screen.getByLabelText("Provedor");
     expect(selectValue(provider)).toBe("auto");
     await chooseOption(user, provider, "claude");
     expect(screen.getByText(/já entrou e trabalha só nas pastas desta tarefa/i)).toBeInTheDocument();
@@ -759,7 +759,7 @@ describe("Task workspace", () => {
     const user = userEvent.setup();
     render(<App client={controlled} />);
     await user.click(await screen.findByRole("button", { name: "Executar tarefa" }));
-    const provider = screen.getByLabelText("Agente");
+    const provider = screen.getByLabelText("Provedor");
     await waitFor(async () => expect((await openOptions(user, provider)).map((option) => option.textContent)).toEqual(["Automático (recomendado)", "Codex (falta entrar na conta)", "Quarto agente", "Antigravity"]));
     expect(screen.getByRole("option", { name: /Codex/ })).toHaveAttribute("aria-disabled", "true");
     expect(screen.getByText(/Escolhe entre Codex, Quarto agente conforme/)).toBeInTheDocument();
@@ -830,7 +830,7 @@ describe("Task workspace", () => {
     await user.click(await screen.findByRole("button", { name: "Executar tarefa" }));
     expect(getProviderConfig).not.toHaveBeenCalled();
     expect(screen.queryByLabelText("Modelo")).not.toBeInTheDocument();
-    await chooseOption(user, screen.getByLabelText("Agente"), "codex");
+    await chooseOption(user, screen.getByLabelText("Provedor"), "codex");
     const model = await screen.findByLabelText("Modelo");
     expect(getProviderConfig).toHaveBeenCalledWith("codex", "directory-1");
     expect((await openOptions(user, model)).map((option) => option.textContent)).toEqual(["Padrão anunciado (Modelo A)", "Modelo A", "Modelo B"]);
@@ -867,7 +867,7 @@ describe("Task workspace", () => {
     const user = userEvent.setup();
     render(<App client={controlled} />);
     await user.click(await screen.findByRole("button", { name: "Executar tarefa" }));
-    await chooseOption(user, screen.getByLabelText("Agente"), "codex");
+    await chooseOption(user, screen.getByLabelText("Provedor"), "codex");
     const resume = await screen.findByLabelText(/Continuar a conversa anterior/);
     expect(resume).not.toBeChecked();
     await user.click(resume);
@@ -890,7 +890,7 @@ describe("Task workspace", () => {
     const user = userEvent.setup();
     render(<App client={controlled} />);
     await user.click(await screen.findByRole("button", { name: "Executar tarefa" }));
-    await chooseOption(user, screen.getByLabelText("Agente"), "claude");
+    await chooseOption(user, screen.getByLabelText("Provedor"), "claude");
     const model = await screen.findByLabelText("Modelo");
     expect(getProviderConfig).toHaveBeenCalledWith("claude", queued.targetDirectoryId);
     expect((await openOptions(user, model)).map((option) => option.textContent)).toEqual(["Padrão anunciado (sonnet)", "sonnet", "opus"]);
@@ -912,7 +912,7 @@ describe("Task workspace", () => {
     const user = userEvent.setup();
     render(<App client={controlled} />);
     await user.click(await screen.findByRole("button", { name: "Executar tarefa" }));
-    await chooseOption(user, screen.getByLabelText("Agente"), "claude");
+    await chooseOption(user, screen.getByLabelText("Provedor"), "claude");
     expect(await screen.findByRole("alert")).toHaveTextContent("Claude indisponivel");
     expect(screen.queryByLabelText("Modelo")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Executar agora" }));
@@ -933,16 +933,16 @@ describe("Task workspace", () => {
     const user = userEvent.setup();
     render(<App client={controlled} />);
     await user.click(await screen.findByRole("button", { name: "Executar tarefa" }));
-    await chooseOption(user, screen.getByLabelText("Agente"), "codex");
-    await chooseOption(user, screen.getByLabelText("Agente"), "claude");
+    await chooseOption(user, screen.getByLabelText("Provedor"), "codex");
+    await chooseOption(user, screen.getByLabelText("Provedor"), "claude");
     expect((await openOptions(user, await screen.findByLabelText("Modelo"))).map((option) => option.textContent)).toContain("haiku");
     await user.keyboard("{Escape}");
     await act(async () => releaseCodex(catalog("codex", "9.0.0", ["gpt-late"], null)));
     expect(screen.queryByText("gpt-late")).not.toBeInTheDocument();
     expect(screen.queryByText("9.0.0")).not.toBeInTheDocument();
     await chooseOption(user, screen.getByLabelText("Modelo"), "haiku");
-    await chooseOption(user, screen.getByLabelText("Agente"), "codex");
-    await chooseOption(user, screen.getByLabelText("Agente"), "claude");
+    await chooseOption(user, screen.getByLabelText("Provedor"), "codex");
+    await chooseOption(user, screen.getByLabelText("Provedor"), "claude");
     expect(selectValue(await screen.findByLabelText("Modelo"))).toBe("");
     await user.click(screen.getByRole("button", { name: "Executar agora" }));
     expect(executeTask).toHaveBeenCalledWith(queued.id, "claude");
@@ -959,7 +959,7 @@ describe("Task workspace", () => {
     const user = userEvent.setup();
     render(<App client={controlled} />);
     await user.click(await screen.findByRole("button", { name: "Executar tarefa" }));
-    await chooseOption(user, screen.getByLabelText("Agente"), "antigravity");
+    await chooseOption(user, screen.getByLabelText("Provedor"), "antigravity");
     await chooseOption(user, await screen.findByLabelText("Modelo"), "gemini-4-neon");
     await user.click(screen.getByRole("button", { name: "Executar agora" }));
     expect(config).toHaveBeenCalledWith("antigravity", queued.targetDirectoryId);
@@ -982,28 +982,28 @@ describe("Task workspace", () => {
     const user = userEvent.setup();
     render(<App client={controlled} />);
     await user.click(await screen.findByRole("button", { name: "Executar tarefa" }));
-    await chooseOption(user, screen.getByLabelText("Agente"), "codex");
+    await chooseOption(user, screen.getByLabelText("Provedor"), "codex");
     expect(await screen.findByLabelText(/conversa anterior com o Codex/)).not.toBeChecked();
-    await chooseOption(user, screen.getByLabelText("Agente"), "claude");
+    await chooseOption(user, screen.getByLabelText("Provedor"), "claude");
     const resume = await screen.findByLabelText(/conversa anterior com o Claude/);
     expect(screen.queryByLabelText(/run-codex/)).not.toBeInTheDocument();
     await user.click(resume);
     await user.click(screen.getByRole("button", { name: "Executar agora" }));
     expect(executeTask).toHaveBeenCalledWith(queued.id, "claude", { sessionId: "s-claude" });
     await user.click(await screen.findByRole("button", { name: "Executar tarefa" }));
-    expect(selectValue(screen.getByLabelText("Agente"))).toBe("auto");
+    expect(selectValue(screen.getByLabelText("Provedor"))).toBe("auto");
     expect(screen.queryByLabelText(/conversa anterior/)).not.toBeInTheDocument();
     // Declared false, undeclared and a failed catalog must never offer resuming.
     config.mockImplementation(async (provider) => catalog(provider, "1", [], null, false));
-    await chooseOption(user, screen.getByLabelText("Agente"), "codex");
+    await chooseOption(user, screen.getByLabelText("Provedor"), "codex");
     await screen.findByText(/Versão do/);
     expect(screen.queryByLabelText(/conversa anterior/)).not.toBeInTheDocument();
     config.mockImplementation(async (provider) => catalog(provider, "2", [], null));
-    await chooseOption(user, screen.getByLabelText("Agente"), "claude");
+    await chooseOption(user, screen.getByLabelText("Provedor"), "claude");
     await screen.findByText("2");
     expect(screen.queryByLabelText(/conversa anterior/)).not.toBeInTheDocument();
     config.mockRejectedValue(new Error("catalogo indisponivel"));
-    await chooseOption(user, screen.getByLabelText("Agente"), "codex");
+    await chooseOption(user, screen.getByLabelText("Provedor"), "codex");
     expect(await screen.findByRole("alert")).toHaveTextContent("catalogo indisponivel");
     expect(screen.queryByLabelText(/conversa anterior/)).not.toBeInTheDocument();
   });
@@ -1019,7 +1019,7 @@ describe("Task workspace", () => {
     const user = userEvent.setup();
     render(<App client={controlled} />);
     await user.click(await screen.findByRole("button", { name: "Executar tarefa" }));
-    await chooseOption(user, screen.getByLabelText("Agente"), "codex");
+    await chooseOption(user, screen.getByLabelText("Provedor"), "codex");
     expect(await screen.findByText(/Codex indisponivel/)).toBeInTheDocument();
     expect(screen.queryByLabelText("Modelo")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Executar agora" }));
@@ -1283,9 +1283,12 @@ describe("Control Room routes", () => {
     expect(await screen.findByRole("combobox", { name: "Filtrar nível dos logs" })).toBeInTheDocument();
     window.location.hash = "#/settings";
     const settings = within(await screen.findByRole("region", { name: "Configurações" }));
-    expect(settings.getByRole("link", { name: /Agentes/ })).toHaveAttribute("href", "#/providers");
-    expect(settings.getByRole("link", { name: /Perfis/ })).toHaveAttribute("href", "#/agents");
-    await user.click(settings.getByRole("link", { name: /Skills/ }));
+    const sections = within(settings.getByRole("navigation", { name: "Seções de configurações" }));
+    expect(settings.getByRole("region", { name: "Limites de execução" })).toBeInTheDocument();
+    expect(settings.getByRole("region", { name: "Interface" })).toBeInTheDocument();
+    expect(sections.getByRole("link", { name: /^Provedores/ })).toHaveAttribute("href", "#/providers");
+    expect(sections.getByRole("link", { name: /^Agentes/ })).toHaveAttribute("href", "#/agents");
+    await user.click(sections.getByRole("link", { name: /^Skills/ }));
     await waitFor(() => expect(window.location.hash).toBe("#/skills"));
     expect(within(screen.getByRole("navigation", { name: "Você está em" })).getByRole("link", { name: "Configurações" })).toHaveAttribute("href", "#/settings");
   });
