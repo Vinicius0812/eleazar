@@ -162,7 +162,14 @@ export interface ConversationDetail { conversation: Conversation; messages: Conv
 export interface ConversationEvent { conversationId: string; sequence: number; id: string; kind: "message" | "chunk" | "updated"; payload: { message?: ConversationMessage; messageId?: string; text?: string }; createdAt: string; }
 export interface ConversationStreamOptions { afterId?: string | undefined; signal: AbortSignal; onEvent(event: ConversationEvent): void; }
 export interface ProposalExecution { message: ConversationMessage; task: CreatedTask; executionError?: string; }
+export type HostConnection =
+  | { state: "ready"; info: import("../../../../src/core/control-room-host.js").ControlRoomHostInfo }
+  | { state: "legacy" | "incompatible" | "unreachable"; serverVersion?: number };
+
 export interface ControlRoomClient {
+  checkHost?(): Promise<HostConnection>;
+  restartHost?(): Promise<void>;
+  backupHost?(): Promise<import("../../../../src/core/control-room-host.js").ControlRoomBackupResult>;
   listConversations(scope?: AreaScope): Promise<Conversation[]>;
   listProjectAreas?(projectId: string): Promise<ProjectArea[]>;
   createProjectArea?(projectId: string, input: { name: string; path: string; directoryId: string }): Promise<ProjectArea>;

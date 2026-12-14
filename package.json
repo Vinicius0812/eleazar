@@ -17,7 +17,9 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "check": "npm run typecheck && npm run test && npm run build",
+    "check:all": "npm run check && npm --prefix apps/control-room run check",
     "control-room": "tsx scripts/control-room-dev.ts",
+    "data": "tsx src/control-room/data-cli.ts",
     "dev": "tsx src/cli.ts",
     "doctor": "tsx src/cli.ts doctor",
     "start": "node dist/src/cli.js",

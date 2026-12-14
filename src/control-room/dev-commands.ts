@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 
 import { scrubGroupApiKeys } from "../adapters/group-chat-http.js";
 import type { ManagedCommand } from "./dev-supervisor.js";
+import { controlRoomRestartExitCode } from "./host-maintenance.js";
 
 /**
  * Commands of `npm run control-room`: the API (loopback, via tsx) and Vite, both started as plain
@@ -19,7 +20,8 @@ export function resolveDevCommands(root: string): ManagedCommand[] {
   const uiEnv = { ...process.env };
   scrubGroupApiKeys(uiEnv);
   return [
-    { name: "API", command: process.execPath, args: [tsxCli, "src/control-room/serve.ts"], cwd: root },
+    { name: "API", command: process.execPath, args: [tsxCli, "src/control-room/serve.ts"], cwd: root,
+      env: { ...process.env, ELEAZAR_MANAGED_CONTROL_ROOM: "1" }, restartOnExitCode: controlRoomRestartExitCode },
     { name: "Vite", command: process.execPath, args: [join(dirname(vitePackage), viteBin), "--host", "127.0.0.1", "--port", "5173", "--strictPort"], cwd: uiRoot, env: uiEnv }
   ];
 }

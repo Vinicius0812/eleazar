@@ -372,6 +372,7 @@ export class ConversationService {
   }
 
   isActive(conversationId: string): boolean { return this.#active.has(conversationId) || this.#groupActive.has(conversationId); }
+  hasActiveTurns(): boolean { return this.#active.size > 0 || this.#groupActive.size > 0; }
 
   async #answer(conversation: Conversation, previous: ConversationMessage[], user: ConversationMessage, images: ConversationImage[], context: string | undefined, pinCatalog: boolean | undefined, assistant: ConversationMessage, controller: AbortController): Promise<void> {
     const mode = assistant.mode;

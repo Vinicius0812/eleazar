@@ -1,0 +1,504 @@
+# Análise geral do Eleazar
+
+Revisei o código atual, a documentação, as propostas de implementação e os principais fluxos da interface, considerando o último commit publicado, `450c40f`.
+
+Minha avaliação é que o **Eleazar está em uma fase de consolidação do produto**, com funcionalidades suficientes para uso diário, mas ainda com oportunidades importantes de evolução em autonomia, colaboração entre provedores e experiência de uso.
+
+Hoje, eu priorizaria tornar o Eleazar um ambiente de desenvolvimento cada vez mais independente.
+
+## 1. Estado atual do projeto
+
+| Módulo | Situação | Avaliação |
+|---|---|---|
+| Orquestração de provedores | 🟢 Implementado | Roteamento, seleção automática e execução |
+| Codex, Claude e Antigravity | 🟢 Implementado | Integrações ACP e gerenciamento dos CLIs |
+| Agentes e Skills | 🟢 Implementado | Cadastro, personalização e reutilização |
+| Projetos e diretórios | 🟢 Implementado | Múltiplas pastas e isolamento |
+| Gerenciamento de tarefas | 🟢 Implementado | Fila, prioridades, execução e retomada |
+| Editor de arquivos | 🟢 Implementado | Edição e realce de sintaxe |
+| Terminal integrado | 🟢 Implementado | Execução de comandos no projeto |
+| Commit personalizado e push | 🟢 Implementado | Fluxo guiado, aprovação e sugestão automática |
+| Atualização dos CLIs | 🟢 Implementado | Consulta de versões e atualização |
+| Permissões inteligentes | 🟡 Parcial | Cobertura diferente entre provedores |
+| Chat com múltiplos provedores | 🟡 Parcial | Piloto via API e demonstração |
+| Comparação de implementações | 🟡 Parcial | Limitações de modelos e execução |
+| Áreas isoladas | 🟡 Piloto | Algumas operações indisponíveis |
+| Memória do projeto | 🟡 Evolutivo | Base existente com espaço para expansão |
+| Integração MCP | 🟡 Piloto | Consulta de tarefas compartilhadas |
+| Automação de validações | 🟡 Parcial | Suítes separadas |
+| Backup e restauração completos | 🔴 Não localizado | Persistência local sem fluxo completo de recuperação |
+
+A última validação realizada passou em **343 testes do núcleo e 240 testes da interface**. A base está em uma situação melhor para receber novas funcionalidades.
+
+# 2. Pendências de implementação confirmadas
+
+## 🔴 Prioridade alta
+
+### 2.1. Chat em grupo utilizando os próprios CLIs
+
+Essa é uma das funcionalidades que mais poderiam diferenciar o Eleazar.
+
+Atualmente, existem três possibilidades:
+
+- Demonstração local.
+- Chat em grupo utilizando APIs, em caráter piloto.
+- Chat em grupo utilizando os CLIs autenticados, bloqueado.
+
+O bloqueio está explícito em [group-chat.ts](../src/core/group-chat.ts).
+
+Os motivos registrados são:
+
+| Provedor | Pendência |
+|---|---|
+| Claude | Validar execução restrita sem plugins |
+| Codex | Garantir uma sessão exclusivamente textual |
+| Antigravity | Validar uma sessão ACP sem ferramentas |
+
+**Minha recomendação:** evoluir essa funcionalidade preservando as restrições de isolamento.
+
+O objetivo seria permitir uma conversa como esta:
+
+> **Você:** Analise a arquitetura deste projeto e proponha melhorias.
+>
+> **Claude:** Identifiquei oportunidades na organização dos componentes.
+>
+> **Codex:** Encontrei problemas na estratégia de persistência.
+>
+> **Antigravity:** Sugiro melhorias na experiência do usuário.
+>
+> **Eleazar:** Consolidei as sugestões em cinco tarefas. Deseja iniciar a implementação?
+
+O usuário poderia escolher quais provedores participam e qual deles coordena a conversa.
+
+### 2.2. Independência do Claude
+
+Identifiquei pontos que ainda possuem dependências específicas do Claude, principalmente em conversas e Áreas.
+
+Referências:
+
+- [conversations.ts](../src/control-room/conversations.ts)
+- [conversation-service.ts](../src/core/conversation-service.ts)
+- [ChatAreaTask.tsx](../apps/control-room/src/components/ChatAreaTask.tsx)
+
+Recomendo implementar uma seleção de provedor por finalidade.
+
+| Finalidade | Exemplo de configuração |
+|---|---|
+| Conversas | Codex |
+| Planejamento | Claude |
+| Implementação | Automático |
+| Revisão | Antigravity |
+| Sugestão de commits | Automático |
+| Coordenação de grupo | Claude |
+
+Cada seleção deve respeitar as capacidades efetivamente disponíveis e validadas naquele provedor.
+
+### 2.3. Evitar incompatibilidade entre interface e API
+
+Esse problema já apareceu durante a implementação da publicação.
+
+O frontend utiliza Vite com atualização automática, enquanto a API é iniciada como um processo comum do TSX.
+
+Referência em [dev-commands.ts](../src/control-room/dev-commands.ts).
+
+Isso permite que a interface receba uma funcionalidade nova enquanto o servidor continua executando uma versão antiga.
+
+Recomendo:
+
+- Identificar a versão da interface e da API.
+- Consultar as funcionalidades disponíveis no servidor.
+- Exibir um aviso quando houver incompatibilidade.
+- Disponibilizar uma reinicialização controlada.
+- Impedir reinicialização automática durante tarefas e terminais ativos.
+
+Exemplo de aviso:
+
+> **Uma nova versão do Eleazar está disponível**
+>
+> Reinicie o servidor para utilizar as funcionalidades mais recentes.
+>
+> `Reiniciar agora`  `Depois`
+
+### 2.4. Backup e recuperação
+
+O Eleazar já armazena informações importantes localmente. Não localizei um mecanismo completo de backup e restauração dessas informações.
+
+Recomendo criar em Configurações uma seção **Dados e armazenamento**, contemplando:
+
+- Projetos cadastrados.
+- Conversas e histórico.
+- Agentes e skills.
+- Configurações dos provedores.
+- Memórias dos projetos.
+- Anexos.
+- Banco de dados SQLite.
+
+Com opções de backup manual, automático e restauração validada, sem incluir credenciais dos provedores.
+
+## 🟠 Prioridade média
+
+### 2.5. Evoluir o gerenciamento de permissões
+
+O sistema já avançou nas aprovações automáticas, mas ainda pode oferecer uma experiência mais consistente entre os provedores.
+
+Minha sugestão é disponibilizar três níveis.
+
+| Modo | Comportamento |
+|---|---|
+| 🛡️ Supervisionado | Solicita aprovação para alterações |
+| ⚡ Automático | Permite operações locais previamente consideradas seguras |
+| 🔓 Avançado | Permite configurar permissões adicionais por categoria e diretório |
+
+Também permitiria configurar individualmente:
+
+- Leitura de arquivos.
+- Criação e edição.
+- Exclusão.
+- Execução de comandos.
+- Acesso à internet.
+- Diretórios adicionais.
+- Instalação de dependências.
+
+Commit, push, merge e ações destrutivas continuariam sujeitos às aprovações explícitas previstas pelo projeto.
+
+### 2.6. Aprimorar as sugestões automáticas de commit
+
+Atualmente, o [commit-suggestion.ts](../src/control-room/commit-suggestion.ts) utiliza o título da tarefa e a quantidade de arquivos e repositórios alterados.
+
+Isso limita a qualidade da mensagem gerada, especialmente quando uma tarefa envolve muitas alterações.
+
+Sugiro oferecer três níveis de contexto:
+
+| Nível | Informações utilizadas |
+|---|---|
+| Básico | Título e quantidade de arquivos |
+| Detalhado | Arquivos selecionados e estatísticas das alterações |
+| Completo | Diff sanitizado dos arquivos selecionados, com autorização |
+
+A mensagem continuaria respeitando o [commit-message.ts](../src/core/commit-message.ts).
+
+### 2.7. Comparação entre modelos
+
+O fluxo atual permite comparar provedores diferentes, mas ainda existem restrições na escolha de modelos e na inicialização das tentativas.
+
+Referência em [task-executor.ts](../src/control-room/task-executor.ts).
+
+Seria interessante permitir:
+
+- Comparar dois modelos do mesmo provedor.
+- Escolher o esforço de raciocínio de cada tentativa, quando suportado.
+- Iniciar tentativas em paralelo, respeitando os limites configurados.
+- Comparar arquivos modificados lado a lado.
+- Comparar tempo e consumo de tokens.
+- Selecionar a implementação vencedora.
+
+### 2.8. Finalizar o fluxo de Áreas
+
+As Áreas ainda possuem restrições explícitas na [local-api.ts](../src/control-room/local-api.ts).
+
+Entre as operações limitadas estão:
+
+- Publicação.
+- Sugestão de commit.
+- Consulta de pull requests.
+- Determinadas operações de arquivos.
+- Utilização do coordenador.
+
+Recomendo completar esse fluxo antes de apresentar Áreas como uma funcionalidade definitiva.
+
+### 2.9. Unificar as validações do projeto
+
+Atualmente, as verificações do núcleo e da interface são executadas separadamente.
+
+Recomendo criar um comando único:
+
+```powershell
+npm run check:all
+```
+
+Ele executaria:
+
+- Verificação TypeScript do núcleo.
+- Testes do núcleo.
+- Build do núcleo.
+- Testes do Control Room.
+- Build da interface.
+- Validação dos contratos entre interface e API.
+
+Também não encontrei workflows versionados do GitHub Actions. Vale implementar uma validação automática em cada push e pull request.
+
+# 3. Sugestão de reestruturação do layout
+
+Acredito que o próximo salto visual do Eleazar deveria aproximá-lo da experiência de uma IDE, mantendo a simplicidade das interfaces de chat.
+
+## 3.1. Nova estrutura principal
+
+Sugiro organizar a navegação em três regiões permanentes e um painel contextual recolhível.
+
+```text
+┌──────────────────────────────────────────────────────────────────────┐
+│ Eleazar       Eleazar / Desenvolvimento       Buscar...     ⚙   ●  │
+├──────────┬──────────────────┬──────────────────────────┬─────────────┤
+│          │                  │                          │             │
+│  Início  │ + Nova conversa  │  Conversa   Arquivos    │  Contexto   │
+│          │                  │                          │             │
+│  Chat    │ ▼ Eleazar        ├──────────────────────────┤  Provedor   │
+│          │   ● Conversa 1   │                          │  Modelo     │
+│  Tarefas │   ● Conversa 2   │                          │  Agente     │
+│          │                  │                          │             │
+│  Arquivos│ ▼ Corporativo    │    Área de trabalho     │  Skills     │
+│          │   ● Conversa 3   │                          │  Permissões │
+│  Git     │                  │                          │             │
+│          │ ▼ AVA            │                          │  Consumo    │
+│  Histórico                  │                          │             │
+│          │                  ├──────────────────────────┤  Arquivos   │
+│  ⚙       │                  │  Digite sua mensagem...  │  alterados  │
+│          │                  │  +  Modelo  Agente   ↑   │             │
+├──────────┴──────────────────┴──────────────────────────┴─────────────┤
+│ ● API online      main      4 alterações      2 tarefas      Tokens │
+└──────────────────────────────────────────────────────────────────────┘
+```
+
+Os painéis laterais poderiam ser redimensionados e recolhidos, com as preferências salvas por usuário.
+
+## 3.2. Criar uma página inicial
+
+Hoje o Chat concentra boa parte da experiência inicial. Uma visão geral opcional ajudaria quem trabalha em vários projetos.
+
+### Visão geral
+
+```text
+Bom dia, Vinicius!
+
+┌────────────────┐ ┌────────────────┐ ┌────────────────┐ ┌───────────────┐
+│ Em execução    │ │ Aguardando você│ │ Concluídas hoje│ │ Provedores    │
+│       3        │ │       2        │ │       12       │ │     3/3       │
+└────────────────┘ └────────────────┘ └────────────────┘ └───────────────┘
+
+Continue de onde parou
+──────────────────────────────────────────────────────
+Eleazar          Reestruturação do layout            Em execução
+Corporativo      Correção de autenticação            Aguardando revisão
+AVA              Implementação de relatório          Concluída
+
+Projetos recentes                   Consumo dos provedores
+──────────────────────────────      ──────────────────────────────────
+Eleazar                             Codex          ███████░░░
+Corporativo                         Claude         █████░░░░░
+AVA                                 Antigravity    ███░░░░░░░
+```
+
+Manteria a possibilidade de abrir diretamente no último chat utilizado.
+
+## 3.3. Reestruturar Configurações
+
+A última alteração melhorou o aproveitamento da tela. Para acomodar as próximas funcionalidades, recomendo evoluir para uma navegação interna semelhante à de IDEs.
+
+```text
+Configurações
+─────────────────────────────────────────────────────────────────
+
+ Geral                   │  Provedores
+                         │
+ Inteligência artificial │  Gerencie suas conexões e versões.
+   Provedores            │
+   Agentes               │  ┌─────────────────────────────────┐
+   Skills                │  │ Codex                    ● Pronto│
+   Modelos padrão        │  │ Versão 0.177.4                  │
+                         │  └─────────────────────────────────┘
+ Execução                │
+   Permissões            │  ┌─────────────────────────────────┐
+   Limites               │  │ Claude Code             ● Pronto│
+   Isolamento            │  │ Versão 2.1.346                  │
+                         │  └─────────────────────────────────┘
+ Aparência               │
+   Interface             │  ┌─────────────────────────────────┐
+   Atalhos               │  │ Antigravity              ● Pronto│
+   Notificações          │  │ Versão 1.5.30                   │
+                         │  └─────────────────────────────────┘
+ Sistema                 │
+   Dados e backup        │
+   Diagnóstico           │
+   Sobre                 │
+```
+
+Isso evitaria acumular dezenas de cartões na mesma página à medida que o produto crescer.
+
+## 3.4. Criar uma central Git
+
+Essa seria uma das minhas principais recomendações para o seu uso diário.
+
+Atualmente, a publicação está bastante relacionada às tarefas. Seria útil conseguir administrar alterações diretamente pelo projeto.
+
+```text
+Controle de versão                         main ▾
+
+Alterações (4)                         + Selecionar todas
+
+☑ M  src/core/router.ts
+☑ M  src/core/orchestrator.ts
+☑ A  src/core/provider-policy.ts
+☐ M  README.md
+
+──────────────────────────────────────────────────────
+
+Mensagem de commit
+
+[ ✨ feat ▾ ] [ Escopo                         ]
+
+[ Descrição da alteração                      ]
+
+[ ✨ Gerar com IA ]       [ Montar por etapas ]
+
+──────────────────────────────────────────────────────
+
+[ Visualizar diff ]   [ Commit ]   [ Commit e push ]
+```
+
+Funcionalidades adicionais:
+
+- Histórico de commits.
+- Visualização de diferenças.
+- Gerenciamento de branches.
+- Consulta de alterações remotas.
+- Commit independente de tarefa.
+- Identificação de alterações feitas manualmente.
+- Push após confirmação.
+- Criação de pull requests.
+
+Essa evolução aproveitaria boa parte do que já foi desenvolvido no fluxo de publicação.
+
+## 3.5. Evoluir o editor de arquivos
+
+O editor atual já oferece uma base funcional. Para aproximá-lo de um editor de desenvolvimento completo, sugiro avaliar o **Monaco Editor**, utilizado pelo VS Code.
+
+| Funcionalidade | Prioridade |
+|---|---|
+| Múltiplos arquivos em abas | Alta |
+| Indicador de alterações não salvas | Alta |
+| Busca e substituição | Alta |
+| Comparação de alterações | Alta |
+| Numeração de linhas e minimapa | Média |
+| Divisão horizontal e vertical | Média |
+| Autocompletar e diagnósticos | Média |
+| Selecionar código e enviar ao agente | Alta |
+| Solicitar correção diretamente no editor | Alta |
+
+Uma interação especialmente interessante seria selecionar um trecho de código, pressionar `Ctrl+I` e solicitar uma alteração ao Eleazar, com prévia antes de aplicar.
+
+# 4. Funcionalidades estratégicas
+
+Estas são sugestões de expansão, além das pendências já identificadas.
+
+### Coordenador de agentes
+
+Permitir que o Eleazar decomponha uma solicitação em tarefas menores, distribua responsabilidades e consolide os resultados.
+
+```text
+                    Eleazar
+                  Coordenador
+                       │
+         ┌─────────────┼─────────────┐
+         ▼             ▼             ▼
+       Codex         Claude         Antigravity
+      Backend        Frontend       Revisão
+         │             │             │
+         └─────────────┼─────────────┘
+                       ▼
+                Validação conjunta
+                       │
+                       ▼
+                 Aprovação final
+```
+
+Incluindo controle de dependências, conflitos de arquivos, orçamento de tokens e limite de tentativas.
+
+### Memória inteligente por projeto
+
+Aproveitar a memória existente para registrar, com revisão do usuário:
+
+- Padrões de código.
+- Decisões arquiteturais.
+- Convenções de commit.
+- Comandos de validação.
+- Problemas recorrentes.
+- Preferências de implementação.
+
+### Central de consumo
+
+Consolidar informações disponíveis dos provedores:
+
+- Tokens por projeto.
+- Tokens por tarefa.
+- Consumo diário e mensal.
+- Tempo médio de execução.
+- Disponibilidade dos provedores.
+- Limites conhecidos das contas.
+- Histórico de falhas e retentativas.
+
+Custos financeiros e cotas devem ser apresentados somente quando houver dados confiáveis para calculá-los.
+
+### Roteamento inteligente
+
+Evoluir o roteamento existente para aproveitar o histórico das execuções.
+
+Por exemplo, considerar:
+
+- Tipo de tarefa.
+- Linguagem do projeto.
+- Resultados anteriores.
+- Disponibilidade.
+- Tempo médio.
+- Consumo de tokens.
+- Preferências do usuário.
+
+# 5. Roadmap recomendado
+
+Organizaria as próximas implementações em seis etapas.
+
+| Etapa | Entregas | Esforço relativo |
+|---|---|---|
+| **1. Estabilidade** | Validação unificada, CI, compatibilidade API/interface, diagnóstico e backup | Médio |
+| **2. Experiência visual** | Navegação, painéis redimensionáveis, configurações e página inicial | Médio |
+| **3. Ambiente de desenvolvimento** | Central Git, editor avançado e integração com agentes | Alto |
+| **4. Autonomia** | Permissões por categoria, provedores padrão por finalidade e Áreas | Alto |
+| **5. Multiagente** | Chat em grupo, coordenação, delegação e revisão cruzada | Muito alto |
+| **6. Inteligência operacional** | Memória avançada, métricas, consumo e roteamento baseado em histórico | Alto |
+
+## 6. Por onde eu começaria
+
+Considerando a forma como você vem utilizando o Eleazar, minha ordem prática seria:
+
+1. **Unificar as validações e resolver a incompatibilidade entre API e interface.**
+2. **Criar a Central Git independente das tarefas.**
+3. **Reestruturar o layout principal com painéis redimensionáveis.**
+4. **Evoluir o editor de arquivos.**
+5. **Permitir provedores padrão por finalidade.**
+6. **Expandir a autonomia e as permissões.**
+7. **Implementar o coordenador multiagente.**
+
+A Central Git e o editor integrado provavelmente trariam o maior ganho imediato de produtividade para você. Já o coordenador multiagente seria o principal diferencial estratégico do Eleazar.
+
+---
+
+**Minha visão para o produto:** transformar o Eleazar em uma central local de desenvolvimento assistido por inteligência artificial, onde seja possível conversar, planejar, implementar, editar, revisar, testar e publicar sem precisar alternar constantemente entre diferentes ferramentas.
+
+Esta análise foi realizada sobre o código e a documentação do commit `450c40f`. Não alterei arquivos, não executei modelos e não repeti as suítes nesta rodada. As propostas visuais são conceituais e ainda precisam de validação em protótipos.
+
+---
+
+# Continuidade
+
+## Etapa 1. Estabilidade
+
+- `npm run check:all` reúne typecheck, testes e builds do núcleo e da interface, com um teste que usa o cliente HTTP real contra uma API de loopback. O [workflow de verificação](../.github/workflows/check.yml) executa o mesmo comando no Windows com Node 24 em pushes e pull requests.
+- O diagnóstico do Control Room identifica a versão do protocolo e as capacidades do servidor. O painel orienta a reconexão e o reinício assistido aguarda um servidor ocioso.
+- O backup local inclui SQLite e anexos referenciados. A restauração offline valida a cópia antes de criar um diretório novo. A [documentação do Control Room](control-room.md#dados-e-armazenamento) descreve os comandos e os limites.
+
+### Validação local
+
+- `npm run check:all` aprovou 347 testes do núcleo e 241 da interface, além das verificações de tipos e builds.
+- `npm run doctor` detectou Codex, Claude e Antigravity sem enviar prompts. A CLI de dados foi verificada com um banco temporário. Um teste de integração confirmou o reinício da API TSX com o processo companheiro ativo.
+- O workflow está pronto para a primeira execução no GitHub Actions após publicar as alterações.
+
+A próxima entrega sugerida na análise é a Central Git independente das tarefas.

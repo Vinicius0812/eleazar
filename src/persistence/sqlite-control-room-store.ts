@@ -65,6 +65,10 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
     this.#db.close();
   }
 
+  hasActiveTasks(): boolean {
+    return Boolean(this.#db.prepare("SELECT 1 FROM tasks WHERE dispatch_lease IS NOT NULL OR status IN ('planning', 'running') LIMIT 1").get());
+  }
+
   createProject(project: LocalProject): void {
     this.#db.transaction(() => {
       this.#db.prepare("INSERT INTO projects (id, name, path, isolation, created_at) VALUES (@id, @name, @path, @isolation, @createdAt)")

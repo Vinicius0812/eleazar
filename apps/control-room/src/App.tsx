@@ -67,6 +67,7 @@ import { ProjectList } from "./components/ProjectList.js";
 import { TaskSidePanel } from "./components/TaskSidePanel.js";
 import { SkillsPage } from "./components/SkillsPage.js";
 import { SettingsPage } from "./components/SettingsPage.js";
+import { HostDiagnostics, useHostDiagnostics } from "./components/HostDiagnostics.js";
 import { InterfaceWelcome, WorkspaceGuide, useInterfacePreference, type InterfacePreference } from "./components/InterfaceProfile.js";
 import { ChatPage, chatHash, chatRoute, preferredChatHash } from "./components/ChatPage.js";
 import { AgentsPage } from "./components/AgentsPage.js";
@@ -233,6 +234,9 @@ export function App({ client }: { client: ControlRoomClient }) {
   // Discard (not just hide) a notice from a previous route so it cannot reappear on return.
   useEffect(() => { setNoticeState((current) => current.hash === hash ? current : { text: "", hash: "" }); }, [hash]);
   const active = pageFromHash(hash);
+  const host = useHostDiagnostics(client, active === "settings", () => {
+    void client.getSnapshot().then((snapshot) => { setData(snapshot); setError(""); }).catch((reason) => setError(message(reason)));
+  });
   const executionRoute = routeId(hash, "executions");
   const publishRoute = taskTabRoute(hash, "publish");
   const conversationRoute = taskTabRoute(hash, "conversation");
@@ -893,6 +897,7 @@ export function App({ client }: { client: ControlRoomClient }) {
             <kbd>Ctrl K</kbd>
           </button>
         </header>
+        {(active !== "settings" || !data) && <HostDiagnostics host={host} detailed={false} />}
         {paletteOpen && <CommandPalette items={commandItems} onClose={() => setPaletteOpen(false)} />}
         {filesRoute ? <FileExplorerPage key={filesRoute.taskId} client={client} initial={filesRoute}
           task={tasks.find((task) => task.id === filesRoute.taskId)}
@@ -1071,6 +1076,7 @@ export function App({ client }: { client: ControlRoomClient }) {
           ) : (
             <>
               {active === "settings" ? <SettingsPage client={client} providers={providers} notificationsOn={notificationsOn} theme={theme} onToggleNotifications={() => void toggleNotifications()} onShortcuts={() => setShortcutsOpen(true)}
+                diagnostics={<HostDiagnostics host={host} detailed />}
                 interfacePreference={interfacePreference} onInterfacePreference={setInterfacePreference}
                 onToggleTheme={() => setTheme((value) => value === "dark" ? "light" : "dark")}
                 providersSummary={providers.length ? `${providers.filter((item) => item.available && item.authenticated !== false).length} de ${providers.length} prontos.` : ""} />

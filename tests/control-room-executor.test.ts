@@ -240,12 +240,14 @@ describe("Control Room task executor", () => {
       const response = await post("execute", { provider: "claude" });
       expect(response.status).toBe(202);
       await response.json();
-      await vi.waitFor(() => expect(run).toHaveBeenCalledWith(expect.objectContaining({ taskKind: "planning", prompt: expect.stringContaining("Responda OK"), additionalDirectories: [] }), "claude"));
+      await settle(store, task.id);
+      expect(run).toHaveBeenCalledWith(expect.objectContaining({ taskKind: "planning", prompt: expect.stringContaining("Responda OK"), additionalDirectories: [] }), "claude");
       expect(capture).toHaveBeenCalled();
-      await vi.waitFor(() => expect(store.listExecutions(task.id)).toMatchObject([{ provider: "claude", transport: "acp", status: "completed", summary: "OK" }]));
+      expect(store.listExecutions(task.id)).toMatchObject([{ provider: "claude", transport: "acp", status: "completed", summary: "OK" }]);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
-      store.close();
+      try { await vi.waitFor(() => expect(executor.hasActiveRuns()).toBe(false), { timeout: 5_000 }); }
+      finally { store.close(); }
     }
   });
 

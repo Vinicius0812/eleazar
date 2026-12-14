@@ -1,9 +1,9 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import type { ControlRoomClient, ExecutionLimits, ProviderStatus } from "../services/contracts.js";
 import { ArrowRight, Bell, BellOff, BookOpen, Bot, Keyboard, Moon, PlugZap, Sun } from "lucide-react";
 import { InterfaceQuestionnaire, type InterfacePreference } from "./InterfaceProfile.js";
 
-export function SettingsPage({ client, providers, notificationsOn, theme, onToggleNotifications, onShortcuts, onToggleTheme, providersSummary, interfacePreference, onInterfacePreference }: {
+export function SettingsPage({ client, providers, notificationsOn, theme, onToggleNotifications, onShortcuts, onToggleTheme, providersSummary, interfacePreference, onInterfacePreference, diagnostics }: {
   client: ControlRoomClient;
   providers: ProviderStatus[];
   notificationsOn: boolean;
@@ -14,6 +14,7 @@ export function SettingsPage({ client, providers, notificationsOn, theme, onTogg
   providersSummary: string;
   interfacePreference: InterfacePreference | null;
   onInterfacePreference(value: InterfacePreference): void;
+  diagnostics?: ReactNode;
 }) {
   const sections = [
     { href: "#/providers", icon: PlugZap, title: "Provedores", text: "Contas, versões dos CLIs e participação no Automático.", meta: providersSummary },
@@ -53,6 +54,7 @@ export function SettingsPage({ client, providers, notificationsOn, theme, onTogg
           </button>
         </section>
       </div>
+      {diagnostics}
     </section>
   );
 }

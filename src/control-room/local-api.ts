@@ -22,6 +22,8 @@ import { getProjectBrief, saveProjectBrief } from "../core/project-brief.js";
 import { conversationModes, type ConversationEvent, type ConversationMode, type ConversationSpace } from "../core/conversations.js";
 import { ProjectAreas } from "./project-areas.js";
 import { areaTaskDiff } from "./area-task-review.js";
+import { controlRoomInstanceHeader, controlRoomProtocolHeader } from "../core/control-room-host.js";
+import { HostMaintenance } from "./host-maintenance.js";
 
 const uiOrigins = new Set([
   "http://127.0.0.1:5173", "http://localhost:5173",
@@ -29,11 +31,41 @@ const uiOrigins = new Set([
 ]);
 
 /** A small, local JSON API intended for the future React Control Room UI. */
-export function createControlRoomServer(service: ControlRoomService, executor?: ControlRoomTaskExecutor, providers?: ProviderStatusService, actions?: OutboundActionService, pullRequests?: PullRequestService, explorer: TaskFileExplorer = new TaskFileExplorer(service), terminals?: ProjectTerminals, suggestions?: CommitSuggestionService, conversations?: ConversationService): Server {
+export function createControlRoomServer(service: ControlRoomService, executor?: ControlRoomTaskExecutor, providers?: ProviderStatusService, actions?: OutboundActionService, pullRequests?: PullRequestService, explorer: TaskFileExplorer = new TaskFileExplorer(service), terminals?: ProjectTerminals, suggestions?: CommitSuggestionService, conversations?: ConversationService, host = new HostMaintenance()): Server {
   return createServer(async (request, response) => {
     try {
-      if (await routeConversations(conversations, executor, service, explorer, request, response)) return;
-      await route(service, executor, providers, actions, pullRequests, explorer, terminals, request, response, suggestions);
+      assertSafeLocalRequest(request);
+      setLocalCors(response, request.headers.origin);
+      const method = request.method ?? "GET";
+      const path = new URL(request.url ?? "/", "http://127.0.0.1").pathname;
+      if (method === "OPTIONS") {
+        response.writeHead(204, { "access-control-allow-methods": "GET, POST, OPTIONS",
+          "access-control-allow-headers": `content-type, last-event-id, ${controlRoomProtocolHeader}, ${controlRoomInstanceHeader}` });
+        response.end();
+        return;
+      }
+      const hostRoute = path.startsWith("/api/control-room/host/");
+      if (method === "GET" && path === "/api/control-room/host/status") {
+        response.setHeader("cache-control", "no-store");
+        return json(response, 200, host.info());
+      }
+      const version = request.headers[controlRoomProtocolHeader];
+      const instance = request.headers[controlRoomInstanceHeader];
+      if ((hostRoute || version !== undefined || instance !== undefined) && !host.matches(version, instance)) {
+        return json(response, 409, { error: "O servidor local mudou. Consulte o diagnóstico antes de continuar." });
+      }
+      if (method !== "GET" && method !== "HEAD") assertJsonMutation(request);
+      if (method === "POST" && path === "/api/control-room/host/backup") return json(response, 201, await host.backup());
+      if (method === "POST" && path === "/api/control-room/host/restart") {
+        const restart = host.prepareRestart();
+        response.once("finish", restart);
+        response.once("close", () => { if (!response.writableFinished) restart(); });
+        return json(response, 202, { restarting: true });
+      }
+      await host.request(async () => {
+        if (await routeConversations(conversations, executor, service, explorer, request, response)) return;
+        await route(service, executor, providers, actions, pullRequests, explorer, terminals, request, response, suggestions);
+      });
     } catch (error) {
       const message = error instanceof Error ? error.message : "Erro interno.";
       const status = error instanceof Error ? (error as Error & { statusCode?: number }).statusCode : undefined;
@@ -45,14 +77,6 @@ export function createControlRoomServer(service: ControlRoomService, executor?: 
 async function route(service: ControlRoomService, executor: ControlRoomTaskExecutor | undefined, providers: ProviderStatusService | undefined, actions: OutboundActionService | undefined, pullRequests: PullRequestService | undefined, explorer: TaskFileExplorer, terminals: ProjectTerminals | undefined, request: IncomingMessage, response: ServerResponse, suggestions?: CommitSuggestionService): Promise<void> {
   const method = request.method ?? "GET";
   const url = new URL(request.url ?? "/", "http://127.0.0.1");
-  assertSafeLocalRequest(request);
-  setLocalCors(response, request.headers.origin);
-  if (method === "OPTIONS") {
-    response.writeHead(204, { "access-control-allow-methods": "GET, POST, OPTIONS", "access-control-allow-headers": "content-type, last-event-id" });
-    response.end();
-    return;
-  }
-  if (method !== "GET" && method !== "HEAD") assertJsonMutation(request);
   const review = /^\/api\/control-room\/tasks\/([^/]+)\/area-review\/([^/]+)\/([^/]+)$/.exec(url.pathname);
   if (method === "GET" && review?.[1] && review[2] && review[3]) {
     return json(response, 200, await areaTaskDiff(service, decodeURIComponent(review[1]), decodeURIComponent(review[2]), decodeURIComponent(review[3])));
@@ -513,14 +537,6 @@ async function routeConversations(conversations: ConversationService | undefined
   const url = new URL(request.url ?? "/", "http://127.0.0.1");
   if (!url.pathname.startsWith("/api/control-room/conversations") && !url.pathname.startsWith("/api/control-room/conversation-spaces/")) return false;
   const method = request.method ?? "GET";
-  assertSafeLocalRequest(request);
-  setLocalCors(response, request.headers.origin);
-  if (method === "OPTIONS") {
-    response.writeHead(204, { "access-control-allow-methods": "GET, POST, OPTIONS", "access-control-allow-headers": "content-type, last-event-id" });
-    response.end();
-    return true;
-  }
-  if (method !== "GET" && method !== "HEAD") assertJsonMutation(request);
   if (!conversations) throw Object.assign(new Error("Chat nao configurado neste host local."), { statusCode: 404 });
   if (method === "GET" && url.pathname === "/api/control-room/conversation-spaces/settings") {
     const space = url.searchParams.get("space");

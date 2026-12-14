@@ -55,6 +55,7 @@ interface Session {
  */
 export class ProjectTerminals {
   readonly #sessions = new Map<string, Session>();
+  hasOpenSessions(): boolean { return [...this.#sessions.values()].some((session) => !session.info.closed); }
 
   constructor(private readonly service: ControlRoomService, private readonly shell: () => string = resolveBash) {}
 

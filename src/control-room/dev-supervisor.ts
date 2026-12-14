@@ -10,6 +10,7 @@ export interface ManagedCommand {
   args: string[];
   cwd: string;
   env?: NodeJS.ProcessEnv;
+  restartOnExitCode?: number;
 }
 
 export interface SignalSource {
@@ -32,7 +33,7 @@ const ignoreLateError = () => undefined;
 
 /**
  * Runs the given commands together and stops them together. A signal, a startup failure or the
- * exit of any child stops only the processes spawned here, and the returned promise resolves with
+ * unexpected exit stops only the processes spawned here, and the returned promise resolves with
  * the exit code after every cleanup has settled.
  *
  * Signal handlers stay installed (and idempotent) until the cleanup is finished, so a second
@@ -84,27 +85,55 @@ export function superviseProcesses(options: SupervisorOptions): Promise<number> 
     signals.on("SIGTERM", onTerminate);
 
     for (const spec of options.commands) {
+      if (stopping) break;
+      start(spec);
+    }
+
+    function start(spec: ManagedCommand, replacement = false) {
       let child: ChildProcess;
       try {
         child = launch(spec.command, spec.args, { cwd: spec.cwd, ...(spec.env ? { env: spec.env } : {}), stdio: options.stdio ?? "inherit", shell: false, windowsHide: true, detached: isolated });
       } catch (error) {
-        void stop(1, `${spec.name} nao pode ser iniciado: ${error instanceof Error ? error.message : String(error)}`);
+        const detail = `${spec.name} nao pode ser iniciado: ${error instanceof Error ? error.message : String(error)}`;
+        if (replacement) log(`[control-room] ${detail}. Reinicie manualmente quando puder.`);
+        else void stop(1, detail);
         return;
       }
-      const onError = (error: Error) => { void stop(1, `${spec.name} falhou ao iniciar: ${error.message}`); };
+      const onError = (error: Error) => {
+        const detail = `${spec.name} falhou ao iniciar: ${error.message}`;
+        if (replacement) {
+          forget();
+          log(`[control-room] ${detail}. Reinicie manualmente quando puder.`);
+        } else void stop(1, detail);
+      };
       const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
         if (stopping) return;
+        if (signal === null && code === spec.restartOnExitCode) {
+          forget();
+          log(`[control-room] Reiniciando ${spec.name} após encerramento controlado.`);
+          start(spec, true);
+          return;
+        }
         const failed = code !== 0 || signal !== null;
-        void stop(code ?? 1, `${spec.name} encerrou ${failed ? `com falha (${signal ?? `codigo ${code}`})` : "inesperadamente"}; parando os demais processos.`);
+        const detail = `${spec.name} encerrou ${failed ? `com falha (${signal ?? `codigo ${code}`})` : "inesperadamente"}`;
+        if (replacement) {
+          forget();
+          log(`[control-room] ${detail}. Reinicie manualmente quando puder.`);
+        } else void stop(code ?? 1, `${detail}; parando os demais processos.`);
       };
       child.on("error", onError);
       child.once("exit", onExit);
-      children.push({
+      const entry = {
         name: spec.name,
         child,
         // After cleanup our listeners go away; a no-op error listener keeps a late error from crashing the launcher.
         detach: () => { child.off("error", onError); child.off("exit", onExit); child.on("error", ignoreLateError); }
-      });
+      };
+      children.push(entry);
+      function forget() {
+        children.splice(children.indexOf(entry), 1);
+        entry.detach();
+      }
     }
   });
 }

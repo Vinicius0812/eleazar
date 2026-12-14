@@ -152,4 +152,5 @@ O CLI compilado continua disponível para scripts próprios. A [API HTTP do Cont
 
 - [Guia do Control Room](docs/control-room.md): projetos, permissões, histórico, Git e configuração de provedores ACP.
 - [Arquitetura do núcleo](docs/architecture.md): roteamento, registro de provedores e persistência.
-- Para validar uma contribuição: `npm run check` na raiz e `npm run check --prefix apps/control-room` para a interface.
+- Para validar uma contribuição, rode `npm run check:all` na raiz. A validação cobre núcleo, interface e contrato HTTP local.
+- Para consultar as próximas entregas, consulte o [roadmap do Eleazar](docs/roadmap.md).

@@ -16,9 +16,15 @@ import { acpRegistry } from "./helpers.js";
 
 const temporaryDirectories: string[] = [];
 const stores: SqliteControlRoomStore[] = [];
+const executors: ControlRoomTaskExecutor[] = [];
 afterEach(async () => {
-  for (const store of stores.splice(0)) store.close();
-  await Promise.all(temporaryDirectories.splice(0).map((path) => rm(path, { recursive: true, force: true, maxRetries: 3 })));
+  const active = executors.splice(0);
+  try {
+    await vi.waitFor(() => expect(active.some((executor) => executor.hasActiveRuns())).toBe(false), { timeout: 5_000 });
+  } finally {
+    for (const store of stores.splice(0)) store.close();
+    await Promise.all(temporaryDirectories.splice(0).map((path) => rm(path, { recursive: true, force: true, maxRetries: 3 })));
+  }
 });
 
 describe("explorador de arquivos da tarefa", () => {
@@ -65,8 +71,9 @@ describe("explorador de arquivos da tarefa", () => {
     const project = service.registerProject({ name: "Repo", path: repository });
     const task = service.createTask({ projectId: project.id, title: "Criar nota", prompt: "Crie nota.txt" });
     const executor = new ControlRoomTaskExecutor(service, writingRunner("nota.txt"), acpRegistry());
+    executors.push(executor);
     await executor.start(task.id, "codex");
-    await vi.waitFor(() => expect(store.getTask(task.id)?.status).toBe("completed"));
+    await vi.waitFor(() => expect(store.getTask(task.id)?.status).toBe("completed"), { timeout: 5_000 });
     const [worktree] = store.listTaskWorktrees(task.id);
     const directoryId = project.directories[0]!.id;
     const explorer = new TaskFileExplorer(service, 0);
@@ -157,8 +164,9 @@ describe("explorador de arquivos da tarefa", () => {
     const task = service.createTask({ projectId: project.id, title: "Nota", prompt: "Crie nota.txt" });
     await writeFile(join(repository, "README.md"), "inicial\ndo usuario\n");
     const executor = new ControlRoomTaskExecutor(service, writingRunner("nota.txt"), acpRegistry());
+    executors.push(executor);
     await executor.start(task.id, "codex");
-    await vi.waitFor(() => expect(store.getTask(task.id)?.status).toBe("completed"));
+    await vi.waitFor(() => expect(store.getTask(task.id)?.status).toBe("completed"), { timeout: 5_000 });
     const { changes } = await new TaskFileExplorer(service, 0).changes(task.id, project.directories[0]!.id);
     expect(changes.find((change) => change.path === "README.md")).toMatchObject({ kind: "modified", preexisting: true });
     expect(changes.find((change) => change.path === "nota.txt")).not.toHaveProperty("preexisting");

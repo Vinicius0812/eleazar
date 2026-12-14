@@ -3487,6 +3487,11 @@ dialog.command-palette:not([open]) { display: none; }
 .settings-link .settings-link-meta { color: var(--text); }
 .settings-interface h2, .settings-interface > p { margin: 0; }
 .settings-interface h2 { font-size: var(--type-body); }
+.host-diagnostics, .host-banner { overflow-wrap: anywhere; }
+.host-banner { padding: 10px 16px; border-bottom: 1px solid var(--border); background: var(--surface); }
+.host-banner h2 { font-size: var(--type-body); margin: 0; }
+.host-banner p { margin: 6px 0; }
+.host-diagnostics-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .settings-limits form { display: grid; justify-items: start; gap: 12px; }
 .settings-limit-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; width: 100%; }
 .settings-limit-fields label { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; margin: 0; padding: 6px 8px; border: 1px solid var(--border); border-radius: 7px; overflow-wrap: anywhere; }

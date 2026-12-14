@@ -1,4 +1,6 @@
 import { readableProviderMessage } from "./run-messages.js";
+import { controlRoomInstanceHeader, controlRoomProtocolHeader, controlRoomProtocolVersion, type ControlRoomHostInfo } from "../../../../src/core/control-room-host.js";
+import type { HostConnection } from "./contracts.js";
 import { isLiveExecution, terminalEventKinds, type Approval, type AcpProvider, type CodexConfig, type ProviderConfig, type ExecuteOptions, type EventStreamOptions, type ExecutionEvent, type ControlRoomClient, type ExecutionLimits, type OutboundActionInput, type TaskOutboundAction, type TaskPullRequest, type PullRequestRefresh, type ExplorerRoot, type ExplorerListing, type ExplorerChanges, type ExplorerFile, type ExplorerSearch, type ComparisonStart, type TaskTemplate, type Skill, type AgentProfile, type CatalogImportPreview, type CatalogImportResult, type TerminalEvent, type TerminalSession, ControlRoomSnapshot, CreateTaskInput, ExecutionDetail, ExecutionProvider, Project, ProviderStatus, RegisterProjectInput, Run, Task } from "./contracts.js";
 
 // VITE_CONTROL_ROOM_API points a second copy of the interface at another local host, such as a test database.
@@ -12,8 +14,36 @@ function explorerQuery(directoryId: string, path?: string): string {
 }
 
 export function createHttpControlRoomClient(baseUrl = apiBase): ControlRoomClient {
-  async function request<T>(path: string, init?: RequestInit): Promise<T> {
-    const response = await fetch(`${baseUrl}${path}`, { ...init, headers: { "content-type": "application/json", ...(init?.headers ?? {}) } });
+  let host: Promise<HostConnection> | undefined;
+  function checkHost() {
+    host = (async (): Promise<HostConnection> => {
+      try {
+        const response = await fetch(`${baseUrl}/host/status`, { cache: "no-store", signal: AbortSignal.timeout(3_000) });
+        if (response.status === 404) return { state: "legacy" };
+        if (!response.ok) return { state: "unreachable" };
+        const info = await response.json().catch(() => null) as Partial<ControlRoomHostInfo> | null;
+        if (!info || info.protocolVersion !== controlRoomProtocolVersion || typeof info.instanceId !== "string" ||
+            typeof info.nodeVersion !== "string" || !Array.isArray(info.capabilities) || !info.capabilities.every((item) => typeof item === "string") ||
+            !Array.isArray(info.busy) || !info.busy.every((item) => typeof item === "string") || typeof info.automaticBackupHours !== "number") {
+          return typeof info?.protocolVersion === "number" ? { state: "incompatible", serverVersion: info.protocolVersion } : { state: "incompatible" };
+        }
+        return { state: "ready", info: info as ControlRoomHostInfo };
+      } catch { return { state: "unreachable" }; }
+    })();
+    return host;
+  }
+  async function request<T>(path: string, init?: RequestInit, capability = "mutations"): Promise<T> {
+    const headers = new Headers(init?.headers);
+    headers.set("content-type", "application/json");
+    if (init?.method && init.method !== "GET" && init.method !== "HEAD") {
+      const connection = await (host ?? checkHost());
+      if (connection.state !== "ready" || !connection.info.capabilities.includes(capability)) {
+        throw new Error("Operação indisponível. Consulte o diagnóstico do servidor local em Configurações.");
+      }
+      headers.set(controlRoomProtocolHeader, String(controlRoomProtocolVersion));
+      headers.set(controlRoomInstanceHeader, connection.info.instanceId);
+    }
+    const response = await fetch(`${baseUrl}${path}`, { ...init, headers });
     const body: unknown = await response.json().catch(() => ({}));
     if (!response.ok) throw Object.assign(new Error(errorMessage(body, response.status)), { status: response.status });
     return body as T;
@@ -30,6 +60,9 @@ export function createHttpControlRoomClient(baseUrl = apiBase): ControlRoomClien
   const areas = (id: string) => `/projects/${encodeURIComponent(id)}/areas`;
   const area = (scope: import("./contracts.js").AreaScope) => `${areas(scope.projectId)}/${encodeURIComponent(scope.areaId)}`;
   return {
+    checkHost,
+    async restartHost() { await request("/host/restart", { method: "POST", body: "{}" }, "restart"); },
+    backupHost() { return request("/host/backup", { method: "POST", body: "{}" }, "backup"); },
     listConversations(scope) { return request<import("./contracts.js").Conversation[]>(scope
       ? `/conversations?${new URLSearchParams({ projectId: scope.projectId, areaId: scope.areaId })}` : "/conversations"); },
     listProjectAreas(projectId) { return request(areas(projectId)); },

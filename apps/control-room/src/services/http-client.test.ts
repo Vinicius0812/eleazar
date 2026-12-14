@@ -10,6 +10,12 @@ function sseResponse(chunks: string[]) {
 
 afterEach(() => vi.unstubAllGlobals());
 
+function stubApi(fetch: typeof globalThis.fetch) {
+  vi.stubGlobal("fetch", (input: string, init?: RequestInit) => input.endsWith("/host/status")
+    ? Promise.resolve(Response.json({ protocolVersion: 1, nodeVersion: "24", instanceId: "test-host", capabilities: ["mutations"], busy: [], automaticBackupHours: 0 }))
+    : fetch(input, init));
+}
+
 describe("HTTP Control Room client", () => {
   it("explains an outdated local host when the direct publication route is missing", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({ error: "Rota nao encontrada." }), { status: 404 })));
@@ -21,7 +27,7 @@ describe("HTTP Control Room client", () => {
       tasks: [{ id: "task-1", projectId: "project-1", targetDirectoryId: "directory-1", directoryIds: ["directory-1", "directory-2"], usesWorktree: false, title: "Review", prompt: "Inspect", priority: "critical", status: "waiting_approval", kind: "review", worktreePath: null, createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" }],
       executions: [], logs: []
     }), { status: 200 }));
-    vi.stubGlobal("fetch", fetch);
+    stubApi(fetch);
     const snapshot = await createHttpControlRoomClient("http://127.0.0.1:4317/api/control-room").getSnapshot();
     expect(snapshot.approvals).toMatchObject([{ taskId: "task-1", action: "Liberar para a fila ou cancelar tarefa" }]);
     expect(snapshot.alerts).toHaveLength(1);
@@ -35,42 +41,42 @@ describe("HTTP Control Room client", () => {
       tasks: [{ ...base, id: "acp", dispatchLease: "lease" }, { ...base, id: "legacy-acp" }, { ...base, id: "scope", dispatchLease: null }, { ...base, id: "scope-legacy" }],
       executions: [run("acp"), run("legacy-acp")]
     }), { status: 200 }));
-    vi.stubGlobal("fetch", fetch);
+    stubApi(fetch);
     const snapshot = await createHttpControlRoomClient("http://127.0.0.1:4317/api/control-room").getSnapshot();
     expect(snapshot.approvals.map((approval) => approval.taskId)).toEqual(["scope", "scope-legacy"]);
   });
 
   it("uses the transition API for a local operator decision", async () => {
     const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({}), { status: 200 }));
-    vi.stubGlobal("fetch", fetch);
+    stubApi(fetch);
     await createHttpControlRoomClient("http://127.0.0.1:4317/api/control-room").decideApproval("task 1", "approve");
     expect(fetch).toHaveBeenCalledWith("http://127.0.0.1:4317/api/control-room/tasks/task%201/transition", expect.objectContaining({ method: "POST", body: expect.stringContaining("queued") }));
   });
 
   it("reenqueues a failed task through the same guarded transition API", async () => {
     const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({}), { status: 200 }));
-    vi.stubGlobal("fetch", fetch);
+    stubApi(fetch);
     await createHttpControlRoomClient("http://127.0.0.1:4317/api/control-room").retryTask("task 1");
     expect(fetch).toHaveBeenCalledWith("http://127.0.0.1:4317/api/control-room/tasks/task%201/transition", expect.objectContaining({ method: "POST", body: expect.stringContaining("reenfileirada") }));
   });
 
   it("starts an explicit provider run through the local execute endpoint", async () => {
     const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ id: "task-1", status: "running" }), { status: 202 }));
-    vi.stubGlobal("fetch", fetch);
+    stubApi(fetch);
     await createHttpControlRoomClient("http://127.0.0.1:4317/api/control-room").executeTask("task 1", "codex");
     expect(fetch).toHaveBeenCalledWith("http://127.0.0.1:4317/api/control-room/tasks/task%201/execute", expect.objectContaining({ method: "POST", body: JSON.stringify({ provider: "codex" }) }));
   });
 
   it("loads a detailed execution only when its result page is opened", async () => {
     const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ execution: { id: "run 1" }, task: {}, project: {}, logs: [], files: [], history: [] }), { status: 200 }));
-    vi.stubGlobal("fetch", fetch);
+    stubApi(fetch);
     await createHttpControlRoomClient("http://127.0.0.1:4317/api/control-room").getExecutionDetail("run 1");
     expect(fetch).toHaveBeenCalledWith("http://127.0.0.1:4317/api/control-room/executions/run%201", expect.any(Object));
   });
 
   it("reads provider capacity through the dedicated local endpoint", async () => {
     const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify([{ provider: "codex", available: true, authenticated: true, version: "test", detail: "ok", fetchedAt: "2026-01-01T00:00:00.000Z", usage: { source: "codex_account", usedPercent: 20, resetAt: "2026-01-01T01:00:00.000Z", windowDurationMins: 300, totalTokens: null, lifetimeTokens: null, todayTokens: null } }]), { status: 200 }));
-    vi.stubGlobal("fetch", fetch);
+    stubApi(fetch);
     const statuses = await createHttpControlRoomClient("http://127.0.0.1:4317/api/control-room").getProviderStatuses(true);
     expect(statuses[0]).toMatchObject({ provider: "codex", usage: { usedPercent: 20 } });
     expect(fetch).toHaveBeenCalledWith("http://127.0.0.1:4317/api/control-room/providers/status?refresh=true", expect.any(Object));
@@ -78,7 +84,7 @@ describe("HTTP Control Room client", () => {
 
   it("checks and configures a provider through its own local routes", async () => {
     const fetch = vi.fn().mockImplementation(async () => new Response("[]", { status: 200 }));
-    vi.stubGlobal("fetch", fetch);
+    stubApi(fetch);
     const controlled = createHttpControlRoomClient("http://127.0.0.1:4317/api/control-room");
     await controlled.verifyProvider("quarto");
     await controlled.updateProvider("quarto", { automatic: false });
@@ -91,7 +97,7 @@ describe("HTTP Control Room client", () => {
       projects: [], tasks: [], logs: [],
       executions: [{ id: "run-1", taskId: "task-1", provider: "codex", status: "failed", startedAt: null, finishedAt: null, summary: '{"detail":"Atualize o Codex"}' }]
     }), { status: 200 }));
-    vi.stubGlobal("fetch", fetch);
+    stubApi(fetch);
     const snapshot = await createHttpControlRoomClient("http://127.0.0.1:4317/api/control-room").getSnapshot();
     expect(snapshot.alerts).toMatchObject([{ level: "error", title: "Parou com erro no codex", message: "Atualize o Codex" }]);
   });
@@ -111,7 +117,7 @@ describe("HTTP Control Room client", () => {
       .mockResolvedValueOnce(sseResponse([whole.slice(0, 20), whole.slice(20)]))
       .mockResolvedValueOnce(sseResponse([": heartbeat\n\n"]))
       .mockResolvedValueOnce(new Response(JSON.stringify({ error: "Execucao nao encontrada." }), { status: 404 }));
-    vi.stubGlobal("fetch", fetch);
+    stubApi(fetch);
     const client = createHttpControlRoomClient("http://127.0.0.1:4317/api/control-room");
     const seen: string[] = [];
     const controller = new AbortController();
@@ -124,7 +130,7 @@ describe("HTTP Control Room client", () => {
 
   it("sends the chosen model, cancel and permission decisions, and reads the Codex catalog", async () => {
     const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({}), { status: 200 }));
-    vi.stubGlobal("fetch", fetch);
+    stubApi(fetch);
     const client = createHttpControlRoomClient("http://127.0.0.1:4317/api/control-room");
     await client.executeTask("t1", "codex", { model: "gpt-x" });
     await client.cancelExecution("run 1");
@@ -139,7 +145,7 @@ describe("HTTP Control Room client", () => {
   it("reads the provider-specific catalog while keeping the legacy Codex method on the same route", async () => {
     const config = { directoryId: "dir 1", runtime: { path: "claude", version: "1", source: "path" }, protocolVersion: 1, settings: [], models: [], defaultModel: null, capabilities: { loadSession: true } };
     const fetch = vi.fn().mockImplementation(async () => new Response(JSON.stringify(config), { status: 200 }));
-    vi.stubGlobal("fetch", fetch);
+    stubApi(fetch);
     const client = createHttpControlRoomClient("http://127.0.0.1:4317/api/control-room");
     expect(await client.getProviderConfig("claude", "dir 1")).toMatchObject({ capabilities: { loadSession: true } });
     await client.getProviderConfig("codex", "dir 1");
@@ -151,7 +157,7 @@ describe("HTTP Control Room client", () => {
 
   it("sends directory collections and an explicit task target without importing host contracts", async () => {
     const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ id: "project-1" }), { status: 201 }));
-    vi.stubGlobal("fetch", fetch);
+    stubApi(fetch);
     const client = createHttpControlRoomClient("http://127.0.0.1:4317/api/control-room");
     await client.registerProject({ name: "Produto", directories: [{ name: "API", path: "C:\\produto-api" }, { name: "Web", path: "C:\\produto-web" }] });
     await client.createTask({ projectId: "project-1", targetDirectoryId: "directory-web", directoryIds: ["directory-web"], title: "Tela", prompt: "Implemente", priority: "normal" });

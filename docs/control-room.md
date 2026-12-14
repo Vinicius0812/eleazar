@@ -157,6 +157,41 @@ O menu tem cinco itens: **Chat**, **Tarefas**, **Projetos**, **Histórico** (Rod
 
 Em um workspace novo, a personalização é opcional: indica **Guiada** ou **Técnica** com base na familiaridade com TI, IA e Git. **Configurações → Personalizar interface** permite mudar depois. No modo guiado, os primeiros passos mostram pasta, agente e a diferença entre revisar alterações e publicar. A preferência fica no navegador e não muda acesso, permissões ou confirmações.
 
+### Diagnóstico e reinício local
+
+Em **Configurações → Diagnóstico do servidor local**, consulte a versão do protocolo usada pelo painel e pela API, a versão do Node, a disponibilidade de backup e os bloqueios para manutenção. Uma API anterior pode responder `404` à consulta. O painel preserva as leituras disponíveis e bloqueia mutações até confirmar uma API compatível. **Consultar novamente** atualiza esse diagnóstico.
+
+O botão **Reiniciar servidor local** fica disponível ao iniciar a API com `npm run control-room`. Ele pede confirmação e o servidor verifica novamente se há tarefas, respostas de chat, terminais, operações de login ou requisições em andamento. Com o servidor ocioso, a API encerra o HTTP e o SQLite e o launcher inicia apenas a API novamente. O Vite permanece em execução. Em um host que não oferece esse recurso, aguarde o término das atividades e reinicie pelo terminal.
+
+O endpoint `GET /api/control-room/host/status` é independente da sessão do navegador. Ele responde com `protocolVersion`, `instanceId`, `nodeVersion`, `capabilities`, `busy` e `automaticBackupHours`. Mutações do painel enviam `X-Eleazar-Protocol` e `X-Eleazar-Instance`. Uma instância diferente exige nova consulta. Use a versão do protocolo para mudanças incompatíveis e anuncie funcionalidades opcionais em `capabilities`.
+
+### Dados e armazenamento
+
+Use **Configurações → Dados e armazenamento → Criar backup local** quando o servidor estiver ocioso. A cópia fica em `.eleazar/backups` por padrão. Para automatizar a cópia enquanto o Control Room está aberto, defina `ELEAZAR_CONTROL_ROOM_BACKUP_HOURS` antes de iniciar o Eleazar. Use de `1` a `168` horas, ou `0` para desativar. Um intervalo que coincida com tarefas, sessões ou outras operações ativas é pulado. Cada cópia permanece disponível para o operador gerenciar.
+
+A cópia usa a API de backup do SQLite e inclui os anexos referenciados pelo banco. Ela preserva projetos cadastrados, histórico, conversas, agentes, skills, preferências e memórias. O formato tem um manifesto versionado com checksum do banco, verificação de integridade do SQLite e validação individual dos anexos. Guarde a pasta em local privado. Conversas, prompts e arquivos anexados podem conter dados sensíveis digitados pelo operador.
+
+Para criar, verificar e restaurar por terminal, rode na instalação do Eleazar:
+
+```powershell
+npm run data -- backup
+npm run data -- verify "C:\backups\backup-2026-12-14-..."
+npm run data -- restore "C:\backups\backup-2026-12-14-..." "C:\Recuperacao\Eleazar"
+```
+
+O comando de backup por terminal pode ser usado com a API fechada. A restauração é offline e exige que a pasta de destino ainda não exista. O comando cria apenas a nova cópia em `<pasta-nova>/.eleazar`. Acrescente `--json` a qualquer comando para obter saída estruturada.
+
+A cópia tem como escopo apenas o banco e os anexos. Arquivos de autenticação dos provedores, variáveis de ambiente, credenciais Git, repositórios e conteúdos de worktrees ficam fora. Caminhos absolutos de projetos e worktrees são preservados como referências do histórico. Se a recuperação ocorrer em outra máquina, confira os diretórios antes de usar uma tarefa e ajuste ou recadastre os projetos conforme necessário.
+
+Para inspecionar os dados recuperados no Control Room, encerre a instância original e aponte uma nova execução para a pasta `.eleazar` restaurada:
+
+```powershell
+$env:ELEAZAR_CONTROL_ROOM_DATA_DIR = "C:\Recuperacao\Eleazar\.eleazar"
+npm run control-room
+```
+
+`ELEAZAR_CONTROL_ROOM_DATA_DIR` seleciona dados, backups e worktrees novas do host do Control Room e é respeitada pelo comando `data backup`. O CLI principal, a configuração de provedores da instalação e o MCP continuam usando suas próprias raízes. Remova a variável ao voltar para o banco habitual.
+
 ### Navegação da tarefa e "Precisa de você"
 
 - A rota `#/tasks/:id` abre **Resultado** para tarefas concluídas e **Conversa** para as demais. A aba **Conversa** também tem rota explícita (`#/tasks/:id/conversation`), assim como **Arquivos** (`#/tasks/:id/files`) e **Entregar** (`#/tasks/:id/publish`, commit, push e pull request). Em **Resultado**, as alterações abrem no explorador existente, os detalhes técnicos ficam recolhidos e **Preparar entrega** só leva à revisão. O painel distingue trabalho concluído de envio e não verifica se o projeto está no ar.
