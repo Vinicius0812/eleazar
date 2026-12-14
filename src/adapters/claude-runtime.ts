@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 
-import { findOnPath } from "./executable-path.js";
+import { commandsOnPath } from "./installations.js";
 import { runProcess } from "./process-runner.js";
 import { operationalEnvironment } from "./runtime-environment.js";
 
@@ -13,13 +13,18 @@ export function claudeAcpEntry(): string {
 }
 export interface ClaudeRuntime { path: string; version: string; source: "override" | "user" | "path"; }
 
-/** Select the already installed native CLI; never fall back to a bundled, separately authenticated copy. */
+/**
+ * Select the CLI the operator's terminal runs: the first one in PATH, and the per-user folder only when PATH has none.
+ * Never fall back to a bundled, separately authenticated copy.
+ */
 export async function resolveClaudeRuntime(executablePath?: string | null): Promise<ClaudeRuntime> {
-  const candidates: Array<{ path: string | null; source: ClaudeRuntime["source"] }> = executablePath ? [{ path: executablePath, source: "override" }] : process.platform === "win32"
-    ? [{ path: join(homedir(), ".local", "bin", "claude.exe"), source: "user" as const }, { path: findOnPath("claude.exe"), source: "path" as const }]
-    : [{ path: join(homedir(), ".local", "bin", "claude"), source: "user" as const }, { path: findOnPath("claude"), source: "path" as const }];
+  const candidates: Array<{ path: string; source: ClaudeRuntime["source"] }> = executablePath ? [{ path: executablePath, source: "override" }] : [
+    // Old npm packages start a script instead of a program, which Windows cannot run directly.
+    ...(await commandsOnPath("claude")).filter(({ executable }) => process.platform !== "win32" || !executable.endsWith(".js"))
+      .map(({ executable }) => ({ path: executable, source: "path" as const })),
+    { path: join(homedir(), ".local", "bin", process.platform === "win32" ? "claude.exe" : "claude"), source: "user" as const }
+  ];
   for (const candidate of candidates) {
-    if (!candidate.path) continue;
     try {
       if (candidate.source !== "path") await access(candidate.path);
       const result = await runProcess(candidate.path, ["--version"], { timeoutMs: 5_000 });

@@ -2,16 +2,19 @@ import { readdir } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 
+import { commandsOnPath, nativeCodexFrom } from "./installations.js";
 import { runProcess } from "./process-runner.js";
 import { operationalEnvironment } from "./runtime-environment.js";
 
 const require = createRequire(import.meta.url);
 const acpEntry = require.resolve("@agentclientprotocol/codex-acp");
-const acpRequire = createRequire(acpEntry);
 
-export interface CodexRuntime { path: string; version: string; source: "override" | "desktop" | "bundled"; }
+export interface CodexRuntime { path: string; version: string; source: "override" | "path" | "desktop" | "bundled"; }
 
-/** An explicit override is authoritative; an invalid override never silently falls back. */
+/**
+ * An explicit override is authoritative; an invalid override never silently falls back. Otherwise the CLI in PATH is used,
+ * the one the operator updates; the desktop app and the bundled copy only serve who has no CLI installed.
+ */
 export async function resolveCodexRuntime(executablePath?: string | null): Promise<CodexRuntime> {
   const environment = process.env.ELEAZAR_CODEX_PATH?.trim();
   const override = environment || executablePath;
@@ -23,25 +26,26 @@ export async function resolveCodexRuntime(executablePath?: string | null): Promi
     return runtime;
   }
 
+  for (const { executable } of await commandsOnPath("codex")) {
+    const runtime = await probe(executable, "path");
+    if (runtime) return runtime;
+  }
+
   for (const path of await desktopCandidates()) {
     const runtime = await probe(path, "desktop");
     if (runtime) return runtime;
   }
 
-  const targets: Record<string, string> = {
-    "win32-x64": "@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe",
-    "win32-arm64": "@openai/codex-win32-arm64/vendor/aarch64-pc-windows-msvc/bin/codex.exe",
-    "linux-x64": "@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex",
-    "linux-arm64": "@openai/codex-linux-arm64/vendor/aarch64-unknown-linux-musl/bin/codex",
-    "darwin-x64": "@openai/codex-darwin-x64/vendor/x86_64-apple-darwin/bin/codex",
-    "darwin-arm64": "@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex"
-  };
-  const target = targets[`${process.platform}-${process.arch}`];
-  if (!target) throw new Error(`Plataforma Codex sem binario ACP: ${process.platform}-${process.arch}`);
-  const bundled = acpRequire.resolve(target);
+  const bundled = nativeCodexFrom(acpEntry);
   const runtime = await probe(bundled, "bundled");
   if (!runtime) throw new Error(`Runtime Codex bundled indisponivel: ${bundled}`);
   return runtime;
+}
+
+/** Where the Codex desktop app keeps its own copy of the CLI outside the protected WindowsApps folder. */
+export function codexDesktopDirectories(): string[] {
+  const local = process.env.LOCALAPPDATA;
+  return process.platform === "win32" && local ? [join(local, "OpenAI", "Codex", "bin")] : [];
 }
 
 async function desktopCandidates(): Promise<string[]> {

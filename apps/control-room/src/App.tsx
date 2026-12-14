@@ -435,7 +435,11 @@ export function App({ client }: { client: ControlRoomClient }) {
     if (!client.updateProviderCli) return;
     setNotice("");
     await changeProvider(provider, async () => {
-      const { statuses, before, after } = await client.updateProviderCli!(provider, version);
+      const { statuses, before, after } = await client.updateProviderCli!(provider, version).catch(async (reason: unknown) => {
+        // The updater may have replaced the CLI before failing, so the version on screen is read again.
+        await client.getProviderStatuses(true, true).then(setProviders).catch(() => undefined);
+        throw reason;
+      });
       setNotice(after === null ? "O atualizador terminou, mas a versão da mesma instalação não pôde ser confirmada."
         : after === before ? `Atualizador concluído. A versão continua ${after}.`
         : `O CLI passou da versão ${before} para ${after}.`);

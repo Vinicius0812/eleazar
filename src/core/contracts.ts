@@ -78,6 +78,18 @@ export interface AgentHealth {
   executableSource?: string;
 }
 
+export type InstallationMethod = "npm" | "native" | "winget" | "scoop" | "homebrew" | "desktop" | "bundled" | "other";
+
+/** One copy of a provider's CLI found on this computer. */
+export interface ProviderInstallation {
+  /** Command as the terminal finds it, such as the launcher created by npm. */
+  path: string;
+  method: InstallationMethod;
+  version: string | null;
+  /** Whether this is the copy the Eleazar runs. */
+  active: boolean;
+}
+
 /** Result of opening and closing one agent session. No prompt is ever sent. */
 export interface AgentVerification {
   provider: ProviderName;

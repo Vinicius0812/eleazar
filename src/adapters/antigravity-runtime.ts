@@ -2,7 +2,7 @@ import { access } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-import { findOnPath } from "./executable-path.js";
+import { commandsOnPath } from "./installations.js";
 import { runProcess } from "./process-runner.js";
 import { operationalEnvironment } from "./runtime-environment.js";
 
@@ -14,10 +14,10 @@ export const minimumAntigravityVersion = "1.5.0";
 /** Resolve the CLI already installed; runtime detection never installs or updates it. */
 export async function resolveAntigravityRuntime(
   runner: typeof runProcess = runProcess,
-  candidates: ReadonlyArray<Pick<AntigravityRuntime, "path" | "source">> = antigravityCandidates()
+  candidates?: ReadonlyArray<Pick<AntigravityRuntime, "path" | "source">>
 ): Promise<AntigravityRuntime> {
   let outdated: string | undefined;
-  for (const candidate of candidates) {
+  for (const candidate of candidates ?? await antigravityCandidates()) {
     try {
       if (candidate.source !== "path") await access(candidate.path);
       const result = await runner(candidate.path, ["--version"], { timeoutMs: 5_000, env: antigravityAcpEnvironment() });
@@ -37,15 +37,20 @@ export function antigravityAcpEnvironment(): NodeJS.ProcessEnv {
   return operationalEnvironment();
 }
 
-/** A configured path is authoritative: no other installation is tried. */
-export function antigravityCandidates(executablePath?: string | null): Array<Pick<AntigravityRuntime, "path" | "source">> {
-  if (executablePath) return [{ path: executablePath, source: "override" }];
-  const installed = process.platform === "win32"
+/** Folders used by the official installer. */
+export function antigravityDirectories(): string[] {
+  return process.platform === "win32"
     ? [...new Set([process.env.LOCALAPPDATA, join(homedir(), "AppData", "Local")].filter((path): path is string => Boolean(path)))]
-      .map((root) => join(root, "agy", "bin", "agy.exe"))
-    : [join(homedir(), ".local", "bin", "agy")];
-  const inPath = findOnPath("agy");
-  return [...installed.map((path) => ({ path, source: "user" as const })), ...(inPath && !installed.includes(inPath) ? [{ path: inPath, source: "path" as const }] : [])];
+      .map((root) => join(root, "agy", "bin"))
+    : [join(homedir(), ".local", "bin")];
+}
+
+/** A configured path is authoritative: no other installation is tried. Otherwise PATH comes first, like in the terminal. */
+export async function antigravityCandidates(executablePath?: string | null): Promise<Array<Pick<AntigravityRuntime, "path" | "source">>> {
+  if (executablePath) return [{ path: executablePath, source: "override" }];
+  const inPath = (await commandsOnPath("agy")).map(({ executable }) => executable);
+  const installed = antigravityDirectories().map((directory) => join(directory, process.platform === "win32" ? "agy.exe" : "agy"));
+  return [...inPath.map((path) => ({ path, source: "path" as const })), ...installed.filter((path) => !inPath.includes(path)).map((path) => ({ path, source: "user" as const }))];
 }
 
 function isSupported(version: string): boolean {

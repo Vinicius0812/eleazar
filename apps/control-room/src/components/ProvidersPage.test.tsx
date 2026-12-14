@@ -32,6 +32,33 @@ describe("ProvidersPage", () => {
     await user.click(card("ANTIGRAVITY").getByRole("button", { name: "Confirmar atualização" }));
     expect(onUpdate).toHaveBeenCalledWith("antigravity", "1.2.3");
   });
+  it("lists duplicate installations, marks the one in use and suggests removing only what the operator installed", () => {
+    const { card } = show([
+      status("claude", { installations: [
+        { path: "C:\\npm\\claude.cmd", method: "npm", version: "2.1.341", active: true },
+        { path: "C:\\Users\\p\\.local\\bin\\claude.exe", method: "native", version: "2.1.332", active: false },
+      ] }),
+      status("codex", { installations: [
+        { path: "C:\\npm\\codex.cmd", method: "npm", version: "0.177.1", active: true },
+        { path: "C:\\OpenAI\\Codex\\bin\\codex.exe", method: "desktop", version: null, active: false },
+      ] }),
+      status("antigravity", { installations: [{ path: "C:\\agy\\bin\\agy.exe", method: "native", version: "1.5.29", active: true }] }),
+      status("quarto"),
+    ]);
+    const claude = within(card("CLAUDE").getByRole("region", { name: "2 instalações do CLAUDE neste computador" }));
+    const [npm, native] = claude.getAllByRole("listitem");
+    expect(npm).toHaveTextContent("2.1.341npmEm uso pelo EleazarC:\\npm\\claude.cmd");
+    expect(native).toHaveTextContent("2.1.332Instalador nativoC:\\Users\\p\\.local\\bin\\claude.exe");
+    expect(claude.getAllByText("Em uso pelo Eleazar")).toHaveLength(1);
+    expect(claude.getByText(/atualizar uma não atualiza as outras/)).toBeInTheDocument();
+    expect(claude.getByText(/remova a outra/)).toBeInTheDocument();
+    const codex = within(card("CODEX").getByRole("region", { name: /2 instalações/ }));
+    expect(codex.getByText("Versão não informada")).toBeInTheDocument();
+    expect(codex.queryByText(/remova/)).not.toBeInTheDocument();
+    expect(codex.getByText(/não precisa ser removida/)).toBeInTheDocument();
+    expect(card("ANTIGRAVITY").queryByText(/instalações do/)).not.toBeInTheDocument();
+    expect(card("QUARTO").queryByText(/instalações do/)).not.toBeInTheDocument();
+  });
   it("guides installation, updates and unknown login without running commands", async () => {
     const { card } = show([
       status("codex", { available: false, authenticated: null, executable: null }),

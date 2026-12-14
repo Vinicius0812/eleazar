@@ -254,6 +254,8 @@ export interface ProviderStatus {
   version: string | null;
   detail: string;
   executable: { path: string; source: string } | null;
+  /** Every copy of this CLI found on the computer; more than one is shown as a warning. */
+  installations: import("./contracts.js").ProviderInstallation[];
   transport: ProviderDescriptor["transport"];
   roles: ProviderDescriptor["roles"];
   login: { command: string; hint: string };

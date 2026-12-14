@@ -1,8 +1,10 @@
-import { isProviderName, type AgentAdapter, type ProviderDescriptor, type ProviderName, type ProviderPreferences } from "./contracts.js";
+import { isProviderName, type AgentAdapter, type ProviderDescriptor, type ProviderInstallation, type ProviderName, type ProviderPreferences } from "./contracts.js";
 
 export interface ProviderRegistration {
   descriptor: ProviderDescriptor;
   adapter: AgentAdapter;
+  /** Every copy of the CLI on this computer, marking the one in use. It reads versions and never installs or removes. */
+  installations?(active: { path: string; version: string | null; source: string | null } | null): Promise<ProviderInstallation[]>;
 }
 
 /** Where the operator's choices are stored. Missing providers use the descriptor's defaults. */

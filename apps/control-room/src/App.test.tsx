@@ -789,6 +789,30 @@ describe("Task workspace", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("O executavel informado nao existe.");
   });
 
+  it("shows the version read again after a CLI update, even when the updater fails", async () => {
+    window.location.hash = "#/providers";
+    const controlled = client();
+    const at = (version: string) => [providerStatus("antigravity", { version, updateCommand: "agy update" })];
+    const statuses = vi.spyOn(controlled, "getProviderStatuses").mockResolvedValue(at("1.5.9"));
+    controlled.updateProviderCli = vi.fn()
+      .mockResolvedValueOnce({ statuses: at("1.5.10"), before: "1.5.9", after: "1.5.10" })
+      .mockRejectedValueOnce(new Error("O atualizador oficial não concluiu."));
+    const user = userEvent.setup();
+    render(<App client={controlled} />);
+    const card = within(await screen.findByRole("article", { name: "Antigravity" }));
+    const update = async () => {
+      await user.click(card.getByRole("button", { name: "Atualizar CLI" }));
+      await user.click(card.getByRole("button", { name: "Confirmar atualização" }));
+    };
+    await update();
+    expect(await card.findByText("1.5.10")).toBeInTheDocument();
+    statuses.mockClear().mockResolvedValue(at("1.5.11"));
+    await update();
+    expect(await screen.findByRole("alert")).toHaveTextContent("O atualizador oficial não concluiu.");
+    expect(statuses).toHaveBeenCalledWith(true, true);
+    expect(card.getByText("1.5.11")).toBeInTheDocument();
+  });
+
   it("offers only the announced Codex models and sends the chosen one", async () => {
     window.location.hash = "#/tasks/task-1";
     const controlled = client();

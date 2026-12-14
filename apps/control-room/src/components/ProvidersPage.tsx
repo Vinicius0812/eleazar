@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from "react";
-import { Copy, PlugZap, RefreshCw } from "lucide-react";
+import { Copy, PlugZap, RefreshCw, TriangleAlert } from "lucide-react";
 
-import type { ControlRoomClient, ProviderPreferencesPatch, ProviderStatus } from "../services/contracts.js";
+import type { ControlRoomClient, ProviderInstallation, ProviderPreferencesPatch, ProviderStatus } from "../services/contracts.js";
 import { AntigravityLogin } from "./AntigravityLogin.js";
 import { AgentGlyph } from "./AgentGlyph.js";
 import { LoadingOverlay } from "./LoadingOverlay.js";
@@ -73,6 +73,8 @@ function ProviderCard({ status, busy, checkingLogin, verifying, onVerify, onChan
 
       {(verification && !verification.connected || !status.available) && <p className="provider-problem">{verification && !verification.connected ? verification.detail : status.detail}</p>}
 
+      <DuplicateInstallations status={status} />
+
       {provider === "antigravity" && status.interactiveLogin && loginRequest && onLoginConfirmed && <AntigravityLogin
         request={loginRequest} onConfirmed={onLoginConfirmed} disabled={busy} needsLogin={needsLogin} />}
       <ProviderSetupActions status={status} needsLogin={needsLogin} busy={busy} onUpdate={onUpdate} />
@@ -112,6 +114,40 @@ function ProviderCard({ status, busy, checkingLogin, verifying, onVerify, onChan
         <ExecutableForm key={preferences.executablePath ?? ""} status={status} busy={busy} onChange={onChange} />
       </details>
     </article>
+  );
+}
+
+const installationMethods: Record<ProviderInstallation["method"], string> = {
+  npm: "npm", native: "Instalador nativo", winget: "WinGet", scoop: "Scoop", homebrew: "Homebrew", desktop: "Aplicativo desktop", bundled: "Incluída no Eleazar", other: "Outro método"
+};
+
+/** Copies of one CLI are updated separately, which is how the terminal and the Eleazar end up on different versions. */
+function DuplicateInstallations({ status }: { status: ProviderStatus }) {
+  const installations = status.installations ?? [];
+  if (installations.length < 2) return null;
+  const inUse = installations.some((item) => item.active);
+  const removable = installations.filter((item) => !item.active && item.method !== "desktop" && item.method !== "bundled").length;
+  const title = `provider-installations-${status.provider}`;
+  return (
+    <section className="provider-installations" aria-labelledby={title}>
+      <strong id={title}><TriangleAlert size={16} aria-hidden="true" /> {installations.length} instalações do {status.label} neste computador</strong>
+      <p>Cada cópia tem a própria versão, e atualizar uma não atualiza as outras. Isso pode gerar conflito: o terminal e outros programas podem usar versões diferentes.</p>
+      <ul>
+        {installations.map((item) => (
+          <li key={item.path}>
+            <span className="provider-installation-facts">
+              <b>{item.version ?? "Versão não informada"}</b>
+              <span>{installationMethods[item.method] ?? item.method}</span>
+              {item.active && <span className="status completed">Em uso pelo Eleazar</span>}
+            </span>
+            <code>{item.path}</code>
+          </li>
+        ))}
+      </ul>
+      {inUse && removable > 0 && <p>Sugestão: mantenha a que está em uso e remova {removable === 1 ? "a outra" : "as outras"}, se você não precisar {removable === 1 ? "dela" : "delas"}, pelo mesmo método da instalação. O Eleazar não remove nada por você.</p>}
+      {!inUse && <p>O Eleazar não conseguiu usar nenhuma delas.</p>}
+      {installations.some((item) => item.method === "desktop" && !item.active) && <p>A cópia do aplicativo desktop é mantida pelo próprio aplicativo e não precisa ser removida.</p>}
+    </section>
   );
 }
 

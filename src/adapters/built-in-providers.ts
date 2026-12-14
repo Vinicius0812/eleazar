@@ -3,14 +3,15 @@ import type { ProviderRegistration } from "../core/provider-registry.js";
 import { AcpAgentAdapter } from "./acp-agent-adapter.js";
 import type { AcpSessionInfo } from "./acp-client.js";
 import { AntigravityAcpClient, antigravityAcpLaunch } from "./antigravity-acp.js";
-import { antigravityCandidates, resolveAntigravityRuntime } from "./antigravity-runtime.js";
+import { antigravityCandidates, antigravityDirectories, resolveAntigravityRuntime } from "./antigravity-runtime.js";
 import { AntigravityAdapter } from "./antigravity.js";
 import { ClaudeAcpClient } from "./claude-acp.js";
 import { claudeAcpEntry, resolveClaudeRuntime } from "./claude-runtime.js";
 import { ClaudeAdapter } from "./claude.js";
 import { CodexAcpClient } from "./codex-acp.js";
-import { codexAcpEntry, resolveCodexRuntime } from "./codex-runtime.js";
+import { codexAcpEntry, codexDesktopDirectories, resolveCodexRuntime } from "./codex-runtime.js";
 import { CodexAdapter } from "./codex.js";
+import { findInstallations } from "./installations.js";
 
 export const builtInProviderIds: readonly ProviderName[] = ["codex", "claude", "antigravity"];
 
@@ -29,6 +30,7 @@ function codex(executablePath: () => string | null): ProviderRegistration {
       loginCommand: "codex login", loginHint: "Entre com a sua conta ChatGPT no Codex.",
       executableNames: ["codex.exe", "codex"]
     },
+    installations: (active) => findInstallations({ name: "codex", directories: codexDesktopDirectories(), active }),
     adapter: new AcpAgentAdapter(new CodexAdapter("default", resolveRuntime, client), {
       client, confirmsLogin: () => false, catalogPolicy: { selectableModes: ["read-only", "workspace-write"] }
     })
@@ -47,6 +49,7 @@ function claude(executablePath: () => string | null): ProviderRegistration {
       loginCommand: "claude auth login", loginHint: "Entre com a sua conta Claude no Claude Code.",
       executableNames: ["claude.exe", "claude"]
     },
+    installations: (active) => findInstallations({ name: "claude", active }),
     adapter: new AcpAgentAdapter(new ClaudeAdapter(undefined, "default", resolveRuntime, client), {
       client, confirmsLogin: () => false, catalogPolicy: { selectableModes: ["default"], allSettings: true }
     })
@@ -54,7 +57,7 @@ function claude(executablePath: () => string | null): ProviderRegistration {
 }
 
 function antigravity(executablePath: () => string | null): ProviderRegistration {
-  const resolveRuntime = () => resolveAntigravityRuntime(undefined, antigravityCandidates(executablePath()));
+  const resolveRuntime = async () => resolveAntigravityRuntime(undefined, await antigravityCandidates(executablePath()));
   const client = new AntigravityAcpClient({ launch: antigravityAcpLaunch, resolveRuntime });
   return {
     descriptor: {
@@ -63,6 +66,7 @@ function antigravity(executablePath: () => string | null): ProviderRegistration 
       loginCommand: "agy", loginHint: "Abra o agy uma vez e entre com a sua conta Google.",
       executableNames: ["agy.exe", "agy"]
     },
+    installations: (active) => findInstallations({ name: "agy", directories: antigravityDirectories(), active }),
     // The agy CLI has no login status command; the session answer carries the plan of the signed-in account.
     adapter: new AcpAgentAdapter(new AntigravityAdapter(resolveRuntime, client), {
       client, confirmsLogin: reportsAccountTier, catalogPolicy: { selectableModes: ["default"] }

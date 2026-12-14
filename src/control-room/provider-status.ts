@@ -31,7 +31,8 @@ export class ProviderStatusService {
 
   /** Antigravity --version does not say whether the current account is signed in. */
   async listForSetup(force = false): Promise<ProviderStatus[]> {
-    const statuses = await this.list(force);
+    // The CLI may have been updated in a terminal a moment ago, so this screen never starts from the cache.
+    const statuses = await this.list(true);
     const antigravity = statuses.find((item) => item.provider === "antigravity");
     const adapter = this.orchestrator.registry.get("antigravity")?.adapter;
     if (this.#updating || this.login.active || this.#preparingLogin || !adapter?.verify || !antigravity?.preferences.enabled || !antigravity.available ||
@@ -54,6 +55,9 @@ export class ProviderStatusService {
     const { registry } = this.orchestrator;
     const codexEnabled = registry.get("codex") !== null && registry.preferences("codex").enabled;
     const [health, codexAccount] = await Promise.all([this.orchestrator.health(), codexEnabled ? this.codexUsage.read().catch(() => null) : null]);
+    const installations = new Map(await Promise.all(health.map(async (item) => [item.provider, await registry.get(item.provider)?.installations?.(
+      item.executablePath ? { path: item.executablePath, version: item.version ?? null, source: item.executableSource ?? null } : null
+    ).catch(() => []) ?? []] as const)));
     const observed = observedTokens(this.controlRoom);
     const fetchedAt = new Date().toISOString();
     this.#cached = health.map((item) => {
@@ -72,6 +76,7 @@ export class ProviderStatusService {
         provider: item.provider, label: descriptor.label, available: item.available, authenticated: item.authenticated,
         version: item.version ?? null, detail: item.detail,
         executable,
+        installations: installations.get(item.provider) ?? [],
         transport: descriptor.transport, roles: descriptor.roles,
         ...(descriptor.editPolicies ? { editPolicies: descriptor.editPolicies } : {}),
         login: { command: descriptor.loginCommand, hint: descriptor.loginHint },

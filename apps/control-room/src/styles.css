@@ -2752,6 +2752,15 @@ dl.model-runtime > div {
 .provider-facts dd { margin: 3px 0 0; font-size: var(--type-control); color: var(--text); overflow-wrap: anywhere; }
 .provider-facts code { font-size: var(--type-meta); }
 .provider-problem { margin: 0; font-size: var(--type-control); line-height: 1.5; color: var(--danger); overflow-wrap: anywhere; }
+.provider-installations { display: grid; gap: 10px; min-width: 0; padding: 14px; border: 1px solid var(--border-strong); border-left: 4px solid var(--warning); border-radius: 8px; background: var(--warning-soft); font-size: var(--type-control); }
+.provider-installations > strong { display: flex; align-items: center; gap: 8px; color: var(--text-strong); }
+.provider-installations > strong svg { flex: none; color: var(--warning); }
+.provider-installations p { margin: 0; line-height: 1.5; color: var(--text); }
+.provider-installations ul { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.provider-installations li { display: grid; gap: 4px; min-width: 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); }
+.provider-installations code { font-size: var(--type-meta); color: var(--text-muted); overflow-wrap: anywhere; }
+.provider-installation-facts { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; color: var(--text); }
+.provider-installation-facts .status { margin-left: auto; }
 .provider-login { padding: 14px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--surface-subtle); font-size: var(--type-control); }
 .provider-setup { display: grid; gap: 10px; min-width: 0; }
 .provider-setup-actions { display: flex; flex-wrap: wrap; gap: 8px; }

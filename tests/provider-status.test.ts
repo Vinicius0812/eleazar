@@ -46,10 +46,37 @@ describe("provider status service", () => {
     const claude = make("claude", join(home, ".local", "bin", "claude.exe"));
     expect(nativeUpdateCommand(agy, "win32", home)).toBe("agy update");
     expect(nativeUpdateCommand(claude, "win32", home)).toBe("claude update");
+    const npm = make("claude", join(home, "AppData", "Roaming", "npm", "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe"), "path");
+    expect(nativeUpdateCommand(npm, "win32", home)).toBe("claude update");
+    expect(nativeUpdateCommand({ ...agy, executable: { ...agy.executable, source: "path" } }, "win32", home)).toBe("agy update");
     expect(nativeUpdateCommand(agy, "linux", home)).toBeNull();
     expect(nativeUpdateCommand(make("antigravity", join(home, "Projeto", "agy.exe")), "win32", home)).toBeNull();
     expect(nativeUpdateCommand({ ...agy, executable: { ...agy.executable, source: "override" } }, "win32", home)).toBeNull();
     expect(nativeUpdateCommand({ ...agy, provider: "codex" }, "win32", home)).toBeNull();
+  });
+
+  it("lê a versão de novo ao abrir a tela e lista as instalações do provedor", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "eleazar-provider-status-")); temporaryDirectories.push(directory);
+    const store = new SqliteControlRoomStore(join(directory, "control-room.sqlite"));
+    try {
+      let version = "2.1.337";
+      const base = adapter("claude");
+      const registry = registryOf([{ ...base, health: async () => ({ ...await base.health(), version, executablePath: "claude", executableSource: "path" }) }]);
+      const installations = vi.fn(async (active: { path: string; version: string | null } | null) => [
+        { path: "claude.cmd", method: "npm" as const, version: active?.version ?? null, active: true },
+        { path: "claude.exe", method: "native" as const, version: "2.1.332", active: false }
+      ]);
+      registry.get("claude")!.installations = installations;
+      const status = new ProviderStatusService(new Orchestrator(registry), new ControlRoomService(store), { read: async () => null });
+      await status.list();
+      version = "2.1.341";
+      expect((await status.list())[0]?.version).toBe("2.1.337");
+      const [opened] = await status.listForSetup();
+      expect(opened).toMatchObject({ version: "2.1.341", installations: [{ version: "2.1.341", active: true }, { version: "2.1.332", active: false }] });
+      expect(installations).toHaveBeenLastCalledWith({ path: "claude", version: "2.1.341", source: "path" });
+      installations.mockRejectedValueOnce(new Error("disco"));
+      expect((await status.listForSetup())[0]).toMatchObject({ available: true, installations: [] });
+    } finally { store.close(); }
   });
 
   it.skipIf(process.platform !== "win32")("updates the selected runtime, reports both versions, and rejects stale confirmations", async () => {
