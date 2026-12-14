@@ -11,7 +11,7 @@ import { operationalEnvironment } from "./runtime-environment.js";
 /** A command as the operator's terminal finds it, and the program it ends up running. */
 export interface InstalledCommand { command: string; executable: string; }
 
-const codexTargets: Record<string, string> = {
+export const codexTargets: Readonly<Record<string, string>> = {
   "win32-x64": "@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe",
   "win32-arm64": "@openai/codex-win32-arm64/vendor/aarch64-pc-windows-msvc/bin/codex.exe",
   "linux-x64": "@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex",

@@ -199,8 +199,8 @@ export function createHttpControlRoomClient(baseUrl = apiBase): ControlRoomClien
       if (setup) query.set("setup", "true");
       return request<ProviderStatus[]>(`/providers/status${query.size ? "?" + query : ""}`);
     },
-    updateProviderCli(provider, expectedVersion) {
-      return request<{ statuses: ProviderStatus[]; before: string; after: string | null }>(`/providers/${encodeURIComponent(provider)}/update-cli`, { method: "POST", body: JSON.stringify({ expectedVersion }) });
+    updateProviderCli(provider, expectedVersion, expectedRelease) {
+      return request<{ statuses: ProviderStatus[]; before: string; after: string | null }>(`/providers/${encodeURIComponent(provider)}/update-cli`, { method: "POST", body: JSON.stringify({ expectedVersion, expectedRelease }) });
     },
     verifyProvider(provider) { return request<ProviderStatus[]>(`/providers/${encodeURIComponent(provider)}/verify`, { method: "POST", body: "{}" }); },
     getExecutionLimits() { return request<ExecutionLimits>("/execution-limits"); },

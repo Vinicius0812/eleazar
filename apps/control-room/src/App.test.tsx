@@ -792,7 +792,7 @@ describe("Task workspace", () => {
   it("shows the version read again after a CLI update, even when the updater fails", async () => {
     window.location.hash = "#/providers";
     const controlled = client();
-    const at = (version: string) => [providerStatus("antigravity", { version, updateCommand: "agy update" })];
+    const at = (version: string) => [providerStatus("antigravity", { version, updateCommand: "agy update", updateAvailability: { state: "available", version: "1.5.12" } })];
     const statuses = vi.spyOn(controlled, "getProviderStatuses").mockResolvedValue(at("1.5.9"));
     controlled.updateProviderCli = vi.fn()
       .mockResolvedValueOnce({ statuses: at("1.5.10"), before: "1.5.9", after: "1.5.10" })
@@ -800,6 +800,10 @@ describe("Task workspace", () => {
     const user = userEvent.setup();
     render(<App client={controlled} />);
     const card = within(await screen.findByRole("article", { name: "Antigravity" }));
+    const refresh = screen.getByRole("button", { name: "Consultar versões" });
+    await waitFor(() => expect(refresh).toBeEnabled());
+    await user.click(refresh);
+    expect(statuses).toHaveBeenCalledWith(true, true);
     const update = async () => {
       await user.click(card.getByRole("button", { name: "Atualizar CLI" }));
       await user.click(card.getByRole("button", { name: "Confirmar atualização" }));

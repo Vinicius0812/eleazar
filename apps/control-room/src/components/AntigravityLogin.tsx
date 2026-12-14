@@ -56,6 +56,7 @@ export function AntigravityLogin({ request, onConfirmed, disabled, needsLogin }:
     } finally { setBusy(false); }
   }
 
+  if (!needsLogin && !polling && !error) return null;
   return <div className="provider-login" role="region" aria-label="Conectar Antigravity">
     {needsLogin && !polling && <button type="button" className="secondary" disabled={disabled || busy || state === null} onClick={() => void act("start")}>Abrir login oficial</button>}
     {state && (state !== "confirmed" || !needsLogin) && loginMessages[state] && <p role="status">{loginMessages[state]}</p>}

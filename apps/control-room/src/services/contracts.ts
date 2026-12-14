@@ -92,7 +92,7 @@ export interface ProviderVerification { connected: boolean; authenticated: boole
 export type ProviderLoginState = "idle" | "waiting" | "cancelling" | "checking" | "confirmed" | "unconfirmed" | "cancelled" | "expired" | "failed";
 /** One copy of a provider's CLI found on this computer; `active` is the one the Eleazar runs. */
 export interface ProviderInstallation { path: string; method: "npm" | "native" | "winget" | "scoop" | "homebrew" | "desktop" | "bundled" | "other"; version: string | null; active: boolean; }
-export interface ProviderStatus { installations?: ProviderInstallation[]; editPolicies?: readonly EditPolicy[]; provider: string; label: string; available: boolean; authenticated: boolean | null; version: string | null; detail: string; executable: { path: string; source: string } | null; transport: "acp" | "legacy"; roles: { implementer: boolean; reviewer: boolean }; login: { command: string; hint: string }; preferences: ProviderPreferences; verification: ProviderVerification | null; fetchedAt: string; updateCommand?: string; interactiveLogin?: boolean; usage: ProviderUsageStatus; }
+export interface ProviderStatus { installations?: ProviderInstallation[]; editPolicies?: readonly EditPolicy[]; provider: string; label: string; available: boolean; authenticated: boolean | null; version: string | null; detail: string; executable: { path: string; source: string } | null; transport: "acp" | "legacy"; roles: { implementer: boolean; reviewer: boolean }; login: { command: string; hint: string }; preferences: ProviderPreferences; verification: ProviderVerification | null; fetchedAt: string; updateCommand?: string; updateAvailability?: { state: "available" | "current"; version: string } | { state: "unavailable" }; interactiveLogin?: boolean; usage: ProviderUsageStatus; }
 export interface ControlRoomSnapshot { projects: Project[]; tasks: Task[]; runs: Run[]; logs: LogEntry[]; approvals: Approval[]; alerts: Alert[]; actions?: TaskOutboundAction[]; pullRequests?: TaskPullRequest[]; }
 /** New state of a project: directories with an `id` are kept (path fixed), the others are added, missing ones removed. */
 export interface UpdateProjectInput { name: string; isolation?: ProjectIsolation; directories: Array<{ id?: string; name?: string; path?: string }>; }
@@ -194,7 +194,7 @@ export interface ControlRoomClient {
   getExecutionDetail(executionId: string): Promise<ExecutionDetail>;
   antigravityLogin?(action?: "start" | "cancel"): Promise<{ state: ProviderLoginState }>;
   getProviderStatuses(refresh?: boolean, setup?: boolean): Promise<ProviderStatus[]>;
-  updateProviderCli?(provider: string, expectedVersion: string): Promise<{ statuses: ProviderStatus[]; before: string; after: string | null }>;
+  updateProviderCli?(provider: string, expectedVersion: string, expectedRelease: string): Promise<{ statuses: ProviderStatus[]; before: string; after: string | null }>;
   /** Opens and closes one session, without a prompt, to confirm connection and login. */
   verifyProvider(provider: string): Promise<ProviderStatus[]>;
   getExecutionLimits(): Promise<ExecutionLimits>;

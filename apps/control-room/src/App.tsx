@@ -431,11 +431,11 @@ export function App({ client }: { client: ControlRoomClient }) {
     void client.getProviderStatuses().then(setProviders).catch((reason) => setProvidersError(message(reason)));
   }, [client]);
   function refreshProviders(): void { setProvidersLoading(true); setProvidersError(""); client.getProviderStatuses(true, true).then(setProviders).catch((reason) => setProvidersError(message(reason))).finally(() => setProvidersLoading(false)); }
-  async function updateProviderCli(provider: string, version: string) {
+  async function updateProviderCli(provider: string, version: string, release: string) {
     if (!client.updateProviderCli) return;
     setNotice("");
     await changeProvider(provider, async () => {
-      const { statuses, before, after } = await client.updateProviderCli!(provider, version).catch(async (reason: unknown) => {
+      const { statuses, before, after } = await client.updateProviderCli!(provider, version, release).catch(async (reason: unknown) => {
         // The updater may have replaced the CLI before failing, so the version on screen is read again.
         await client.getProviderStatuses(true, true).then(setProviders).catch(() => undefined);
         throw reason;
@@ -1048,11 +1048,11 @@ export function App({ client }: { client: ControlRoomClient }) {
             <div className="heading-actions">
               <button
                 className="secondary"
-                onClick={() => void refresh()}
-                disabled={busy}
+                onClick={active === "providers" && data ? refreshProviders : () => void refresh()}
+                disabled={busy || (active === "providers" && (providersLoading || providerPending !== null))}
               >
-                <RefreshCw size={16} className={busy ? "spinning" : ""} />
-                Atualizar
+                <RefreshCw size={16} className={busy || (active === "providers" && providersLoading) ? "spinning" : ""} />
+                {active === "providers" && data ? "Consultar versões" : "Atualizar"}
               </button>
             </div>
           </div>
@@ -1082,9 +1082,9 @@ export function App({ client }: { client: ControlRoomClient }) {
                 onCreate={(input) => void mutate(() => client.createAgent(input), "Perfil criado. Escolha-o ao criar uma tarefa.", reloadCatalog)}
                 onUpdate={(id, input) => void mutate(() => client.updateAgent(id, input), "Perfil salvo.", reloadCatalog)}
                 onDelete={(agent) => { if (window.confirm(`Excluir o perfil "${agent.name}"? As tarefas que já o usaram mantêm o histórico.`)) void mutate(() => client.deleteAgent(agent.id), "Perfil excluído.", reloadCatalog); }} />
-              : active === "providers" ? <ProvidersPage providers={providers} loading={providersLoading} error={providersError} pending={providerPending} onRefresh={refreshProviders}
+              : active === "providers" ? <ProvidersPage providers={providers} loading={providersLoading} error={providersError} pending={providerPending}
                 loginRequest={client.antigravityLogin} onLoginConfirmed={onLoginConfirmed}
-                onUpdate={client.updateProviderCli ? (provider, version) => void updateProviderCli(provider, version) : undefined}
+                onUpdate={client.updateProviderCli ? (provider, version, release) => void updateProviderCli(provider, version, release) : undefined}
                 onVerify={(provider) => void changeProvider(provider, () => client.verifyProvider(provider))}
                 onChange={(provider, patch) => void changeProvider(provider, () => client.updateProvider(provider, patch))} /> :
               <div className={`dashboard-grid page-${active}`}>

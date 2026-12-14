@@ -264,9 +264,12 @@ export interface ProviderStatus {
   verification: Omit<AgentVerification, "provider"> | null;
   fetchedAt: string;
   updateCommand?: string;
+  updateAvailability?: ProviderUpdateAvailability;
   interactiveLogin?: boolean;
   usage: ProviderUsageStatus;
 }
+
+export type ProviderUpdateAvailability = { state: "available" | "current"; version: string } | { state: "unavailable" };
 
 /** Fields the operator may change; omitted fields keep their value. */
 export type ProviderPreferencesPatch = Partial<ProviderPreferences>;

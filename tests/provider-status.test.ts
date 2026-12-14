@@ -1,21 +1,29 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { nativeUpdateCommand } from "../src/control-room/provider-update.js";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AcpAgentAdapter } from "../src/adapters/acp-agent-adapter.js";
 import { createControlRoomServer } from "../src/control-room/local-api.js";
+import { nativeUpdateCommand, updateNativeCli } from "../src/control-room/provider-update.js";
 
 import type { AgentAdapter, AgentHealth, AgentRunRequest, AgentRunResult, ProviderName, TaskKind } from "../src/core/contracts.js";
 import { ControlRoomService } from "../src/core/control-room-service.js";
 import { Orchestrator } from "../src/core/orchestrator.js";
 import { ProviderStatusService } from "../src/control-room/provider-status.js";
+import { ProviderReleases } from "../src/control-room/provider-releases.js";
 import { SqliteControlRoomStore } from "../src/persistence/sqlite-control-room-store.js";
 import { registryOf } from "./helpers.js";
 
 const temporaryDirectories: string[] = [];
-afterEach(async () => { await Promise.all(temporaryDirectories.splice(0).map((path) => rm(path, { recursive: true, force: true }))); });
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  await Promise.all(temporaryDirectories.splice(0).map((path) => rm(path, { recursive: true, force: true })));
+});
+
+function codexExecutable(roaming: string) {
+  return join(roaming, "npm", "node_modules", "@openai", "codex", "node_modules", "@openai", "codex-win32-x64", "vendor", "x86_64-pc-windows-msvc", "bin", "codex.exe");
+}
 
 describe("provider status service", () => {
   it("confirma o login ao abrir Agentes, mesmo com status inicial em cache", async () => {
@@ -39,7 +47,7 @@ describe("provider status service", () => {
     } finally { store.close(); }
   });
 
-  it("only offers known native installations on Windows", () => {
+  it("only offers known per-user installations on Windows", () => {
     const home = homedir();
     const make = (provider: string, path: string, source = "user") => ({ provider, available: true, version: "1.5.9", executable: { path, source } });
     const agy = make("antigravity", join(home, "AppData", "Local", "agy", "bin", "agy.exe"));
@@ -53,6 +61,41 @@ describe("provider status service", () => {
     expect(nativeUpdateCommand(make("antigravity", join(home, "Projeto", "agy.exe")), "win32", home)).toBeNull();
     expect(nativeUpdateCommand({ ...agy, executable: { ...agy.executable, source: "override" } }, "win32", home)).toBeNull();
     expect(nativeUpdateCommand({ ...agy, provider: "codex" }, "win32", home)).toBeNull();
+    const roaming = join(home, "AppData", "Roaming");
+    const codex = make("codex", codexExecutable(roaming), "path");
+    expect(nativeUpdateCommand(codex, "win32", home, undefined, roaming)).toBe("npm install -g @openai/codex@latest");
+    for (const source of ["override", "bundled", "desktop"]) {
+      expect(nativeUpdateCommand({ ...codex, executable: { ...codex.executable, source } }, "win32", home, undefined, roaming)).toBeNull();
+    }
+    expect(nativeUpdateCommand(codex, "win32", home, undefined, join(home, "other"))).toBeNull();
+  });
+
+  it.skipIf(process.platform !== "win32")("runs only the fixed updater for each installation", async () => {
+    const temporary = await mkdtemp(join(tmpdir(), "eleazar-provider-update-")); temporaryDirectories.push(temporary);
+    const directory = await realpath(temporary);
+    vi.stubEnv("APPDATA", join(directory, "Roaming"));
+    vi.stubEnv("LOCALAPPDATA", join(directory, "Local"));
+    const node = join(directory, "nodejs", "node.exe");
+    const npm = join(dirname(node), "node_modules", "npm", "bin", "npm-cli.js");
+    const codex = codexExecutable(process.env.APPDATA!);
+    const claude = join(process.env.APPDATA!, "npm", "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe");
+    const agy = join(process.env.LOCALAPPDATA!, "agy", "bin", "agy.exe");
+    for (const path of [codex, claude, agy]) {
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, "fixture");
+    }
+    const runner = vi.fn(async () => ({ exitCode: 0, stdout: "", stderr: "", durationMs: 1, timedOut: false }));
+    const target = (provider: string, path: string) => ({ provider, available: true, version: "1.2.3", updateVersion: "1.2.4", executable: { path, source: "path" } });
+    await expect(updateNativeCli(target("codex", codex), runner, node)).rejects.toThrow("npm incluído");
+    expect(runner).not.toHaveBeenCalled();
+    await mkdir(dirname(npm), { recursive: true });
+    await writeFile(npm, "fixture");
+    await updateNativeCli(target("codex", codex), runner, node);
+    expect(runner).toHaveBeenLastCalledWith(node, [npm, "install", "-g", "@openai/codex@1.2.4", "--prefix", join(process.env.APPDATA!, "npm"), "--ignore-scripts"], expect.objectContaining({ cwd: homedir() }));
+    await updateNativeCli(target("claude", claude), runner);
+    expect(runner).toHaveBeenLastCalledWith(claude, ["update"], expect.any(Object));
+    await updateNativeCli(target("antigravity", agy), runner);
+    expect(runner).toHaveBeenLastCalledWith(agy, ["update"], expect.any(Object));
   });
 
   it("lê a versão de novo ao abrir a tela e lista as instalações do provedor", async () => {
@@ -79,22 +122,34 @@ describe("provider status service", () => {
     } finally { store.close(); }
   });
 
-  it.skipIf(process.platform !== "win32")("updates the selected runtime, reports both versions, and rejects stale confirmations", async () => {
+  it.skipIf(process.platform !== "win32").each([
+    ["codex", codexExecutable(process.env.APPDATA ?? join(homedir(), "AppData", "Roaming")), "path"],
+    ["claude", join(homedir(), ".local", "bin", "claude.exe"), "user"],
+    ["antigravity", join(homedir(), "AppData", "Local", "agy", "bin", "agy.exe"), "user"],
+  ] as const)("updates %s, reports both versions, and rejects stale confirmations", async (provider, executable, source) => {
     const directory = await mkdtemp(join(tmpdir(), "eleazar-provider-status-")); temporaryDirectories.push(directory);
     const store = new SqliteControlRoomStore(join(directory, "control-room.sqlite"));
     try {
       const service = new ControlRoomService(store);
-      const base = adapter("antigravity");
-      const executable = join(homedir(), "AppData", "Local", "agy", "bin", "agy.exe");
-      let version = "1.5.9";
-      const registry = registryOf([{ ...base, health: async () => ({ ...await base.health(), version, executablePath: executable, executableSource: "user" }) }]);
-      const perform = vi.fn(async () => { version = "1.5.10"; });
-      const status = new ProviderStatusService(new Orchestrator(registry), service, { read: async () => null }, perform);
-      await expect(status.updateCli("antigravity", "1.5.8")).rejects.toThrow("versão mudou");
+      const base = adapter(provider);
+      const before = provider === "codex" ? "codex-cli 0.177.1" : "1.5.9";
+      const after = provider === "codex" ? "codex-cli 0.177.2" : "1.5.10";
+      let version = before;
+      const registry = registryOf([{ ...base, health: async () => ({ ...await base.health(), version, executablePath: executable, executableSource: source }) }]);
+      const perform = vi.fn(async () => { version = after; });
+      const release = after.replace("codex-cli ", "");
+      const fetchRelease = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ version: release, tag_name: release, draft: false, prerelease: false }));
+      const releases = new ProviderReleases(fetchRelease);
+      const status = new ProviderStatusService(new Orchestrator(registry), service, { read: async () => null }, perform, undefined, releases);
+      await expect(status.updateCli(provider, "1.5.8", release)).rejects.toThrow("versão mudou");
+      await expect(status.updateCli(provider, before, release)).rejects.toThrow("mudou ou expirou");
+      expect(fetchRelease).not.toHaveBeenCalled();
       expect(perform).not.toHaveBeenCalled();
-      const result = await status.updateCli("antigravity", "1.5.9");
-      expect(perform).toHaveBeenCalledWith({ provider: "antigravity", version: "1.5.9", available: true, executable: { path: executable, source: "user" } });
-      expect(result).toMatchObject({ before: "1.5.9", after: "1.5.10", statuses: [{ version: "1.5.10" }] });
+      await releases.refresh({ provider, version: before, updateCommand: "fixture" }, false);
+      await expect(status.updateCli(provider, before, "8.0.0")).rejects.toThrow("mudou ou expirou");
+      const result = await status.updateCli(provider, before, release);
+      expect(perform).toHaveBeenCalledWith({ provider, version: before, updateVersion: release, available: true, executable: { path: executable, source } });
+      expect(result).toMatchObject({ before, after, statuses: [{ version: after }] });
     } finally { store.close(); }
   });
 
@@ -110,15 +165,17 @@ describe("provider status service", () => {
       const address = server.address();
       if (!address || typeof address === "string") throw new Error("API offline");
       const origin = `http://127.0.0.1:${address.port}`;
-      const post = (from?: string, fields: object = { expectedVersion: "1.5.9" }) => fetch(`${origin}/api/control-room/providers/antigravity/update-cli`, {
+      const post = (from?: string, fields: object = { expectedVersion: "1.5.9", expectedRelease: "1.5.10" }, provider = "antigravity") => fetch(`${origin}/api/control-room/providers/${provider}/update-cli`, {
         method: "POST", headers: { "Content-Type": "application/json", ...(from ? { Origin: from } : {}) }, body: JSON.stringify(fields)
       });
       expect((await post()).status).toBe(403);
       expect((await post("https://example.com")).status).toBe(403);
-      expect((await post(origin, { expectedVersion: "1.5.9", command: "custom" })).status).toBe(400);
+      expect((await post(origin, { expectedVersion: "1.5.9", expectedRelease: "1.5.10", command: "custom" })).status).toBe(400);
       expect(update).not.toHaveBeenCalled();
       expect(await (await post(origin)).json()).toMatchObject({ before: "1.5.9", after: "1.5.10" });
-      expect(update).toHaveBeenCalledWith("antigravity", "1.5.9");
+      expect(update).toHaveBeenCalledWith("antigravity", "1.5.9", "1.5.10");
+      expect((await post(origin, { expectedVersion: "codex-cli 0.177.1", expectedRelease: "0.177.4" }, "codex")).status).toBe(200);
+      expect(update).toHaveBeenCalledWith("codex", "codex-cli 0.177.1", "0.177.4");
     } finally {
       await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
       store.close();

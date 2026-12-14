@@ -5,6 +5,7 @@ import { outboundActionKinds, taskActions, taskStatuses, type OutboundActionKind
 import { isProviderName, taskKinds, type EditPolicy } from "../core/contracts.js";
 import type { ControlRoomTaskExecutor, CreateAndStartOptions } from "./task-executor.js";
 import type { ProviderStatusService } from "./provider-status.js";
+import { isStableRelease } from "./provider-releases.js";
 import type { OutboundActionService } from "../core/outbound-actions.js";
 import type { PullRequestService } from "../core/pull-requests.js";
 import { maxPreviewBytes, TaskFileExplorer } from "./file-explorer.js";
@@ -123,10 +124,11 @@ async function route(service: ControlRoomService, executor: ControlRoomTaskExecu
     const body = await readBody(request);
     if (providerActionMatch[2] === "update-cli") {
       if (!request.headers.origin) return json(response, 403, { error: "Abra o Control Room local para atualizar o CLI." });
-      if (Object.keys(body).length !== 1 || typeof body.expectedVersion !== "string" || !/^\d+\.\d+\.\d+$/.test(body.expectedVersion)) {
-        return json(response, 400, { error: "Confirme a versão atual antes de atualizar." });
+      if (Object.keys(body).length !== 2 || typeof body.expectedVersion !== "string" || body.expectedVersion.length > 128 ||
+          !/^(?:codex(?:-cli)? )?\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?$/.test(body.expectedVersion) || !isStableRelease(body.expectedRelease)) {
+        return json(response, 400, { error: "Confirme a versão atual e a atualização disponível." });
       }
-      return json(response, 200, await providers.updateCli(providerActionMatch[1], body.expectedVersion));
+      return json(response, 200, await providers.updateCli(providerActionMatch[1], body.expectedVersion, body.expectedRelease));
     }
     return json(response, 200, providerActionMatch[2] === "verify"
       ? await providers.verify(providerActionMatch[1])

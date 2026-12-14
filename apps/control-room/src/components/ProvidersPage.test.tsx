@@ -17,22 +17,31 @@ function status(provider: string, fields: Partial<ProviderStatus> = {}): Provide
 const verification = { connected: true, authenticated: true, detail: "ok", models: [{ id: "m-a", name: "Modelo A" }], defaultModel: "m-a", checkedAt: "2026-01-01T00:00:00.000Z" };
 
 function show(providers: ProviderStatus[], pending: string | null = null) {
-  const onVerify = vi.fn(); const onChange = vi.fn(); const onRefresh = vi.fn(); const onUpdate = vi.fn();
-  render(<ProvidersPage providers={providers} loading={false} error="" pending={pending} onRefresh={onRefresh} onVerify={onVerify} onChange={onChange} onUpdate={onUpdate} />);
-  return { onVerify, onChange, onRefresh, onUpdate, card: (name: string) => within(screen.getByRole("article", { name })) };
+  const onVerify = vi.fn(); const onChange = vi.fn(); const onUpdate = vi.fn();
+  render(<ProvidersPage providers={providers} loading={false} error="" pending={pending} onVerify={onVerify} onChange={onChange} onUpdate={onUpdate} />);
+  return { onVerify, onChange, onUpdate, card: (name: string) => within(screen.getByRole("article", { name })) };
 }
 
 describe("ProvidersPage", () => {
-  it("sends only the provider and visible version after explicit update confirmation", async () => {
-    const { card, onUpdate } = show([status("antigravity", { updateCommand: "agy update" })]);
+  it.each([
+    ["codex", "npm install -g @openai/codex@latest", "codex-cli 0.177.1"],
+    ["claude", "claude update", "2.1.346"],
+    ["antigravity", "agy update", "1.5.30"],
+  ])("sends %s and the confirmed local and stable versions after explicit confirmation", async (provider, updateCommand, version) => {
+    const latest = "9.0.0";
+    const { card, onUpdate } = show([status(provider, { updateCommand, version, updateAvailability: { state: "available", version: latest } })]);
+    const view = card(provider.toUpperCase());
     const user = userEvent.setup();
-    await user.click(card("ANTIGRAVITY").getByRole("button", { name: "Atualizar CLI" }));
-    expect(card("ANTIGRAVITY").getByText("agy update")).toBeInTheDocument();
+    await user.click(view.getByRole("button", { name: "Atualizar CLI" }));
+    expect(view.getByText(updateCommand.replace(/@latest$/, `@${latest}`))).toBeInTheDocument();
+    const confirmation = within(view.getByRole("region", { name: `Atualização do ${provider.toUpperCase()}` }));
+    expect(confirmation.getByText(`C:\\bin\\${provider}.exe`)).toBeInTheDocument();
+    expect(confirmation.getByText(latest)).toBeInTheDocument();
     expect(onUpdate).not.toHaveBeenCalled();
-    await user.click(card("ANTIGRAVITY").getByRole("button", { name: "Confirmar atualização" }));
-    expect(onUpdate).toHaveBeenCalledWith("antigravity", "1.2.3");
+    await user.click(view.getByRole("button", { name: "Confirmar atualização" }));
+    expect(onUpdate).toHaveBeenCalledWith(provider, version, latest);
   });
-  it("lists duplicate installations, marks the one in use and suggests removing only what the operator installed", () => {
+  it("keeps duplicate installations collapsed and marks the active copy when opened", async () => {
     const { card } = show([
       status("claude", { installations: [
         { path: "C:\\npm\\claude.cmd", method: "npm", version: "2.1.341", active: true },
@@ -45,19 +54,39 @@ describe("ProvidersPage", () => {
       status("antigravity", { installations: [{ path: "C:\\agy\\bin\\agy.exe", method: "native", version: "1.5.29", active: true }] }),
       status("quarto"),
     ]);
-    const claude = within(card("CLAUDE").getByRole("region", { name: "2 instalações do CLAUDE neste computador" }));
+    const user = userEvent.setup();
+    const claudeSummary = card("CLAUDE").getByText("2 instalações do CLAUDE");
+    expect(claudeSummary.closest("details")).not.toHaveAttribute("open");
+    await user.click(claudeSummary);
+    const claude = within(claudeSummary.closest("details")!);
     const [npm, native] = claude.getAllByRole("listitem");
     expect(npm).toHaveTextContent("2.1.341npmEm uso pelo EleazarC:\\npm\\claude.cmd");
     expect(native).toHaveTextContent("2.1.332Instalador nativoC:\\Users\\p\\.local\\bin\\claude.exe");
     expect(claude.getAllByText("Em uso pelo Eleazar")).toHaveLength(1);
     expect(claude.getByText(/atualizar uma não atualiza as outras/)).toBeInTheDocument();
     expect(claude.getByText(/remova a outra/)).toBeInTheDocument();
-    const codex = within(card("CODEX").getByRole("region", { name: /2 instalações/ }));
+    const codexSummary = card("CODEX").getByText("2 instalações do CODEX");
+    await user.click(codexSummary);
+    const codex = within(codexSummary.closest("details")!);
     expect(codex.getByText("Versão não informada")).toBeInTheDocument();
     expect(codex.queryByText(/remova/)).not.toBeInTheDocument();
     expect(codex.getByText(/não precisa ser removida/)).toBeInTheDocument();
     expect(card("ANTIGRAVITY").queryByText(/instalações do/)).not.toBeInTheDocument();
     expect(card("QUARTO").queryByText(/instalações do/)).not.toBeInTheDocument();
+  });
+  it("shows the active version and keeps the update button hidden when current or unverified", () => {
+    const { card } = show([
+      status("codex", { version: "codex-cli 0.177.1", updateCommand: "npm install", updateAvailability: { state: "unavailable" } }),
+      status("antigravity", { updateCommand: "agy update", interactiveLogin: true, updateAvailability: { state: "current", version: "1.2.3" } }),
+    ]);
+    const codex = card("CODEX");
+    expect(codex.getByText("0.177.1")).toBeVisible();
+    expect(codex.getByText("Consulta de versões indisponível")).toBeVisible();
+    expect(codex.getByRole("button", { name: "Como atualizar" })).toHaveClass("text-button");
+    expect(codex.queryByRole("button", { name: "Atualizar CLI" })).not.toBeInTheDocument();
+    const agy = card("ANTIGRAVITY");
+    expect(agy.getByText("Versão atualizada")).toBeVisible();
+    expect(agy.queryByRole("button", { name: "Atualizar CLI" })).not.toBeInTheDocument();
   });
   it("guides installation, updates and unknown login without running commands", async () => {
     const { card } = show([
