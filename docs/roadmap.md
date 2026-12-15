@@ -502,3 +502,10 @@ Esta análise foi realizada sobre o código e a documentação do commit `450c40
 - O workflow está pronto para a primeira execução no GitHub Actions após publicar as alterações.
 
 A próxima entrega sugerida na análise é a Central Git independente das tarefas.
+
+## Etapa 2. Estrutura do Control Room
+
+- Ponto de retomada na base `48eb281`. Escopo nas seções 3.1 a 3.3, com navegação e painéis, Início com dados locais e Configurações agrupadas.
+- Implementados Início com atividade e consumo locais, abertura configurável, navegação de Configurações e painéis recolhíveis com larguras persistidas. O guia do Control Room descreve as novas rotas e os controles por teclado.
+- `npm run check:all` passou fora da sandbox com 347 testes do núcleo, 245 da interface, verificações de tipos e builds. Os testes de regressão cobrem rotas diretas, abertura configurável, conversa removida e preferências dos painéis. O build do Vite reportou um chunk acima de 500 kB.
+- O Chrome com dados simulados confirmou o arraste dos três painéis em 1440 px e a navegação em 390 px, com capturas nos temas claro e escuro. `npm run doctor` detectou os três provedores sem enviar prompts. Os dois comandos podem ser repetidos na raiz na retomada.

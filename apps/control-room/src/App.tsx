@@ -5,6 +5,7 @@ import {
   useRef,
   type FormEvent,
   type ReactNode,
+  type CSSProperties,
 } from "react";
 import {
   Activity,
@@ -25,6 +26,7 @@ import {
   FolderTree,
   GitBranch,
   GitCompare,
+  House,
   Inbox,
   Kanban,
   List,
@@ -36,6 +38,8 @@ import {
   Play,
   PanelLeftClose,
   PanelLeftOpen,
+  PanelRightClose,
+  PanelRightOpen,
   Pencil,
   Pin,
   PinOff,
@@ -66,7 +70,9 @@ import { ProjectTerminal } from "./components/ProjectTerminal.js";
 import { ProjectList } from "./components/ProjectList.js";
 import { TaskSidePanel } from "./components/TaskSidePanel.js";
 import { SkillsPage } from "./components/SkillsPage.js";
-import { SettingsPage } from "./components/SettingsPage.js";
+import { SettingsNavigation, SettingsPage, settingsSection } from "./components/SettingsPage.js";
+import { HomePage } from "./components/HomePage.js";
+import { WorkspaceSplitter, useCompactPanel, usePanelPreference, usePanelWidth } from "./components/WorkspaceSplitter.js";
 import { HostDiagnostics, useHostDiagnostics } from "./components/HostDiagnostics.js";
 import { InterfaceWelcome, WorkspaceGuide, useInterfacePreference, type InterfacePreference } from "./components/InterfaceProfile.js";
 import { ChatPage, chatHash, chatRoute, preferredChatHash } from "./components/ChatPage.js";
@@ -85,6 +91,7 @@ import { needsYou } from "./services/inbox.js";
 import { NeedsYouInbox } from "./components/NeedsYouInbox.js";
 import { resolveShortcut, shortcutList, type ShortcutAction } from "./services/shortcuts.js";
 import { notificationSupport, notificationsBetween, showNotifications } from "./services/notifications.js";
+import { isStartupPage, lastChatHash, lastChatKey, startupPageKey, type StartupPage } from "./services/startup.js";
 import markUrl from "./assets/icons/eleazar-mark.svg";
 import maestroUrl from "./assets/icons/eleazar-maestro.svg";
 import type {
@@ -110,8 +117,8 @@ import { priorityOrder } from "./services/contracts.js";
 import { failureHint, readableRunSummary } from "./services/run-messages.js";
 import { isolationLabel as isolationLabels, runStatusLabel as runStatuses, taskStatusLabel as statuses } from "./services/labels.js";
 const priorities = { critical: "Crítica", high: "Alta", normal: "Normal", low: "Baixa" };
-// Five places: talk (Chat), follow the work (Tarefas, Projetos), look back (Histórico) and set things up.
 const navigation: ReadonlyArray<{ id: PageRoute; label: string; icon: typeof Activity; pages: readonly PageRoute[] }> = [
+  { id: "overview", label: "Início", icon: House, pages: ["overview"] },
   { id: "chat", label: "Chat", icon: MessageSquare, pages: ["chat"] },
   { id: "tasks", label: "Tarefas", icon: ListTodo, pages: ["tasks"] },
   { id: "projects", label: "Projetos", icon: FolderGit2, pages: ["projects"] },
@@ -229,11 +236,33 @@ export function App({ client }: { client: ControlRoomClient }) {
   const [logLevel, setLogLevel] = useState("all");
   const [taskView, setTaskView] = useState<"board" | "list">(() => window.localStorage.getItem("eleazar.taskView") === "list" ? "list" : "board");
   useEffect(() => { window.localStorage.setItem("eleazar.taskView", taskView); }, [taskView]);
-  const [hash, setHash] = useState(() => window.location.hash);
+  const [startup, setStartup] = usePanelPreference<StartupPage>(startupPageKey, "new-chat", isStartupPage);
+  const [resumedHash, setResumedHash] = useState(() => startup === "last-chat" && (!window.location.hash || window.location.hash === "#/") ? lastChatHash() : null);
+  const [initialHash] = useState(() => {
+    const current = window.location.hash;
+    if (current && current !== "#/") return current;
+    if (startup === "overview") return "#/overview";
+    return resumedHash ?? current;
+  });
+  const [hash, setHash] = useState(initialHash);
+  useEffect(() => {
+    const current = window.location.hash;
+    if (initialHash && (!current || current === "#/")) window.history.replaceState(null, "", initialHash);
+  }, [initialHash]);
+  const resumeMissingChat = useCallback(() => {
+    if (!resumedHash || window.location.hash !== resumedHash) return;
+    try { if (lastChatHash() === resumedHash) window.localStorage.removeItem(lastChatKey); } catch { /* storage may be disabled */ }
+    const next = preferredChatHash();
+    window.history.replaceState(null, "", next);
+    setHash(next);
+    setResumedHash(null);
+  }, [resumedHash]);
   const notice = noticeState.hash === hash ? noticeState.text : "";
   // Discard (not just hide) a notice from a previous route so it cannot reappear on return.
   useEffect(() => { setNoticeState((current) => current.hash === hash ? current : { text: "", hash: "" }); }, [hash]);
   const active = pageFromHash(hash);
+  const setting = settingsSection(hash);
+  const inSettings = active === "settings" || active in settingsPages;
   const host = useHostDiagnostics(client, active === "settings", () => {
     void client.getSnapshot().then((snapshot) => { setData(snapshot); setError(""); }).catch((reason) => setError(message(reason)));
   });
@@ -257,6 +286,12 @@ export function App({ client }: { client: ControlRoomClient }) {
   const [narrowCollapsed, setNarrowCollapsed] = useState(true);
   const [desktopCollapsed, setDesktopCollapsed] = useState(() => window.localStorage.getItem("eleazar.sidebarCollapsed") === "true");
   const collapsed = narrow ? narrowCollapsed : desktopCollapsed;
+  const navigationPanel = usePanelWidth("navigation");
+  const contextPanel = usePanelWidth("context");
+  const compactTask = useCompactPanel("(max-width: 1100px)");
+  const [contextDesktop, setContextDesktop] = usePanelPreference<boolean>("eleazar.workspaceContextOpen", true, (value) => typeof value === "boolean");
+  const [contextCompact, setContextCompact] = usePanelPreference<boolean>("eleazar.workspaceContextCompactOpen", false, (value) => typeof value === "boolean");
+  const contextOpen = compactTask ? contextCompact : contextDesktop;
   const [theme, setTheme] = useState<Theme>(preferredTheme);
   const [interfacePreference, setInterfacePreference] = useInterfacePreference();
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -316,17 +351,18 @@ export function App({ client }: { client: ControlRoomClient }) {
       alive = false;
     };
   }, [client]);
-  // "Aprovações" became part of "Precisa de você" and the overview gave way to the chat; old links land there.
+  // Old approvals links land in the inbox.
   useEffect(() => {
     const page = pageFromHash(hash);
-    if (page !== "approvals" && page !== "overview") return;
-    const next = page === "approvals" ? "#/inbox" : "#/chat";
+    if (page !== "approvals") return;
+    const next = "#/inbox";
     window.history.replaceState(null, "", next);
     setHash(next);
   }, [hash]);
   useEffect(() => {
     const onHashChange = () => {
       setHash(window.location.hash);
+      setResumedHash((resumed) => resumed === window.location.hash ? resumed : null);
       setNarrowCollapsed(true);
     };
     window.addEventListener("hashchange", onHashChange);
@@ -357,7 +393,7 @@ export function App({ client }: { client: ControlRoomClient }) {
     window.localStorage.setItem("eleazar.theme", theme);
   }, [theme]);
   useEffect(() => {
-    if (active !== "chat" && projectView?.section !== "chat" && active !== "settings" && active !== "providers" && active !== "agents" && dialog?.kind !== "execute" && !taskRoute) return;
+    if (active !== "overview" && active !== "chat" && projectView?.section !== "chat" && active !== "settings" && active !== "providers" && active !== "agents" && dialog?.kind !== "execute" && !taskRoute) return;
     let alive = true;
     setProvidersLoading(true); setProvidersError("");
     client.getProviderStatuses(false, active === "providers").then((items) => { if (alive) setProviders(items); }).catch((reason) => { if (alive) setProvidersError(message(reason)); }).finally(() => { if (alive) setProvidersLoading(false); });
@@ -423,7 +459,7 @@ export function App({ client }: { client: ControlRoomClient }) {
     if (next?.kind === "execute") launch.reset();
     setDialog(next);
   }
-  function navigate(next: PageRoute): void { window.location.hash = `/${next === "not-found" || next === "overview" ? "chat" : next}`; }
+  function navigate(next: PageRoute): void { window.location.hash = `/${next === "not-found" ? "chat" : next}`; }
   function openExecution(executionId: string) { window.location.hash = `/executions/${encodeURIComponent(executionId)}`; }
   function openTask(taskId: string) { window.location.hash = `/tasks/${encodeURIComponent(taskId)}`; }
   function backToDashboard() { navigate("executions"); }
@@ -715,7 +751,7 @@ export function App({ client }: { client: ControlRoomClient }) {
     actions={selectedActions} pullRequests={selectedPullRequests}
     profile={agentProfiles.find((agent) => agent.id === selectedTask.agentProfileId)} skills={skills} /> : null;
   const pageTitle: Record<Exclude<PageRoute, "not-found">, [string, string]> = {
-    chat: ["Chat", ""], settings: ["Configurações", ""], overview: ["Chat", ""], inbox: ["Precisa de você", "Tudo o que espera uma decisão sua, em todos os projetos: permissões, pastas, entregas e erros."], skills: ["Skills", "Instruções reutilizáveis que qualquer agente pode seguir."], agents: ["Agentes", "Defina a função, as instruções e as skills que acompanham cada tarefa."], projects: ["Projetos", "Cadastre e acompanhe as pastas do workspace."], tasks: ["Fila de tarefas", "Priorize, execute e acompanhe o próximo trabalho."], executions: ["Histórico", "Cada rodada de um agente numa tarefa, com o resultado."], approvals: ["Precisa de você", ""], providers: ["Provedores", "Conecte suas contas, consulte versões e escolha quem participa do Automático."], logs: ["Histórico", "Registros recentes do núcleo local."]
+    chat: ["Chat", ""], settings: ["Configurações", ""], overview: ["Início", ""], inbox: ["Precisa de você", "Tudo o que espera uma decisão sua, em todos os projetos: permissões, pastas, entregas e erros."], skills: ["Skills", "Instruções reutilizáveis que qualquer agente pode seguir."], agents: ["Agentes", "Defina a função, as instruções e as skills que acompanham cada tarefa."], projects: ["Projetos", "Cadastre e acompanhe as pastas do workspace."], tasks: ["Fila de tarefas", "Priorize, execute e acompanhe o próximo trabalho."], executions: ["Histórico", "Cada rodada de um agente numa tarefa, com o resultado."], approvals: ["Precisa de você", ""], providers: ["Provedores", "Conecte suas contas, consulte versões e escolha quem participa do Automático."], logs: ["Histórico", "Registros recentes do núcleo local."]
   };
   const newConversationHash = () => {
     const space = projectView?.section === "chat" ? "code" : chatView?.space;
@@ -757,6 +793,7 @@ export function App({ client }: { client: ControlRoomClient }) {
     : active === "not-found" ? [{ label: "Página não encontrada" }]
     : active === "chat" ? [{ label: "Chat" }]
     : settingsPages[active] ? [{ label: "Configurações", href: "#/settings" }, { label: settingsPages[active]! }]
+    : active === "settings" && setting.id !== "interface" ? [{ label: "Configurações", href: "#/settings" }, { label: setting.label }]
     : active === "inbox" ? [{ label: "Precisa de você" }]
     : [{ label: navigation.find((item) => item.pages.includes(active))?.label ?? "" }];
   blocksShortcuts.current = Boolean(dialog) || paletteOpen || shortcutsOpen;
@@ -786,25 +823,24 @@ export function App({ client }: { client: ControlRoomClient }) {
     if (permission === "granted") { setNotificationsOn(true); setNotice("Notificações ativadas: avisaremos quando algo precisar de você ou uma rodada terminar."); }
     else setNotice("O navegador bloqueou as notificações. Libere-as nas configurações do site para ativar.");
   }
-  // The level right above the current screen; the chat is the top and has none.
-  const backCrumb: Crumb | undefined = active === "chat" && !taskRoute && !executionRoute && !filesRoute ? undefined
+  const backCrumb: Crumb | undefined = (active === "chat" || active === "overview") && !taskRoute && !executionRoute && !filesRoute ? undefined
     : [...crumbs].reverse().slice(1).find((crumb) => crumb.href) ?? { label: "Chat", href: "#/chat" };
   function finishWelcome(value: InterfacePreference) {
     setInterfacePreference(value);
     document.getElementById("chat-title")?.focus();
   }
   return (
-    <div className={`shell ${collapsed ? "sidebar-collapsed" : ""}`} data-interface={interfacePreference?.mode ?? "technical"}>
+    <div className={`shell ${collapsed ? "sidebar-collapsed" : ""}`} data-interface={interfacePreference?.mode ?? "technical"} style={{ "--workspace-nav-width": `${navigationPanel.width}px` } as CSSProperties}>
       <a className="skip-link" href="#main" onClick={(event) => { event.preventDefault(); document.getElementById("main")?.focus(); }}>
         Ir para o conteúdo
       </a>
-      <aside className="sidebar">
+      <aside className="sidebar" id="workspace-navigation">
         <div className="sidebar-heading">
-          <a className="brand" href="#/chat" aria-label="Eleazar · Chat" title="Eleazar · em homenagem ao regente Eleazar de Carvalho">
+          <a className="brand" href="#/overview" aria-label="Eleazar · Início" title="Eleazar · em homenagem ao regente Eleazar de Carvalho">
             <span className="brand-symbol" style={{ backgroundImage: `url("${markUrl}")` }} aria-hidden="true" />
             <span>Eleazar</span>
           </a>
-          <button className="sidebar-toggle" type="button" aria-label={collapsed ? "Expandir menu" : "Recolher menu"} aria-expanded={!collapsed} onClick={() => (narrow ? setNarrowCollapsed : setDesktopCollapsed)((value) => !value)}>{collapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}</button>
+          <button className="sidebar-toggle" type="button" aria-label={collapsed ? "Expandir menu" : "Recolher menu"} aria-controls="workspace-navigation" aria-expanded={!collapsed} onClick={() => (narrow ? setNarrowCollapsed : setDesktopCollapsed)((value) => !value)}>{collapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}</button>
         </div>
         <a className="sidebar-new" href={newConversationHash()} aria-label="Nova conversa" aria-current={chatView && !chatView.conversationId ? "page" : undefined} title="Nova conversa">
           <Plus size={19} aria-hidden="true" />
@@ -875,12 +911,13 @@ export function App({ client }: { client: ControlRoomClient }) {
           </div>
         </div>
       </aside>
+      {!collapsed && !narrow && <WorkspaceSplitter {...navigationPanel} className="workspace-nav-splitter" controls="workspace-navigation" label="Redimensionar navegação" />}
       <div className="content">
         <header className="topbar">
           {backCrumb && <a className="topbar-back" href={backCrumb.href} onClick={backCrumb.onClick} aria-label={`Voltar para ${backCrumb.label}`} title={`Voltar para ${backCrumb.label}`}><ArrowLeft size={16} aria-hidden="true" /></a>}
           <nav aria-label="Você está em" className="breadcrumbs">
             <ol>
-              <li><a href="#/chat">Workspace</a></li>
+              <li><a href="#/overview">Workspace</a></li>
               {crumbs.map((crumb, index) => (
                 <li key={`${index}-${crumb.label}`}>
                   <ChevronRight size={14} aria-hidden="true" />
@@ -897,7 +934,7 @@ export function App({ client }: { client: ControlRoomClient }) {
             <kbd>Ctrl K</kbd>
           </button>
         </header>
-        {(active !== "settings" || !data) && <HostDiagnostics host={host} detailed={false} />}
+        {(setting.id !== "diagnostics" || !data) && <HostDiagnostics host={host} detailed={false} />}
         {paletteOpen && <CommandPalette items={commandItems} onClose={() => setPaletteOpen(false)} />}
         {filesRoute ? <FileExplorerPage key={filesRoute.taskId} client={client} initial={filesRoute}
           task={tasks.find((task) => task.id === filesRoute.taskId)}
@@ -915,7 +952,7 @@ export function App({ client }: { client: ControlRoomClient }) {
                  providersLoading={providersLoading} providersError={providersError} onAddProject={() => open({ kind: "project" })} />}
                <ChatPage client={client} conversationId={chatView.conversationId} requestedSpace={chatView.space} busy={busy}
                  facts={{ projects, tasks, runs: data?.runs ?? [], actions: data?.actions ?? [], pullRequests: data?.pullRequests ?? [], providers }}
-                 onExecute={executeProposal} onAdjust={adjustProposal} onError={setError} onMissingTasks={refreshSession} />
+                 onExecute={executeProposal} onAdjust={adjustProposal} onError={setError} onMissingTasks={refreshSession} onMissingConversation={hash === resumedHash ? resumeMissingChat : undefined} />
              </section>
            ) : projectView ? (
              <section className="task-workspace project-workspace">
@@ -949,7 +986,7 @@ export function App({ client }: { client: ControlRoomClient }) {
                      terminal={<ProjectTerminal key={viewedProject.id} client={client} project={viewedProject} />}
                      chat={<ChatPage client={client} conversationId={projectView.conversationId ?? null} busy={busy} projectId={viewedProject.id}
                        facts={{ projects, tasks, runs: data?.runs ?? [], actions: data?.actions ?? [], pullRequests: data?.pullRequests ?? [], providers }}
-                       onExecute={executeProposal} onAdjust={adjustProposal} onError={setError} onMissingTasks={refreshSession} />} />
+                       onExecute={executeProposal} onAdjust={adjustProposal} onError={setError} onMissingTasks={refreshSession} onMissingConversation={hash === resumedHash ? resumeMissingChat : undefined} />} />
                  : <div className="empty">Projeto não encontrado. <a className="text-button" href="#/projects">Voltar aos projetos</a></div>}
              </section>
            ) : comparisonId ? (
@@ -966,14 +1003,25 @@ export function App({ client }: { client: ControlRoomClient }) {
                      onChoose={(taskId) => void mutate(() => client.chooseComparisonAttempt(comparisonId, taskId), "Versão escolhida. As outras foram deixadas de lado, com as branches preservadas.", () => openTask(taskId))} />}
              </section>
            ) : taskRoute ? (
-             <section className={`task-workspace${selectedTask && !showTaskResult ? " with-side" : ""}`} aria-labelledby="task-workspace-title">
+             <section className={`task-workspace${taskSidePanel && contextOpen ? " with-side" : ""}`} aria-labelledby="task-workspace-title"
+               style={{ "--workspace-context-width": `${contextPanel.width}px` } as CSSProperties}>
                <header className="task-workspace-heading">
                  <span className="eyebrow">{selectedTask ? projectName(selectedTask.projectId) : "Tarefas"}</span>
                  <h1 id="task-workspace-title" ref={taskViewHeading} tabIndex={-1}>{taskRoute === "new" ? "O que você quer fazer?" : selectedTask?.title ?? "Tarefa"}</h1>
                  {selectedTask && <div className="task-heading-actions">{manageTask(selectedTask)}</div>}
                </header>
-               <div className="task-layout"><div className="task-main">
-                {selectedTask && <TaskTabs taskId={selectedTask.id} active={publishRoute ? "publish" : showTaskResult ? "result" : "conversation"} hasResult={selectedTask.status === "completed"} pendingPublications={pendingPublications(selectedTask.id)} />}
+               {selectedTask && <div className="workspace-task-toolbar">
+                 <TaskTabs taskId={selectedTask.id} active={publishRoute ? "publish" : showTaskResult ? "result" : "conversation"} hasResult={selectedTask.status === "completed"} pendingPublications={pendingPublications(selectedTask.id)} />
+                 {taskSidePanel && <button type="button" className="secondary workspace-context-toggle" aria-expanded={contextOpen} aria-controls="workspace-task-context" onClick={() => (compactTask ? setContextCompact : setContextDesktop)((value) => !value)}>
+                   {contextOpen ? <PanelRightClose size={16} aria-hidden="true" /> : <PanelRightOpen size={16} aria-hidden="true" />} Contexto
+                 </button>}
+               </div>}
+               <div className="task-layout">
+               {taskSidePanel && <div id="workspace-task-context" className="workspace-task-context" hidden={!contextOpen}>
+                 {!compactTask && contextOpen && <WorkspaceSplitter {...contextPanel} className="workspace-context-splitter" controls="workspace-task-context" label="Redimensionar contexto da tarefa" edge="left" />}
+                 {taskSidePanel}
+               </div>}
+               <div className="task-main">
                <div className="feedback" role="status">{notice}</div>
                {error && <div className="error" role="alert">{error} <button className="text-button" disabled={busy} onClick={() => void refresh()}>Atualizar</button></div>}
                {!data ? (
@@ -987,8 +1035,7 @@ export function App({ client }: { client: ControlRoomClient }) {
                    onDeleteTemplate={(template) => { if (window.confirm(`Excluir o modelo "${template.name}"? As tarefas já criadas com ele não mudam.`)) void mutate(() => client.deleteTemplate(template.id), "Modelo excluído.", setTemplates); }} />
                 ) : selectedTask && showTaskResult ? (
                   <TaskResult client={client} task={selectedTask} run={selectedRun} actions={selectedActions} pullRequests={selectedPullRequests}
-                    canPrepareDelivery={Boolean(selectedTask.branch || (!selectedTask.usesWorktree && client.getDirectPublishing && selectedTargetIsGit))}
-                    technicalDetails={taskSidePanel} />
+                    canPrepareDelivery={Boolean(selectedTask.branch || (!selectedTask.usesWorktree && client.getDirectPublishing && selectedTargetIsGit))} />
                 ) : selectedTask ? (
                  <TaskWorkspace
                    view={publishRoute ? "publish" : "conversation"}
@@ -1037,18 +1084,15 @@ export function App({ client }: { client: ControlRoomClient }) {
                )}
                {formError && !dialog && taskRoute !== "new" && <div className="error" role="alert">{formError}</div>}
                </div>
-               {!showTaskResult && taskSidePanel}
                </div>
              </section>
            ) : active === "not-found" ? <section className="route-not-found"><img className="maestro-mark" src={maestroUrl} alt="" width={72} height={72} /><div className="eyebrow">ROTA LOCAL</div><h1>Página não encontrada</h1><p>Essa rota não faz parte da Control Room.</p><button className="primary" onClick={() => navigate("chat")}>Voltar ao chat</button></section> : <>
-          <div className={active === "settings" ? "page-heading settings-heading" : "page-heading"}>
+          {(active !== "overview" || !data) && <div className={inSettings ? "page-heading settings-heading" : "page-heading"}>
             <div>
-              <div className="eyebrow">ELEAZAR / OPERAÇÕES</div>
               <h1>
                 {pageTitle[active as Exclude<PageRoute, "not-found">]?.[0] ?? "Sala de controle"}
-                <span className="dot green" />
               </h1>
-              {active !== "settings" && <p>{pageTitle[active as Exclude<PageRoute, "not-found">]?.[1] ?? "Acompanhe o trabalho. Direcione o próximo passo."}</p>}
+              {pageTitle[active]?.[1] && <p>{pageTitle[active][1]}</p>}
             </div>
             <div className="heading-actions">
               <button
@@ -1060,7 +1104,7 @@ export function App({ client }: { client: ControlRoomClient }) {
                 {active === "providers" && data ? "Consultar versões" : "Atualizar"}
               </button>
             </div>
-          </div>
+          </div>}
           <div className="feedback" aria-live="polite" role="status">
             {notice}
           </div>
@@ -1075,11 +1119,13 @@ export function App({ client }: { client: ControlRoomClient }) {
               : <div className="loading-area page"><LoadingOverlay label="Carregando sala de controle…" /></div>
           ) : (
             <>
-              {active === "settings" ? <SettingsPage client={client} providers={providers} notificationsOn={notificationsOn} theme={theme} onToggleNotifications={() => void toggleNotifications()} onShortcuts={() => setShortcutsOpen(true)}
-                diagnostics={<HostDiagnostics host={host} detailed />}
+              {active === "overview" ? <HomePage client={client} snapshot={data} inbox={inbox} providers={providers} providersLoading={providersLoading} providersError={providersError} newChat={newConversationHash()} />
+              : inSettings ? <SettingsNavigation current={setting.id}>
+              {active === "settings" ? <SettingsPage current={setting.id} client={client} providers={providers} notificationsOn={notificationsOn} theme={theme} onToggleNotifications={() => void toggleNotifications()} onShortcuts={() => setShortcutsOpen(true)}
+                diagnostics={setting.id === "diagnostics" || setting.id === "data" ? <HostDiagnostics host={host} detailed section={setting.id} /> : undefined}
                 interfacePreference={interfacePreference} onInterfacePreference={setInterfacePreference}
                 onToggleTheme={() => setTheme((value) => value === "dark" ? "light" : "dark")}
-                providersSummary={providers.length ? `${providers.filter((item) => item.available && item.authenticated !== false).length} de ${providers.length} prontos.` : ""} />
+                startup={startup} onStartup={setStartup} />
               : active === "skills" ? <SkillsPage skills={skills} busy={busy} catalogActions={catalogActions}
                 onCreate={(input) => void mutate(() => client.createSkill(input), "Skill criada.", reloadCatalog)}
                 onUpdate={(id, input) => void mutate(() => client.updateSkill(id, input), "Skill salva. O arquivo original, se houver, não foi alterado.", reloadCatalog)}
@@ -1088,11 +1134,12 @@ export function App({ client }: { client: ControlRoomClient }) {
                 onCreate={(input) => void mutate(() => client.createAgent(input), "Agente criado. Escolha-o ao criar uma tarefa.", reloadCatalog)}
                 onUpdate={(id, input) => void mutate(() => client.updateAgent(id, input), "Agente salvo.", reloadCatalog)}
                 onDelete={(agent) => { if (window.confirm(`Excluir o agente "${agent.name}"? As tarefas que já o usaram mantêm o histórico.`)) void mutate(() => client.deleteAgent(agent.id), "Agente excluído.", reloadCatalog); }} />
-              : active === "providers" ? <ProvidersPage providers={providers} loading={providersLoading} error={providersError} pending={providerPending}
+              : <ProvidersPage providers={providers} loading={providersLoading} error={providersError} pending={providerPending}
                 loginRequest={client.antigravityLogin} onLoginConfirmed={onLoginConfirmed}
                 onUpdate={client.updateProviderCli ? (provider, version, release) => void updateProviderCli(provider, version, release) : undefined}
                 onVerify={(provider) => void changeProvider(provider, () => client.verifyProvider(provider))}
-                onChange={(provider, patch) => void changeProvider(provider, () => client.updateProvider(provider, patch))} /> :
+                onChange={(provider, patch) => void changeProvider(provider, () => client.updateProvider(provider, patch))} />}
+              </SettingsNavigation> :
               <div className={`dashboard-grid page-${active}`}>
                 <div className="primary-column">
                   {active === "inbox" && <Panel id="inbox" title="Decisões pendentes" eyebrow="PRECISA DE VOCÊ" action={<span className="count-badge amber">{inbox.length}</span>}>

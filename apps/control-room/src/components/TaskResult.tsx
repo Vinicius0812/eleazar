@@ -1,5 +1,4 @@
 import { MessageSquare, Send } from "lucide-react";
-import type { ReactNode } from "react";
 import { readableSummary } from "../services/run-messages.js";
 import type { ControlRoomClient, Run, Task, TaskOutboundAction, TaskPullRequest } from "../services/contracts.js";
 import { TaskChangesSummary } from "./TaskChangesSummary.js";
@@ -17,14 +16,13 @@ function deliveryStatus(actions: readonly TaskOutboundAction[], pullRequests: re
   return "Nenhum envio registrado pelo Eleazar para esta tarefa.";
 }
 
-export function TaskResult({ client, task, run, actions, pullRequests, canPrepareDelivery, technicalDetails }: {
+export function TaskResult({ client, task, run, actions, pullRequests, canPrepareDelivery }: {
   client: ControlRoomClient;
   task: Task;
   run: Run | undefined;
   actions: readonly TaskOutboundAction[];
   pullRequests: readonly TaskPullRequest[];
   canPrepareDelivery: boolean;
-  technicalDetails: ReactNode;
 }) {
   const summary = readableSummary(run?.summary);
   return (
@@ -51,12 +49,8 @@ export function TaskResult({ client, task, run, actions, pullRequests, canPrepar
       <div className="task-result-actions">
         <a className="secondary" href={taskTabHash(task.id, "conversation")}><MessageSquare size={15} aria-hidden="true" /> Pedir ajuste</a>
         {canPrepareDelivery && <a className="secondary" href={taskTabHash(task.id, "publish")}><Send size={15} aria-hidden="true" /> Preparar entrega</a>}
-      </div>
-      <details className="task-context">
-        <summary>Detalhes técnicos</summary>
         {run && <a className="text-button" href={`#/executions/${encodeURIComponent(run.id)}`}>Ver rodada e histórico</a>}
-        {technicalDetails}
-      </details>
+      </div>
     </section>
   );
 }

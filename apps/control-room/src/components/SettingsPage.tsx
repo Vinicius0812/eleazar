@@ -1,9 +1,49 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import type { ControlRoomClient, ExecutionLimits, ProviderStatus } from "../services/contracts.js";
-import { ArrowRight, Bell, BellOff, BookOpen, Bot, Keyboard, Moon, PlugZap, Sun } from "lucide-react";
+import { Activity, Bell, BellOff, BookOpen, Bot, Database, Gauge, Keyboard, Monitor, Moon, PlugZap, Sun } from "lucide-react";
 import { InterfaceQuestionnaire, type InterfacePreference } from "./InterfaceProfile.js";
+import { Select } from "./Select.js";
+import { startupOptions, type StartupPage } from "../services/startup.js";
 
-export function SettingsPage({ client, providers, notificationsOn, theme, onToggleNotifications, onShortcuts, onToggleTheme, providersSummary, interfacePreference, onInterfacePreference, diagnostics }: {
+const settingsGroups = [
+  { label: "Geral", entries: [
+    { id: "interface", label: "Interface", href: "#/settings", icon: Monitor },
+    { id: "shortcuts", label: "Atalhos", href: "#/settings/shortcuts", icon: Keyboard },
+    { id: "notifications", label: "Notificações", href: "#/settings/notifications", icon: Bell },
+  ] },
+  { label: "Inteligência artificial", entries: [
+    { id: "providers", label: "Provedores", href: "#/providers", icon: PlugZap },
+    { id: "agents", label: "Agentes", href: "#/agents", icon: Bot },
+    { id: "skills", label: "Skills", href: "#/skills", icon: BookOpen },
+  ] },
+  { label: "Execução", entries: [{ id: "limits", label: "Limites de execução", href: "#/settings/limits", icon: Gauge }] },
+  { label: "Sistema", entries: [
+    { id: "diagnostics", label: "Diagnóstico", href: "#/settings/diagnostics", icon: Activity },
+    { id: "data", label: "Dados e backup", href: "#/settings/data", icon: Database },
+  ] },
+] as const;
+const settingsEntries = settingsGroups.flatMap(({ entries }) => [...entries]);
+export type SettingsSection = (typeof settingsEntries)[number]["id"];
+export function settingsSection(hash: string) {
+  return settingsEntries.find(({ href }) => href === hash) ?? settingsGroups[0].entries[0];
+}
+
+export function SettingsNavigation({ current, children }: { current: SettingsSection; children: ReactNode }) {
+  return <section className="settings-page" aria-label="Configurações">
+    <nav className="settings-nav" aria-label="Seções de configurações">
+      {settingsGroups.map(({ label, entries }) => <div className="settings-group" role="group" aria-label={label} key={label}>
+        <strong>{label}</strong>
+        {entries.map(({ id, href, label, icon: Icon }) => <a key={id} href={href} aria-current={id === current ? "page" : undefined}>
+          <Icon size={17} aria-hidden="true" /> <span>{label}</span>
+        </a>)}
+      </div>)}
+    </nav>
+    <div className="settings-content">{children}</div>
+  </section>;
+}
+
+export function SettingsPage({ current, client, providers, notificationsOn, theme, onToggleNotifications, onShortcuts, onToggleTheme, startup, onStartup, interfacePreference, onInterfacePreference, diagnostics }: {
+  current: SettingsSection;
   client: ControlRoomClient;
   providers: ProviderStatus[];
   notificationsOn: boolean;
@@ -11,52 +51,47 @@ export function SettingsPage({ client, providers, notificationsOn, theme, onTogg
   onToggleNotifications(): void;
   onShortcuts(): void;
   onToggleTheme(): void;
-  providersSummary: string;
+  startup: StartupPage;
+  onStartup(value: StartupPage): void;
   interfacePreference: InterfacePreference | null;
   onInterfacePreference(value: InterfacePreference): void;
   diagnostics?: ReactNode;
 }) {
-  const sections = [
-    { href: "#/providers", icon: PlugZap, title: "Provedores", text: "Contas, versões dos CLIs e participação no Automático.", meta: providersSummary },
-    { href: "#/agents", icon: Bot, title: "Agentes", text: "Função, instruções e skills que acompanham a tarefa." },
-    { href: "#/skills", icon: BookOpen, title: "Skills", text: "Instruções reutilizáveis em agentes e tarefas." },
-  ];
-  return (
-    <section className="settings-page" aria-label="Configurações">
-      <nav className="settings-links" aria-label="Seções de configurações">
-        {sections.map((section) => (
-          <a key={section.href} className="settings-link" href={section.href}>
-            <strong><section.icon size={20} aria-hidden="true" />{section.title}<ArrowRight size={16} aria-hidden="true" /></strong>
-            <small>{section.text}</small>
-            {section.meta && <small className="settings-link-meta">{section.meta}</small>}
-          </a>
-        ))}
-      </nav>
-      <div className="settings-panels">
-        <ExecutionLimitSettings client={client} providers={providers} />
-        <section className="settings-interface" aria-label="Interface">
-          <h2>Interface</h2>
-          <details className="interface-settings">
-            <summary>Personalizar interface{interfacePreference ? ` · ${interfacePreference.mode === "guided" ? "Guiada" : "Técnica"}` : ""}</summary>
-            <InterfaceQuestionnaire current={interfacePreference} onSave={onInterfacePreference} />
-          </details>
+  switch (current) {
+    case "limits": return <ExecutionLimitSettings client={client} providers={providers} />;
+    case "diagnostics":
+    case "data": return diagnostics;
+    case "notifications": return <section className="settings-interface" aria-label="Notificações">
+          <h2>Notificações</h2>
+          <p>Receba avisos quando uma rodada terminar ou houver uma decisão pendente.</p>
           <button type="button" className="theme-toggle" aria-pressed={notificationsOn} onClick={onToggleNotifications} aria-label={notificationsOn ? "Desativar notificações" : "Ativar notificações"}>
             {notificationsOn ? <Bell size={17} aria-hidden="true" /> : <BellOff size={17} aria-hidden="true" />}
             <span>{notificationsOn ? "Notificações ativas" : "Notificações do navegador"}</span>
           </button>
+        </section>;
+    case "shortcuts": return <section className="settings-interface" aria-label="Atalhos">
+          <h2>Atalhos</h2>
           <button type="button" className="theme-toggle" onClick={onShortcuts} aria-keyshortcuts="Shift+?" aria-label="Atalhos de teclado">
             <Keyboard size={17} aria-hidden="true" />
-            <span>Atalhos <kbd>?</kbd></span>
+            <span>Atalhos de teclado <kbd>?</kbd></span>
           </button>
+        </section>;
+    default: return <section className="settings-interface" aria-label="Interface">
+          <h2>Interface</h2>
+          <div className="settings-startup">
+            <label id="startup-page-label" htmlFor="startup-page">Ao abrir o Control Room</label>
+            <Select id="startup-page" aria-labelledby="startup-page-label" value={startup} onChange={onStartup} options={startupOptions} />
+          </div>
+          <details className="interface-settings">
+            <summary>Personalizar interface{interfacePreference ? ` · ${interfacePreference.mode === "guided" ? "Guiada" : "Técnica"}` : ""}</summary>
+            <InterfaceQuestionnaire current={interfacePreference} onSave={onInterfacePreference} />
+          </details>
           <button type="button" className="theme-toggle" aria-pressed={theme === "dark"} onClick={onToggleTheme} aria-label={theme === "dark" ? "Ativar modo claro" : "Ativar modo escuro"}>
             {theme === "dark" ? <Sun size={17} aria-hidden="true" /> : <Moon size={17} aria-hidden="true" />}
             <span>{theme === "dark" ? "Modo claro" : "Modo escuro"}</span>
           </button>
-        </section>
-      </div>
-      {diagnostics}
-    </section>
-  );
+        </section>;
+  }
 }
 
 function ExecutionLimitSettings({ client, providers }: { client: ControlRoomClient; providers: ProviderStatus[] }) {

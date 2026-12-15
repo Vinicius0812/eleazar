@@ -20,7 +20,7 @@ export function applyConversationEvent(messages: ConversationMessage[], event: C
  * Messages of one conversation, kept live: the persisted state first, then the event stream from
  * the point that state ends (Last-Event-ID), reconnecting while the page is open.
  */
-export function useConversation(client: ControlRoomClient, conversationId: string | null) {
+export function useConversation(client: ControlRoomClient, conversationId: string | null, onMissing?: (() => void) | undefined) {
   const [messages, setMessages] = useState<ConversationMessage[]>([]);
   const [conversation, setConversation] = useState<Conversation | null>(null);
   const [loading, setLoading] = useState(false);
@@ -43,7 +43,10 @@ export function useConversation(client: ControlRoomClient, conversationId: strin
         setMessages(detail.messages);
         lastId = detail.lastEventId ?? undefined;
       } catch (reason) {
-        if (alive) setError(reason instanceof Error ? reason.message : "Não foi possível abrir a conversa.");
+        if (alive) {
+          if (reason instanceof Error && "status" in reason && reason.status === 404) onMissing?.();
+          setError(reason instanceof Error ? reason.message : "Não foi possível abrir a conversa.");
+        }
         return;
       } finally {
         if (alive) setLoading(false);
@@ -60,7 +63,7 @@ export function useConversation(client: ControlRoomClient, conversationId: strin
       }
     })();
     return () => { alive = false; controller.abort(); };
-  }, [client, conversationId, version]);
+  }, [client, conversationId, onMissing, version]);
 
   const reload = useCallback(() => setVersion((value) => value + 1), []);
   const opened = conversation?.id === conversationId ? conversation : null;

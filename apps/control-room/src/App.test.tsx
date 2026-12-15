@@ -1232,20 +1232,99 @@ describe("Control Room routes", () => {
     expect(window.localStorage.getItem("eleazar.sidebarCollapsed")).toBe("false");
   });
 
-  it("opens on the chat, with five menu items and the overview gone", async () => {
+  it("opens a new chat by default and exposes the overview in the main menu", async () => {
     render(<App client={client()} />);
     expect(await screen.findByText("Modo local · API loopback")).toBeInTheDocument();
     expect(await screen.findByRole("heading", { name: "O que vamos construir?" })).toBeInTheDocument();
     const menu = within(screen.getByRole("navigation", { name: "Navegação principal" }));
-    expect(menu.getAllByRole("link").map((link) => link.textContent)).toEqual(["Chat", "Tarefas", "Projetos", "Histórico", "Configurações"]);
+    expect(menu.getAllByRole("link").map((link) => link.textContent)).toEqual(["Início", "Chat", "Tarefas", "Projetos", "Histórico", "Configurações"]);
     expect(menu.getByRole("link", { name: "Chat" })).toHaveAttribute("aria-current", "location");
     expect(screen.getAllByRole("link", { name: "Nova conversa" }).every((link) => link.getAttribute("href") === "#/chat")).toBe(true);
     expect(screen.queryByRole("heading", { name: "Próximas tarefas" })).not.toBeInTheDocument();
     window.location.hash = "#/overview";
+    expect(await screen.findByRole("heading", { name: "Início" })).toBeInTheDocument();
+  });
+
+  it("uses the saved start page on launch and honors a direct link on reload", async () => {
+    const controlled = client();
+    window.history.replaceState(null, "", "#/settings");
+    const setup = render(<App client={controlled} />);
+    await chooseOption(userEvent.setup(), await screen.findByRole("combobox", { name: "Ao abrir o Control Room" }), "Início");
+    setup.unmount();
+    window.history.replaceState(null, "", "#/");
+    const home = render(<App client={controlled} />);
+    expect(await screen.findByRole("region", { name: "Visão geral" })).toBeInTheDocument();
+    expect(window.location.hash).toBe("#/overview");
+    home.unmount();
+    window.history.replaceState(null, "", "#/tasks");
+    render(<App client={controlled} />);
+    expect(await screen.findByRole("heading", { name: "Fila de tarefas" })).toBeInTheDocument();
+  });
+
+  it("remembers a loaded project conversation and falls back if it was removed", async () => {
+    const controlled = client();
+    const conversation = await controlled.createConversation({ projectId: "project-1" });
+    const href = `#/projects/project-1/chat/${encodeURIComponent(conversation.id)}`;
+    window.history.replaceState(null, "", href);
+    const chat = render(<App client={controlled} />);
+    await waitFor(() => expect(window.localStorage.getItem("eleazar.lastChat")).toBe(href));
+    chat.unmount();
+    window.localStorage.setItem("eleazar.startupPage", JSON.stringify("last-chat"));
+    window.history.replaceState(null, "", "#/");
+    vi.spyOn(controlled, "getConversation").mockRejectedValue(Object.assign(new Error("Conversa nao encontrada."), { status: 404 }));
+    render(<App client={controlled} />);
     await waitFor(() => expect(window.location.hash).toBe("#/chat"));
+    expect(window.localStorage.getItem("eleazar.lastChat")).toBeNull();
+  });
+
+  it("shows available consumption and links to project chat while other activity survives a conversation error", async () => {
+    window.location.hash = "#/overview";
+    const controlled = client();
+    const conversation = await controlled.createConversation({ projectId: "project-1" });
+    const list = vi.spyOn(controlled, "listConversations").mockResolvedValueOnce([{ ...conversation, title: "Planejamento" }]).mockRejectedValue(new Error("offline"));
+    const codex = providerStatus("codex");
+    vi.spyOn(controlled, "getProviderStatuses").mockResolvedValue([{ ...codex, usage: { ...codex.usage, usedPercent: 36 } }]);
+    const home = render(<App client={controlled} />);
+    expect(await screen.findByRole("link", { name: /Planejamento/ })).toHaveAttribute("href", `#/projects/project-1/chat/${encodeURIComponent(conversation.id)}`);
+    expect(await screen.findByRole("progressbar", { name: "Consumo de Codex" })).toHaveValue(36);
+    home.unmount();
+    list.mockClear();
+    render(<App client={controlled} />);
+    expect(await screen.findByText("Não foi possível carregar as conversas recentes.")).toBeInTheDocument();
+    expect(within(screen.getByRole("region", { name: "Continue de onde parou" })).getByRole("link", { name: /Resultado/ })).toHaveAttribute("href", "#/tasks/task-1");
+  });
+
+  it("resizes workspace panels with the keyboard and restores their widths and visibility", async () => {
+    const controlled = client();
+    const workspace = render(<App client={controlled} />);
+    const navigation = screen.getByRole("separator", { name: "Redimensionar navegação" });
+    fireEvent.keyDown(navigation, { key: "ArrowRight" });
+    expect(navigation).toHaveAttribute("aria-valuenow", "236");
+    const conversations = screen.getByRole("separator", { name: "Redimensionar conversas" });
+    fireEvent.keyDown(conversations, { key: "End" });
+    expect(conversations).toHaveAttribute("aria-valuenow", "332");
+    await userEvent.click(screen.getByRole("button", { name: "Conversas" }));
+    window.location.hash = "#/tasks/task-1";
+    const context = await screen.findByRole("separator", { name: "Redimensionar contexto da tarefa" });
+    fireEvent.keyDown(context, { key: "ArrowLeft" });
+    expect(context).toHaveAttribute("aria-valuenow", "298");
+    await userEvent.click(screen.getByRole("button", { name: "Contexto" }));
+    workspace.unmount();
+    render(<App client={controlled} />);
+    expect(screen.getByRole("separator", { name: "Redimensionar navegação" })).toHaveAttribute("aria-valuenow", "236");
+    const contextToggle = await screen.findByRole("button", { name: "Contexto" });
+    expect(contextToggle).toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(contextToggle);
+    expect(screen.getByRole("separator", { name: "Redimensionar contexto da tarefa" })).toHaveAttribute("aria-valuenow", "298");
+    window.location.hash = "#/chat";
+    const conversationToggle = await screen.findByRole("button", { name: "Conversas" });
+    expect(conversationToggle).toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(conversationToggle);
+    expect(screen.getByRole("separator", { name: "Redimensionar conversas" })).toHaveAttribute("aria-valuenow", "332");
   });
 
   it("opens the compact conversation list and closes it after selecting a conversation", async () => {
+    vi.stubGlobal("matchMedia", vi.fn((query: string) => ({ matches: query.includes("max-width") })));
     const controlled = client();
     const conversation = await controlled.createConversation();
     const title = "Histórico de um projeto";
@@ -1284,18 +1363,19 @@ describe("Control Room routes", () => {
     window.location.hash = "#/settings";
     const settings = within(await screen.findByRole("region", { name: "Configurações" }));
     const sections = within(settings.getByRole("navigation", { name: "Seções de configurações" }));
-    expect(settings.getByRole("region", { name: "Limites de execução" })).toBeInTheDocument();
+    expect(settings.queryByRole("region", { name: "Limites de execução" })).not.toBeInTheDocument();
     expect(settings.getByRole("region", { name: "Interface" })).toBeInTheDocument();
     expect(sections.getByRole("link", { name: /^Provedores/ })).toHaveAttribute("href", "#/providers");
     expect(sections.getByRole("link", { name: /^Agentes/ })).toHaveAttribute("href", "#/agents");
     await user.click(sections.getByRole("link", { name: /^Skills/ }));
     await waitFor(() => expect(window.location.hash).toBe("#/skills"));
+    expect(sections.getByRole("link", { name: "Skills" })).toHaveAttribute("aria-current", "page");
     expect(within(screen.getByRole("navigation", { name: "Você está em" })).getByRole("link", { name: "Configurações" })).toHaveAttribute("href", "#/settings");
   });
 
 
   it("salva os limites global e por provedor em Configurações", async () => {
-    window.location.hash = "#/settings";
+    window.location.hash = "#/settings/limits";
     const controlled = client();
     const save = vi.spyOn(controlled, "saveExecutionLimits");
     const user = userEvent.setup();

@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import { ArrowRight, ArrowUp, Bot, ChevronDown, ClipboardList, FolderX, Lock, Ellipsis, MessageCircle, Plus, Square, Trash2, User, X } from "lucide-react";
 
 import { AgentMarkdown } from "./AgentMarkdown.js";
@@ -15,9 +15,11 @@ import { useChatArea } from "./useChatArea.js";
 import { ChatAreaPicker } from "./ChatAreaPicker.js";
 import { ChatAreaTask } from "./ChatAreaTask.js";
 import { ComposerPopover } from "./ComposerPopover.js";
+import { WorkspaceSplitter, useCompactPanel, usePanelPreference, usePanelWidth } from "./WorkspaceSplitter.js";
 import { submitOnShortcut } from "./TaskComposer.js";
 import { placeTask } from "../services/board.js";
 import { taskStatusLabel } from "../services/labels.js";
+import { lastChatKey } from "../services/startup.js";
 import type { ControlRoomClient, Conversation, ConversationMessage, ConversationMode, ConversationSendContext, ConversationSpace, ConversationSpaceSettings, GroupChatMode, GroupChatOptions, GroupProvider, Project, ProjectArea, ProviderStatus, Run, Task, TaskOutboundAction, TaskProposal, TaskPullRequest } from "../services/contracts.js";
 
 /** `#/chat` (new conversation) or `#/chat/:id`; the start page `#/` is the chat too. */
@@ -31,7 +33,7 @@ export function chatRoute(hash: string): { conversationId: string | null; space?
   }
   try { return { conversationId: decodeURIComponent(id) }; } catch { return null; }
 }
-export const chatHash = (conversationId: string) => `#/chat/${encodeURIComponent(conversationId)}`;
+export const chatHash = (conversationId: string, projectId?: string | null) => `${projectId ? `#/projects/${encodeURIComponent(projectId)}` : "#"}/chat/${encodeURIComponent(conversationId)}`;
 export function preferredChatHash(): string {
   try { if (window.localStorage.getItem("eleazar.chatSpace") === "chat") return "#/chat?space=chat"; } catch { /* storage may be disabled */ }
   return "#/chat";
@@ -62,7 +64,7 @@ export interface ChatFacts {
  * The start screen: talk to the coordinator, which proposes tasks you confirm on cards, or switch on
  * "Conversa" to ask about the code without creating anything (the agent only reads files).
  */
-export function ChatPage({ client, conversationId, facts, busy, projectId = null, requestedSpace, onExecute, onAdjust, onError, onMissingTasks }: {
+export function ChatPage({ client, conversationId, facts, busy, projectId = null, requestedSpace, onExecute, onAdjust, onError, onMissingTasks, onMissingConversation }: {
   client: ControlRoomClient;
   conversationId: string | null;
   facts: ChatFacts;
@@ -72,16 +74,22 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
   requestedSpace?: ConversationSpace | undefined;
   onExecute(conversationId: string, proposal: TaskProposal, options?: ImageDelivery): void;
   onMissingTasks?(): void;
+  onMissingConversation?: (() => void) | undefined;
   onAdjust(conversationId: string, proposal: TaskProposal): void;
   onError(message: string): void;
 }) {
   const [conversations, setConversations] = useState<Conversation[]>([]);
-  const [listOpen, setListOpen] = useState(false);
+  const compactList = useCompactPanel("(max-width: 1000px)");
+  const listPanel = usePanelWidth("conversations");
+  const [desktopListOpen, setDesktopListOpen] = usePanelPreference<boolean>("eleazar.workspaceConversationsOpen", true, (value) => typeof value === "boolean");
+  const [compactListOpen, setCompactListOpen] = usePanelPreference<boolean>("eleazar.workspaceConversationsCompactOpen", false, (value) => typeof value === "boolean");
+  const listOpen = compactList ? compactListOpen : desktopListOpen;
+  const setListOpen = compactList ? setCompactListOpen : setDesktopListOpen;
   const [toolbarPanel, setToolbarPanel] = useState<"scope" | "options" | null>(null);
   const listId = useId();
   const listToggle = useRef<HTMLButtonElement>(null);
   const [listVersion, setListVersion] = useState(0);
-  const chat = useConversation(client, conversationId);
+  const chat = useConversation(client, conversationId, onMissingConversation);
   const current = chat.conversation ?? conversations.find((item) => item.id === conversationId);
   const space = projectId ? "code" : current?.space ?? requestedSpace ?? (preferredChatHash().includes("?") ? "chat" : "code");
   const knownSpace = !conversationId || Boolean(current);
@@ -134,6 +142,10 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
       try { window.localStorage.setItem("eleazar.chatSpace", space); } catch { /* storage may be disabled */ }
     }
   }, [projectId, knownSpace, space]);
+  useEffect(() => {
+    if (!chat.conversation) return;
+    try { window.localStorage.setItem(lastChatKey, chatHash(chat.conversation.id, projectId ?? chat.conversation.projectId)); } catch { /* storage may be disabled */ }
+  }, [chat.conversation, projectId]);
 
   useEffect(() => {
     if (!knownSpace) return;
@@ -168,13 +180,15 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
   useEffect(() => { end.current?.scrollIntoView?.({ block: "end" }); }, [chat.messages.length, chat.active]);
   useEffect(() => { setMention(null); setBrief(null); setIncludeAreaContents(false); setAttachmentError(""); setToolbarPanel(null); }, [key]);
   useEffect(() => {
-    if (!listOpen) return;
+    if (!compactList || !listOpen) return;
     function onEscape(event: KeyboardEvent) {
-      if (event.key === "Escape") { setListOpen(false); listToggle.current?.focus(); }
+      if (event.key === "Escape" && (event.target === listToggle.current || (event.target instanceof Node && document.getElementById(listId)?.contains(event.target)))) {
+        setCompactListOpen(false); listToggle.current?.focus();
+      }
     }
     window.addEventListener("keydown", onEscape);
     return () => window.removeEventListener("keydown", onEscape);
-  }, [listOpen]);
+  }, [compactList, listId, listOpen, setCompactListOpen]);
 
   const selectedProjectId = general ? null : projectId ?? (conversationId ? current?.projectId ?? null : draftProject ?? context.projectId);
   const scoped = useChatArea(client, selectedProjectId, areaId, chat.messages.some((message) => message.proposals.some((proposal) => proposal.taskId)));
@@ -189,6 +203,10 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
   }, [client, listVersion, conversationId, knownSpace, chat.active, selectedProjectId, areaId]);
   const pinned = facts.projects.find((project) => project.id === selectedProjectId);
   const visible = conversations.filter((item) => (item.space ?? "code") === space && (item.areaId ?? null) === areaId && (!projectId || item.projectId === projectId));
+  const conversationGroups = [...new Set(visible.map((item) => item.projectId))].map((id) => ({
+    id, label: facts.projects.find((project) => project.id === id)?.name ?? (id ? "Projeto indisponível" : "Sem projeto"),
+    items: visible.filter((item) => item.projectId === id),
+  }));
   const chatBlocked = general ? !activeSettings?.activeModel || Boolean(settingsError) : !settingsReady && codeMode === null;
   const newBase = projectId ? `#/projects/${encodeURIComponent(projectId)}/chat` : general ? "#/chat?space=chat" : "#/chat";
   function hrefForScope(nextProject: string, nextArea: string | null) {
@@ -291,7 +309,7 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
       setMention(null);
       pendingConversation.current = null;
       if (id !== conversationId && window.location.hash === startHash) {
-        window.location.hash = (projectId ? `#/projects/${encodeURIComponent(projectId)}/chat/${encodeURIComponent(id)}` : chatHash(id)).slice(1);
+        window.location.hash = chatHash(id, projectId);
       }
       setListVersion((value) => value + 1);
     } catch (reason) { onError(reason instanceof Error ? reason.message : "Não foi possível enviar a mensagem."); }
@@ -304,6 +322,10 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
     if (!window.confirm(`Excluir a conversa "${conversation.title}"? As tarefas criadas por ela continuam.`)) return;
     await act(async () => {
       await client.deleteConversation(conversation.id);
+      try {
+        const stored = window.localStorage.getItem(lastChatKey);
+        if (stored === chatHash(conversation.id) || stored === chatHash(conversation.id, conversation.projectId)) window.localStorage.removeItem(lastChatKey);
+      } catch { /* storage may be disabled */ }
       setListVersion((value) => value + 1);
       if (conversation.id === conversationId) window.location.hash = newHref;
     });
@@ -332,8 +354,8 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
   }
 
   function closeCompactList() {
-    if (!listOpen) return;
-    setListOpen(false);
+    if (!compactList || !listOpen) return;
+    setCompactListOpen(false);
     listToggle.current?.focus();
   }
 
@@ -347,21 +369,24 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
   }
 
   return (
-    <section className="chat-page" aria-label="Chat">
+    <section className={`chat-page${!compactList && listOpen ? " with-conversations" : ""}`} aria-label="Chat"
+      style={{ "--workspace-conversations-width": `${listPanel.width}px` } as CSSProperties}>
       <button type="button" className="secondary chat-list-toggle" ref={listToggle} aria-expanded={listOpen} aria-controls={listId} onClick={() => setListOpen((open) => !open)}>
         <MessageCircle size={15} aria-hidden="true" /> Conversas <ChevronDown size={14} aria-hidden="true" />
       </button>
+      {!compactList && listOpen && <WorkspaceSplitter {...listPanel} className="workspace-chat-splitter" controls={listId} label="Redimensionar conversas" />}
       <aside id={listId} className={`chat-list${listOpen ? " is-open" : ""}`} aria-label="Conversas" hidden={!listOpen}>
         <a className="secondary chat-new" href={newHref} onClick={closeCompactList}><Plus size={15} aria-hidden="true" /> Nova conversa</a>
-        <ul>
-          {visible.map((item) => (
+        {conversationGroups.map(({ id, label, items }) => <div className="chat-list-group" key={id ?? "no-project"}>
+          {!projectId && <h2>{label}</h2>}
+          <ul aria-label={label}>{items.map((item) => (
             <li key={item.id} className={item.id === conversationId ? "active" : ""}>
-              <a href={projectId ? `#/projects/${encodeURIComponent(projectId)}/chat/${encodeURIComponent(item.id)}` : chatHash(item.id)} aria-current={item.id === conversationId ? "page" : undefined} onClick={closeCompactList}>{item.title}</a>
+              <a href={chatHash(item.id, projectId)} aria-current={item.id === conversationId ? "page" : undefined} onClick={closeCompactList}>{item.title}</a>
               <button type="button" className="icon-button" aria-label={`Excluir conversa ${item.title}`} title="Excluir conversa" onClick={() => void remove(item)}><Trash2 size={13} aria-hidden="true" /></button>
             </li>
-          ))}
-          {!visible.length && <li className="chat-list-empty">Nenhuma conversa ainda.</li>}
-        </ul>
+          ))}</ul>
+        </div>)}
+        {!visible.length && <p className="chat-list-empty">Nenhuma conversa ainda.</p>}
       </aside>
       <div className="chat-main">
         <header className="chat-header">

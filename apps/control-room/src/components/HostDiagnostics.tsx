@@ -60,16 +60,17 @@ export function useHostDiagnostics(client: ControlRoomClient, inSettings: boolea
   return { connection, info, recheck, restart, createBackup, pending, notice, backup };
 }
 
-export function HostDiagnostics({ host, detailed }: { host: ReturnType<typeof useHostDiagnostics>; detailed: boolean }) {
+export function HostDiagnostics({ host, detailed, section }: { host: ReturnType<typeof useHostDiagnostics>; detailed: boolean; section?: "diagnostics" | "data" }) {
   const { connection, info, recheck, restart, createBackup, pending, notice, backup } = host;
-  if (!recheck || (!detailed && (!connection || connection.state === "ready"))) return null;
+  if (!recheck) return detailed && section ? <section className="settings-interface"><h2>{section === "data" ? "Dados e armazenamento" : "Diagnóstico do servidor local"}</h2><p>O servidor conectado não disponibiliza estes controles.</p></section> : null;
+  if (!detailed && (!connection || connection.state === "ready")) return null;
   const diagnosis = connection?.state === "legacy" ? "O servidor local é de uma versão anterior. " + restartHint
     : connection?.state === "incompatible" ? `A API e a interface são de versões incompatíveis${connection.serverVersion === undefined ? "" : ` (API v${connection.serverVersion}, interface v${controlRoomProtocolVersion})`}. Abra ambas a partir da mesma versão do Eleazar. ${restartHint}`
     : connection?.state === "unreachable" ? "Não foi possível consultar o servidor local. Confira se o Eleazar está aberto e consulte novamente."
     : "Consultando o servidor local…";
 
-  return <section className={detailed ? "settings-interface host-diagnostics" : "host-banner"} aria-label="Diagnóstico do servidor local">
-    <h2>Diagnóstico do servidor local</h2>
+  return <section className={detailed ? "settings-interface host-diagnostics" : "host-banner"} aria-label={section === "data" ? "Dados e armazenamento" : "Diagnóstico do servidor local"}>
+    {section !== "data" && <><h2>Diagnóstico do servidor local</h2>
     {info ? <>
       <p>Interface v{controlRoomProtocolVersion} · API v{info.protocolVersion} · Node {info.nodeVersion}</p>
       <p>{info.busy.length ? `Em andamento: ${info.busy.join(", ")}.` : "Servidor disponível."}</p>
@@ -77,8 +78,8 @@ export function HostDiagnostics({ host, detailed }: { host: ReturnType<typeof us
     <div className="host-diagnostics-actions">
       <button type="button" className="secondary" disabled={pending} onClick={recheck}>Consultar novamente</button>
       {restart && <button type="button" className="secondary" disabled={pending || Boolean(info?.busy.length)} onClick={restart}>Reiniciar servidor local</button>}
-    </div>
-    {detailed && <>
+    </div></>}
+    {detailed && section !== "diagnostics" && <>
       <h2>Dados e armazenamento</h2>
       <p>O backup copia o banco de dados e os anexos. Guarde a pasta de backup em um local privado.</p>
       {info && <p>{info.automaticBackupHours ? `Backup automático a cada ${info.automaticBackupHours} h quando o servidor está ocioso.`
