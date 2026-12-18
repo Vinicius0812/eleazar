@@ -44,6 +44,31 @@ describe("parseCoordinatorReply", () => {
       "Proposta 5: pasta inexistente neste projeto.", "Proposta 6: provedor inexistente."]);
   });
 
+  it("recovers literal line breaks inside a task prompt without changing its contents", () => {
+    const prompt = "Abra C:\\loja\\web.\n- Confira a \"tarefa\".\r\n\t- Não publique.";
+    const raw = JSON.stringify({ reply: "Proponho uma tarefa.", proposals: [{ projectId: "p1", title: "Investigar", prompt }] })
+      .replace(/\\[rnt]/g, (escape) => JSON.parse('"' + escape + '"'));
+    expect(() => JSON.parse(raw)).toThrow();
+    expect(parseCoordinatorReply(raw, catalog)).toMatchObject({
+      reply: "Proponho uma tarefa.",
+      proposals: [{ projectId: "p1", targetDirectoryId: "d1", prompt }],
+      rejected: []
+    });
+    const wrongProject = raw.replace('"p1"', '"p9"');
+    expect(parseCoordinatorReply(wrongProject, catalog)).toMatchObject({
+      proposals: [], rejected: ["Proposta 1: projeto inexistente."]
+    });
+  });
+
+  it("does not guess the rest of an incomplete task proposal", () => {
+    const raw = '{"reply":"Proponho","proposals":[{"projectId":"p1","prompt":"Primeiro\nDepois"';
+    expect(parseCoordinatorReply(raw, catalog)).toEqual({
+      reply: "Não consegui montar o card. Nenhuma tarefa foi criada. Tente enviar o pedido novamente.",
+      proposals: [],
+      rejected: []
+    });
+  });
+
   it("keeps an answer that is not JSON as plain text", () => {
     expect(parseCoordinatorReply("Qual projeto?", catalog)).toEqual({ reply: "Qual projeto?", proposals: [], rejected: [] });
   });
@@ -68,6 +93,26 @@ async function store() {
 const settled = (service: ConversationService, id: string) => vi.waitFor(() => expect(service.isActive(id)).toBe(false));
 
 describe("ConversationService", () => {
+  it("persists a recovered coordinator proposal as a card, not raw JSON", async () => {
+    const db = await store();
+    try {
+      const prompt = "Confira o push.\nNão publique.";
+      const raw = JSON.stringify({ reply: "Proposta pronta.", proposals: [{ projectId: "p1", title: "Conferir push", prompt }] })
+        .replace("\\n", "\n");
+      const agent = new FakeAgent(() => raw);
+      const service = new ConversationService(db, agent, { catalog: () => catalog, workspace: () => null });
+      const conversation = service.create();
+      service.send(conversation.id, "Investigue o push", "coordinator");
+      await settled(service, conversation.id);
+      expect(service.get(conversation.id).messages.at(-1)).toMatchObject({
+        kind: "proposals", status: "done", content: "Proposta pronta.", proposals: [{ status: "proposed", prompt }]
+      });
+      expect(agent.turns).toHaveLength(1);
+    } finally {
+      db.close();
+    }
+  });
+
   it("keeps Chat isolated and uses the configured Haiku with a dedicated system prompt", async () => {
     const db = await store();
     const models = vi.fn(async () => [{ id: "sonnet", name: "Sonnet" }, { id: "haiku", name: "Haiku" }, { id: "fast", name: "Claude Haiku 4.5" }]);

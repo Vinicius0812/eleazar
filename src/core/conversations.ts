@@ -208,7 +208,8 @@ export function chatPrompt(text: string, previous: readonly ConversationMessage[
 export function coordinatorPrompt(text: string, previous: readonly ConversationMessage[], catalog: CoordinatorCatalog, pinnedProjectId: string | null): string {
   return [
     "Você é o coordenador do Eleazar. Você não executa nada: transforma o pedido do usuário em propostas de tarefas para agentes de programação, que o usuário confirma uma a uma.",
-    "Responda SOMENTE com um objeto JSON, sem texto antes ou depois, neste formato:",
+    "Responda SOMENTE com um objeto JSON, sem texto antes ou depois. Dentro de strings, escape quebras de linha, aspas e barras invertidas:",
+    "Formato:",
     '{"reply": "resposta curta ao usuário", "proposals": [{"projectId": "...", "targetDirectoryId": "...", "directoryIds": ["..."], "title": "até 80 caracteres", "prompt": "instruções completas para o agente", "agent": "auto"}]}',
     "Regras: use somente ids do catálogo; targetDirectoryId é a pasta principal e deve estar em directoryIds; um pedido pode gerar várias tarefas, inclusive em projetos diferentes, uma por projeto ou parte independente;",
     `"agent" é "auto" ou o id do provedor que fará a tarefa, listado em "agentes" no catálogo; o prompt de cada tarefa deve ser autossuficiente; se faltar informação para propor, pergunte em "reply" e deixe "proposals" vazio.${pinnedProjectId ? " O projeto marcado como fixado é o contexto desta conversa: prefira-o." : ""}`,
@@ -235,11 +236,18 @@ const maxProposals = 8;
 
 /**
  * Reads the coordinator's answer. Proposals that name a project, folder or agent outside the
- * catalog are dropped (and reported in `rejected`); an answer that is not JSON is kept as text.
+ * catalog are dropped (and reported in `rejected`); plain text is kept, malformed cards are not displayed raw.
  */
 export function parseCoordinatorReply(raw: string, catalog: CoordinatorCatalog): ParsedCoordinatorReply {
   const value = extractJson(raw);
-  if (!value || typeof value !== "object" || Array.isArray(value)) return { reply: raw.trim(), proposals: [], rejected: [] };
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    const structured = /^\s*(?:```(?:json)?\s*)?\{/i.test(raw) || /\{\s*"(?:reply|proposals)"\s*:/.test(raw);
+    return {
+      reply: structured ? "Não consegui montar o card. Nenhuma tarefa foi criada. Tente enviar o pedido novamente." : raw.trim(),
+      proposals: [],
+      rejected: []
+    };
+  }
   const body = value as Record<string, unknown>;
   const reply = typeof body.reply === "string" ? body.reply.trim() : "";
   const items = Array.isArray(body.proposals) ? body.proposals : [];
@@ -279,9 +287,34 @@ function extractJson(raw: string): unknown {
   const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(raw)?.[1];
   const candidates = [fenced, raw.slice(raw.indexOf("{"), raw.lastIndexOf("}") + 1)].filter((item): item is string => Boolean(item?.trim()));
   for (const candidate of candidates) {
-    try { return JSON.parse(candidate); } catch { /* try the next shape */ }
+    try { return JSON.parse(candidate); } catch { /* a provider may emit literal line breaks in a JSON string */ }
+    const escaped = escapeLiteralWhitespaceInStrings(candidate);
+    if (escaped !== candidate) {
+      try { return JSON.parse(escaped); } catch { /* try the next shape; do not guess missing syntax */ }
+    }
   }
   return null;
+}
+
+/** Repair literal CR/LF/tab inside strings only; never infer fields or close a truncated response. */
+function escapeLiteralWhitespaceInStrings(value: string): string {
+  let inString = false;
+  let escaped = false;
+  let output = "";
+  for (const char of value) {
+    if (escaped) {
+      escaped = false;
+    } else if (inString && char === "\\") {
+      escaped = true;
+    } else if (char === "\"") {
+      inString = !inString;
+    } else if (inString && (char === "\r" || char === "\n" || char === "\t")) {
+      output += JSON.stringify(char).slice(1, -1);
+      continue;
+    }
+    output += char;
+  }
+  return output;
 }
 
 /** A chat answer that asks to move the request to the coordinator, without the marker. */
