@@ -1,3 +1,4 @@
+import { PathPicker } from "./components/PathPicker.js";
 import {
   useCallback,
   useEffect,
@@ -1134,7 +1135,7 @@ export function App({ client }: { client: ControlRoomClient }) {
                 onCreate={(input) => void mutate(() => client.createAgent(input), "Agente criado. Escolha-o ao criar uma tarefa.", reloadCatalog)}
                 onUpdate={(id, input) => void mutate(() => client.updateAgent(id, input), "Agente salvo.", reloadCatalog)}
                 onDelete={(agent) => { if (window.confirm(`Excluir o agente "${agent.name}"? As tarefas que já o usaram mantêm o histórico.`)) void mutate(() => client.deleteAgent(agent.id), "Agente excluído.", reloadCatalog); }} />
-              : <ProvidersPage providers={providers} loading={providersLoading} error={providersError} pending={providerPending}
+              : <ProvidersPage pickPath={client.pickPath} providers={providers} loading={providersLoading} error={providersError} pending={providerPending}
                 loginRequest={client.antigravityLogin} onLoginConfirmed={onLoginConfirmed}
                 onUpdate={client.updateProviderCli ? (provider, version, release) => void updateProviderCli(provider, version, release) : undefined}
                 onVerify={(provider) => void changeProvider(provider, () => client.verifyProvider(provider))}
@@ -1471,18 +1472,15 @@ export function App({ client }: { client: ControlRoomClient }) {
                         onChange={(event) => setProjectDirectories((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, name: event.target.value } : item))}
                       />
                     </label>
-                    <label>
-                      {interfacePreference?.mode === "guided" ? "Caminho completo da pasta" : "Caminho local absoluto"}
-                      <input
+                    <PathPicker pickPath={client.pickPath} mode="folder" label={interfacePreference?.mode === "guided" ? "Caminho completo da pasta" : "Caminho local absoluto"}
                         required
                         value={directory.path}
                         readOnly={Boolean(directory.id)}
                         title={directory.id ? "O caminho de um diretório cadastrado não muda" : undefined}
                         maxLength={500}
                         placeholder="C:\Projetos\meu-projeto"
-                        onChange={(event) => setProjectDirectories((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, path: event.target.value } : item))}
+                        onChange={(path) => setProjectDirectories((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, path } : item))}
                       />
-                    </label>
                     <div className="directory-actions" aria-label={`Ações para diretório ${index + 1}`}>
                       <button type="button" className="secondary" disabled={busy || index === 0} onClick={() => setProjectDirectories((current) => current.map((item, itemIndex) => itemIndex === index - 1 ? current[index]! : itemIndex === index ? current[index - 1]! : item))}>Subir</button>
                       <button type="button" className="secondary" disabled={busy || index === projectDirectories.length - 1} onClick={() => setProjectDirectories((current) => current.map((item, itemIndex) => itemIndex === index + 1 ? current[index]! : itemIndex === index ? current[index + 1]! : item))}>Descer</button>

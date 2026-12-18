@@ -62,6 +62,7 @@ export function createHttpControlRoomClient(baseUrl = apiBase): ControlRoomClien
   return {
     checkHost,
     async restartHost() { await request("/host/restart", { method: "POST", body: "{}" }, "restart"); },
+    pickPath(options) { return request("/host/pick-path", { method: "POST", body: JSON.stringify(options) }); },
     backupHost() { return request("/host/backup", { method: "POST", body: "{}" }, "backup"); },
     listConversations(scope) { return request<import("./contracts.js").Conversation[]>(scope
       ? `/conversations?${new URLSearchParams({ projectId: scope.projectId, areaId: scope.areaId })}` : "/conversations"); },

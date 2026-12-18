@@ -1,3 +1,4 @@
+import { pickPath } from "./path-dialog.js";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 
 import { ControlRoomService, isTaskPriority } from "../core/control-room-service.js";
@@ -55,6 +56,9 @@ export function createControlRoomServer(service: ControlRoomService, executor?: 
         return json(response, 409, { error: "O servidor local mudou. Consulte o diagnóstico antes de continuar." });
       }
       if (method !== "GET" && method !== "HEAD") assertJsonMutation(request);
+      if (method === "POST" && path === "/api/control-room/host/pick-path") {
+        return json(response, 200, await pickPath(await readBody(request, 8192)));
+      }
       if (method === "POST" && path === "/api/control-room/host/backup") return json(response, 201, await host.backup());
       if (method === "POST" && path === "/api/control-room/host/restart") {
         const restart = host.prepareRestart();

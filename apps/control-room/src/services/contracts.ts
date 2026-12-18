@@ -169,6 +169,7 @@ export type HostConnection =
 export interface ControlRoomClient {
   checkHost?(): Promise<HostConnection>;
   restartHost?(): Promise<void>;
+  pickPath?(options: { mode: "file" | "folder"; title: string; initial: string; extensions?: string[] }): Promise<string | null>;
   backupHost?(): Promise<import("../../../../src/core/control-room-host.js").ControlRoomBackupResult>;
   listConversations(scope?: AreaScope): Promise<Conversation[]>;
   listProjectAreas?(projectId: string): Promise<ProjectArea[]>;

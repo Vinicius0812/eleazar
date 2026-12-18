@@ -1,3 +1,4 @@
+import { PathPicker } from "./PathPicker.js";
 import { useState, type FormEvent } from "react";
 import { Copy, PlugZap, TriangleAlert } from "lucide-react";
 
@@ -24,6 +25,7 @@ const displayVersion = (version: string | null) => version?.replace(/^codex(?:-c
 const sources: Record<string, string> = { override: "caminho configurado", user: "instalação do usuário", path: "PATH", desktop: "aplicativo desktop", bundled: "incluído no Eleazar", descriptor: "arquivo de provedores" };
 
 interface Props {
+  pickPath?: import("../services/contracts.js").ControlRoomClient["pickPath"];
   providers: ProviderStatus[];
   loading: boolean;
   error: string;
@@ -37,7 +39,7 @@ interface Props {
 }
 
 /** Each person connects their own account here: the screen shows the official command and checks the result. */
-export function ProvidersPage({ providers, loading, error, pending, onVerify, onChange, onUpdate, loginRequest, onLoginConfirmed }: Props) {
+export function ProvidersPage({ pickPath, providers, loading, error, pending, onVerify, onChange, onUpdate, loginRequest, onLoginConfirmed }: Props) {
   return (
     <section className="providers-page" aria-label="Provedores">
       {error && <div className="error" role="alert">{error}</div>}
@@ -45,14 +47,14 @@ export function ProvidersPage({ providers, loading, error, pending, onVerify, on
       <div className={`provider-cards loading-host${loading && !providers.length ? " loading-area" : ""}`}>
         {loading && <LoadingOverlay label="Consultando os provedores…" />}
         {providers.map((status) => (
-          <ProviderCard key={status.provider} status={status} busy={pending !== null || loading} checkingLogin={loading && status.provider === "antigravity" && status.authenticated === null && status.available && status.preferences.enabled} verifying={pending === status.provider} onVerify={onVerify} onChange={onChange} onUpdate={onUpdate} loginRequest={loginRequest} onLoginConfirmed={onLoginConfirmed} />
+          <ProviderCard pickPath={pickPath} key={status.provider} status={status} busy={pending !== null || loading} checkingLogin={loading && status.provider === "antigravity" && status.authenticated === null && status.available && status.preferences.enabled} verifying={pending === status.provider} onVerify={onVerify} onChange={onChange} onUpdate={onUpdate} loginRequest={loginRequest} onLoginConfirmed={onLoginConfirmed} />
         ))}
       </div>
     </section>
   );
 }
 
-function ProviderCard({ status, busy, checkingLogin, verifying, onVerify, onChange, onUpdate, loginRequest, onLoginConfirmed }: { status: ProviderStatus; busy: boolean; checkingLogin: boolean; verifying: boolean } & Pick<Props, "onVerify" | "onChange" | "onUpdate" | "loginRequest" | "onLoginConfirmed">) {
+function ProviderCard({ pickPath, status, busy, checkingLogin, verifying, onVerify, onChange, onUpdate, loginRequest, onLoginConfirmed }: { status: ProviderStatus; busy: boolean; checkingLogin: boolean; verifying: boolean } & Pick<Props, "pickPath" | "onVerify" | "onChange" | "onUpdate" | "loginRequest" | "onLoginConfirmed">) {
   const { provider, label, preferences, verification } = status;
   const state = checkingLogin ? { label: "Verificando login…", tone: "queued" } : providerState(status);
   const needsLogin = !checkingLogin && preferences.enabled && status.available && status.authenticated !== true;
@@ -106,7 +108,7 @@ function ProviderCard({ status, busy, checkingLogin, verifying, onVerify, onChan
               ...models.map((model) => ({ value: model.id, label: model.name }))]} />
         </label>
         {!models.length && <small>Verifique a conexão para carregar os modelos desta conta.</small>}
-        <ExecutableForm key={preferences.executablePath ?? ""} status={status} busy={busy} onChange={onChange} />
+        <ExecutableForm pickPath={pickPath} key={preferences.executablePath ?? ""} status={status} busy={busy} onChange={onChange} />
       </details>
     </article>
   );
@@ -229,7 +231,7 @@ function ProviderSetupActions({ status, needsLogin, busy, onUpdate }: { status: 
     </div>
   );
 }
-function ExecutableForm({ status, busy, onChange }: { status: ProviderStatus; busy: boolean } & Pick<Props, "onChange">) {
+function ExecutableForm({ pickPath, status, busy, onChange }: { status: ProviderStatus; busy: boolean } & Pick<Props, "pickPath" | "onChange">) {
   const saved = status.preferences.executablePath;
   const [path, setPath] = useState(saved ?? "");
   function submit(event: FormEvent) {
@@ -238,10 +240,7 @@ function ExecutableForm({ status, busy, onChange }: { status: ProviderStatus; bu
   }
   return (
     <form onSubmit={submit}>
-      <label>
-        Caminho do executável
-        <input value={path} maxLength={500} disabled={busy} placeholder="Detecção automática" onChange={(event) => setPath(event.target.value)} />
-      </label>
+      <PathPicker pickPath={pickPath} mode="file" label="Caminho do executável" value={path} maxLength={500} disabled={busy} placeholder="Detecção automática" onChange={setPath} />
       <div className="provider-command">
         <button className="secondary" disabled={busy || path.trim() === (saved ?? "")}>Salvar caminho</button>
         {saved && <button className="text-button" type="button" disabled={busy} onClick={() => onChange(status.provider, { executablePath: null })}>Usar detecção automática</button>}

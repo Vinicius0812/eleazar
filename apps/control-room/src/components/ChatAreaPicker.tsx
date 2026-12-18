@@ -1,3 +1,4 @@
+import { PathPicker } from "./PathPicker.js";
 import { useEffect, useRef, useState } from "react";
 import { FolderLock, Lock, Plus, X } from "lucide-react";
 import { Select } from "./Select.js";
@@ -20,12 +21,15 @@ export function ChatAreaPicker({ client, project, areas, areaId, locked, disable
   useEffect(() => { if (locked) setOpen(false); }, [locked]);
   const current = areas.find((area) => area.id === areaId);
 
+  const root = project.directories.find(item => item.id === directoryId)?.path ?? "";
+  const prefix = root.replace(/[\\/]+$/, "") + (root.includes("\\") ? "\\" : "/");
+  const absolute = /^(?:[a-z]:[\\/]|[\\/])/i.test(path);
   async function create() {
     if (saving || disabled || locked || !client.createProjectArea || !name.trim() || !path.trim() || !directoryId) return;
     setSaving(true);
     setProblem("");
     try {
-      const result = await client.createProjectArea(project.id, { name: name.trim(), path: path.trim(), directoryId });
+      const result = await client.createProjectArea(project.id, { name: name.trim(), path: root && path.startsWith(prefix) ? path.slice(prefix.length).replaceAll("\\", "/") : path.trim(), directoryId });
       if (!mounted.current) return;
       if (result.projectId !== project.id) throw new Error("O servidor devolveu uma Área de outro projeto.");
       onCreated(result);
@@ -57,7 +61,7 @@ export function ChatAreaPicker({ client, project, areas, areaId, locked, disable
         <Select value={directoryId} onChange={setDirectoryId} options={project.directories.map((directory) => ({ value: directory.id, label: directory.name }))} />
       </label>}
       <label>Nome da área<input autoFocus value={name} maxLength={80} placeholder="Ex.: Interface" onChange={(event) => setName(event.target.value)} /></label>
-      <label>Subpasta<input value={path} placeholder="Ex.: apps/control-room" onChange={(event) => setPath(event.target.value)} /></label>
+      <PathPicker label="Subpasta" mode="folder" pickPath={client.pickPath} value={path} initial={absolute ? path : prefix + path} placeholder="Ex.: apps/control-room" onChange={setPath} />
       {problem && <p role="alert">{problem}</p>}
       <div className="chat-card-actions">
         <button type="button" className="text-button" onClick={() => setOpen(false)}><X size={14} aria-hidden="true" /> Cancelar</button>

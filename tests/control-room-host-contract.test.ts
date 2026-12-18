@@ -57,6 +57,7 @@ it("negotiates the actual server contract, persists requests, and guards mainten
     const client = createHttpControlRoomClient(base);
     const check = await client.checkHost!();
     expect(check).toMatchObject({ state: "ready", info: { protocolVersion: 1, capabilities: ["mutations", "restart", "backup"], busy: ["terminais abertos"] } });
+    await expect(client.pickPath!({ mode: "file", title: "Abrir", initial: "", extensions: ["../"] })).rejects.toMatchObject({ status: 400 });
     const preflight = await fetch(`${base}/host/backup`, { method: "OPTIONS", headers: { origin: "http://127.0.0.1:5173", "access-control-request-method": "POST", "access-control-request-headers": "content-type, x-eleazar-instance, x-eleazar-protocol" } });
     expect(preflight.headers.get("access-control-allow-origin")).toBe("http://127.0.0.1:5173");
     expect(preflight.headers.get("access-control-allow-headers")).toContain("x-eleazar-instance");
