@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ControlRoomClient, ExplorerFile, ExplorerRoot } from "../services/contracts.js";
 import { FileExplorerPage, fileExplorerHash, fileExplorerRoute, parseDiff, projectExplorerSource } from "./FileExplorerPage.js";
 import { syntaxLanguage, SyntaxText } from "./SyntaxText.js";
+import { chooseOption } from "../test-utils/chooseOption.js";
 
 afterEach(() => { cleanup(); window.location.hash = ""; });
 
@@ -14,6 +15,11 @@ function file(path: string, content = "oi\n"): ExplorerFile { return { root: wor
 
 function fakeClient(): ControlRoomClient {
   return {
+    getProviderStatuses: vi.fn(async () => [
+      { label: "Teste", provider: "fake", available: true, supportsToolDenial: true, preferences: { enabled: true } },
+      { label: "Incompatível", provider: "unavailable", available: true, preferences: { enabled: true } },
+    ]),
+    suggestFileEdit: vi.fn(async () => ({ replacement: "Olá", provider: "fake" })),
     getTaskFileRoots: vi.fn(async () => [worktree, plain]),
     getTaskChanges: vi.fn(async (_task: string, directoryId: string) => directoryId === "d1"
       ? { root: worktree, changes: [{ path: "src/novo.ts", previousPath: null, kind: "untracked" as const, additions: null, deletions: null }], warnings: [] }
@@ -30,6 +36,51 @@ function fakeClient(): ControlRoomClient {
 }
 
 describe("FileExplorerPage", () => {
+  it("envia só a seleção por Ctrl+I e aplica a resposta apenas no rascunho", async () => {
+    const client = fakeClient(); const user = userEvent.setup();
+    render(<FileExplorerPage client={client} task={undefined} project={undefined} initial={{ taskId: "t1" }} onBack={() => undefined} />);
+    await user.click(await screen.findByRole("button", { name: "Editar arquivo" }));
+    const editor = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Editando src/novo.ts" });
+    editor.setSelectionRange(0, 2);
+    await user.keyboard("{Control>}i{/Control}");
+    expect(client.suggestFileEdit).not.toHaveBeenCalled();
+    await user.type(screen.getByLabelText("Instrução"), "Cumprimente");
+    await chooseOption(user, "Provedor", "fake");
+    await user.type(screen.getByLabelText(/Modelo/), "teste");
+    await user.click(screen.getByRole("button", { name: "Gerar sugestão" }));
+    expect(client.suggestFileEdit).toHaveBeenCalledWith("tasks", "t1", { directoryId: "d1", path: "src/novo.ts",
+      revision: "a".repeat(64), selection: "oi", instruction: "Cumprimente", provider: "fake", model: "teste" });
+    await user.click(await screen.findByRole("button", { name: "Em linha" }));
+    expect(editor).toHaveValue("oi\n");
+    await user.click(screen.getByRole("button", { name: "Aceitar no rascunho" }));
+    expect(editor).toHaveValue("Olá\n");
+    expect(client.saveTaskFile).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: /Abrir src\/novo.ts · rascunho/ })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Cancelar edição" }));
+  });
+
+  it("descarta uma sugestão atrasada e impede enviar alterações não salvas", async () => {
+    const client = fakeClient(); const user = userEvent.setup();
+    let finish!: () => void;
+    vi.mocked(client.suggestFileEdit).mockImplementationOnce(() => new Promise((resolve) => {
+      finish = () => resolve({ replacement: "tarde", provider: "fake" });
+    }));
+    render(<FileExplorerPage client={client} task={undefined} project={undefined} initial={{ taskId: "t1" }} onBack={() => undefined} />);
+    await user.click(await screen.findByRole("button", { name: "Editar arquivo" }));
+    const editor = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Editando src/novo.ts" });
+    editor.setSelectionRange(0, 2);
+    await user.click(screen.getByRole("button", { name: "Editar com IA" }));
+    await user.type(screen.getByLabelText("Instrução"), "Teste");
+    await user.click(screen.getByRole("button", { name: "Gerar sugestão" }));
+    await user.clear(editor); await user.type(editor, "local");
+    await act(async () => finish());
+    expect(screen.queryByRole("button", { name: "Aceitar no rascunho" })).toBeNull();
+    editor.select();
+    await user.click(screen.getByRole("button", { name: "Editar com IA" }));
+    expect(screen.getByRole("alert")).toHaveTextContent("versão salva");
+    expect(client.suggestFileEdit).toHaveBeenCalledTimes(1);
+    await user.click(screen.getByRole("button", { name: "Cancelar edição" }));
+  });
   it("edita com foco, salva por Ctrl+S e atualiza as alterações", async () => {
     const client = fakeClient(); const user = userEvent.setup();
     render(<FileExplorerPage client={client} task={undefined} project={undefined} initial={{ taskId: "t1" }} onBack={() => undefined} />);
@@ -70,6 +121,11 @@ describe("FileExplorerPage", () => {
     await user.click(screen.getByRole("tab", { name: "Todos os arquivos" }));
     await user.click(within(screen.getByRole("tree")).getByRole("button", { name: "leia.md" }));
     expect(await screen.findByRole("button", { name: "Editar arquivo" })).toBeInTheDocument();
+    const tabs = screen.getByRole("group", { name: "Arquivos abertos" });
+    await user.click(within(tabs).getByRole("button", { name: /Abrir src\/novo.ts · rascunho/ }));
+    expect(await screen.findByRole("textbox", { name: "Editando src/novo.ts" })).toHaveValue("oi\nrascunho preservado");
+    await user.click(within(tabs).getByRole("button", { name: "Fechar aba leia.md" }));
+    expect(within(tabs).queryByRole("button", { name: "Abrir leia.md" })).toBeNull();
     first.unmount();
     render(<FileExplorerPage {...props} />);
     expect(await screen.findByRole("textbox", { name: "Editando src/novo.ts" })).toHaveValue("oi\nrascunho preservado");

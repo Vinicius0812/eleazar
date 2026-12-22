@@ -111,7 +111,7 @@ async function route(service: ControlRoomService, executor: ControlRoomTaskExecu
   if (url.searchParams.has("areaId") && !(method === "GET" && url.pathname === "/api/control-room/tasks")) {
     throw new Error("Use a rota de arquivos ou conversas da Área.");
   }
-  const areaTaskRoute = /^\/api\/control-room\/tasks\/([^/]+)\/(?:files(?:\/.*)?|changes|actions|direct-publishing|commit-files|commit-suggestion|pull-requests\/refresh|dispatch)$/.exec(url.pathname);
+  const areaTaskRoute = /^\/api\/control-room\/tasks\/([^/]+)\/(?:files(?:\/.*)?|changes|actions|direct-publishing|commit-files|commit-suggestion|edit-suggestion|pull-requests\/refresh|dispatch)$/.exec(url.pathname);
   if (areaTaskRoute?.[1] && service.getTask(decodeURIComponent(areaTaskRoute[1]))?.areaId !== undefined) {
     throw Object.assign(new Error("Esta operação ainda não está disponível para tarefas de Área."), { statusCode: 409 });
   }
@@ -194,6 +194,27 @@ async function route(service: ControlRoomService, executor: ControlRoomTaskExecu
       throw error;
     }
     return json(response, 200, detail);
+  }
+  const editMatch = /^\/api\/control-room\/(projects|tasks)\/([^/]+)\/edit-suggestion$/.exec(url.pathname);
+  if (method === "POST" && editMatch?.[2]) {
+    if (!suggestions) throw new Error("Sugestões não configuradas neste host. Continue manualmente.");
+    const id = decodeURIComponent(editMatch[2]);
+    const scope = editMatch[1] === "projects" ? { projectId: id } : id;
+    const body = await readBody(request, 150_000);
+    const directoryId = stringField(body, "directoryId");
+    const revision = stringField(body, "revision");
+    const { selection, path, instruction } = body;
+    if (typeof path !== "string" || typeof selection !== "string" || typeof instruction !== "string") {
+      throw new Error("Informe o arquivo, o trecho selecionado e o pedido de edição.");
+    }
+    const verify = () => explorer.assertEditableSelection(scope, directoryId, path, revision, selection);
+    verify();
+    const result = await suggestions.suggestEdit({ selection, instruction,
+      ...(body.provider !== undefined ? { provider: stringField(body, "provider") } : {}),
+      ...(body.model !== undefined ? { model: stringField(body, "model") } : {}) });
+    verify();
+    response.setHeader("cache-control", "no-store");
+    return json(response, 200, result);
   }
   // Read-only file explorer of a task: its worktree, or the project folder when it runs in place.
   const filesMatch = /^\/api\/control-room\/tasks\/([^/]+)\/(files\/roots|files\/content|files\/search|files|changes)$/.exec(url.pathname);

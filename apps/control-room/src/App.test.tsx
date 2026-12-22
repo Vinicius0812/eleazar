@@ -1652,6 +1652,7 @@ function client(): ControlRoomClient {
     listTerminals: async () => [], openTerminal: async () => { throw new Error("unused"); }, sendTerminalInput: async () => { throw new Error("unused"); }, closeTerminal: async () => { throw new Error("unused"); }, streamTerminalEvents: async () => true,
     getProjectGitHistory: async () => ({ branch: "main", commits: [] }),
     suggestProjectCommit: async () => { throw new Error("unused"); },
+    suggestFileEdit: async () => { throw new Error("unused"); },
     previewProjectGit: async () => { throw new Error("unused"); },
     confirmProjectGit: async () => { throw new Error("unused"); },
     getProjectFileRoots: async () => [explorerRoot], listProjectFiles: async (_project, _directory, path = "") => ({ root: explorerRoot, path, entries: [{ name: "package.json", path: "package.json", type: "file", size: 6, change: null, changedBelow: 0 }], truncated: false }),

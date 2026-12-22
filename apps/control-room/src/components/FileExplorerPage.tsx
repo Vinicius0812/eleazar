@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { ArrowLeft, ChevronDown, ChevronRight, File, FileDiff, FileText, Folder, FolderOpen, GitCompare, RefreshCw } from "lucide-react";
 
 import { LoadingOverlay } from "./LoadingOverlay.js";
-import { ExplorerFileEditor } from "./ExplorerFileEditor.js";
+import { ExplorerFileEditor, hasDraft } from "./ExplorerFileEditor.js";
+import type { EditSuggestion, EditSuggestionInput } from "../services/contracts.js";
 import { syntaxLanguage, syntaxLines, SyntaxText } from "./SyntaxText.js";
 import type { ControlRoomClient, ExplorerChanges, ExplorerChange, ExplorerChangeKind, ExplorerEntry, ExplorerFile, ExplorerListing, ExplorerRoot, ExplorerSaveInput, ExplorerSearch, Project, Task } from "../services/contracts.js";
 
@@ -43,12 +44,14 @@ export interface ExplorerSource {
   changes(directoryId: string): Promise<ExplorerChanges>;
   file(directoryId: string, path: string): Promise<ExplorerFile>;
   save(directoryId: string, path: string, input: ExplorerSaveInput): Promise<ExplorerFile>;
+  suggest(input: EditSuggestionInput): Promise<EditSuggestion>;
   search(directoryId: string, query: string): Promise<ExplorerSearch>;
 }
 
 export function taskExplorerSource(client: ControlRoomClient, taskId: string): ExplorerSource {
   return {
     roots: () => client.getTaskFileRoots(taskId),
+    suggest: (input) => client.suggestFileEdit("tasks", taskId, input),
     list: (directoryId, path) => client.listTaskFiles(taskId, directoryId, path),
     changes: (directoryId) => client.getTaskChanges(taskId, directoryId),
     file: (directoryId, path) => client.getTaskFile(taskId, directoryId, path),
@@ -60,6 +63,7 @@ export function taskExplorerSource(client: ControlRoomClient, taskId: string): E
 export function projectExplorerSource(client: ControlRoomClient, projectId: string): ExplorerSource {
   return {
     roots: () => client.getProjectFileRoots(projectId),
+    suggest: (input) => client.suggestFileEdit("projects", projectId, input),
     list: (directoryId, path) => client.listProjectFiles(projectId, directoryId, path),
     changes: (directoryId) => client.getProjectChanges(projectId, directoryId),
     file: (directoryId, path) => client.getProjectFile(projectId, directoryId, path),
@@ -94,6 +98,9 @@ export function FileExplorerPage({ client, task, project, initial, onBack, tabs,
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set([""]));
   const [loadingDirs, setLoadingDirs] = useState<Set<string>>(() => new Set());
   const [selected, setSelected] = useState<string | undefined>(initial.path);
+  const [opened, setOpened] = useState<string[]>([]);
+  const [, updateTabs] = useState(0);
+  const autoOpen = useRef(true);
   const [file, setFile] = useState<ExplorerFile | null>(null);
   const [fileLoading, setFileLoading] = useState(false);
   const [listLoading, setListLoading] = useState(false);
@@ -129,6 +136,8 @@ export function FileExplorerPage({ client, task, project, initial, onBack, tabs,
       const result = await source.changes(directoryId);
       if (current !== generation.current) return;
       setChanges(result.changes); setWarnings(result.warnings); setError("");
+      // Only auto-open a result from the current root, and never reopen a tab the user closed.
+      if (autoOpen.current && result.changes.length) setSelected((path) => path ?? result.changes[0]?.path);
     } catch (reason) {
       if (current === generation.current) setError(message(reason));
     } finally {
@@ -160,6 +169,7 @@ export function FileExplorerPage({ client, task, project, initial, onBack, tabs,
       const loaded = await source.file(directoryId, path);
       if (!active()) return;
       setFile(loaded);
+      setOpened((all) => all.includes(path) ? all : [...all, path]);
       if (!quiet) setView(loaded.diff !== null ? "diff" : "content");
     } catch (reason) {
       if (active()) { if (quiet) setError(message(reason)); else { setFile(null); setFileError(message(reason)); } }
@@ -172,14 +182,14 @@ export function FileExplorerPage({ client, task, project, initial, onBack, tabs,
   useEffect(() => {
     if (!directoryId) return;
     generation.current += 1;
+    autoOpen.current = true;
+    setOpened([]);
     setChanges(null); setListings({}); setExpanded(new Set([""])); setFile(null); setFileError(""); setQuery("");
     void loadChanges();
     void loadDirectory("");
   }, [directoryId, loadChanges, loadDirectory]);
 
   useEffect(() => { if (selected && directoryId) void loadFile(selected); }, [selected, directoryId, loadFile]);
-  // Opens the first change right away, like a review: there is something to read without an extra click.
-  useEffect(() => { if (!selected && changes?.[0]) setSelected(changes[0].path); }, [changes, selected]);
 
   useEffect(() => {
     if (!directoryId) return;
@@ -346,6 +356,21 @@ export function FileExplorerPage({ client, task, project, initial, onBack, tabs,
           </aside>
 
           <section className="explorer-viewer loading-area" aria-label="Arquivo selecionado">
+            {root && opened.length > 0 && <div className="editor-tabs" role="group" aria-label="Arquivos abertos">
+              {opened.map((path) => {
+                const dirty = hasDraft(root.path, path);
+                return <div key={path} className={selected === path ? "active" : ""}>
+                  <button aria-label={`Abrir ${path}${dirty ? " · rascunho" : ""}`} aria-pressed={selected === path}
+                    onClick={() => setSelected(path)}>{dirty ? "● " : ""}{path}</button>
+                  <button aria-label={`Fechar aba ${path}`} onClick={() => {
+                    autoOpen.current = false;
+                    const remaining = opened.filter((other) => other !== path);
+                    setOpened(remaining);
+                    if (selected === path) setSelected(remaining.at(-1));
+                  }}>×</button>
+                </div>;
+              })}
+            </div>}
             {fileLoading && <LoadingOverlay label="Abrindo arquivo…" />}
             {!selected ? (
               <div className="explorer-placeholder"><FileDiff size={28} aria-hidden="true" /><p>Escolha um arquivo para ver o diff ou o conteúdo.</p><p className="explorer-hint">Na lista de alterações, use <kbd>↑</kbd> e <kbd>↓</kbd> para passar de um arquivo a outro.</p></div>
@@ -363,6 +388,7 @@ export function FileExplorerPage({ client, task, project, initial, onBack, tabs,
                   </div>
                 </div>
                 <ExplorerFileEditor key={`${file.root.path}\0${file.path}`} file={file} locked={Boolean(task?.dispatchLease)}
+                  suggest={source.suggest} providers={client.getProviderStatuses} onDirty={() => updateTabs((n) => n + 1)}
                   save={(input) => source.save(directoryId!, file.path, input)} onSaved={(saved) => {
                     if (selection.current.directoryId !== directoryId) return;
                     void loadChanges();

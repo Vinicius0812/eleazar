@@ -26,6 +26,7 @@ export class Orchestrator {
   async run(request: AgentRunRequest, preferredProvider?: ProviderName): Promise<OrchestratorRun> {
     const route = await this.#router.route({
       prompt: request.prompt,
+      ...(request.tools === "deny" ? { requireToolDenial: true } : {}),
       ...(preferredProvider ? { preferredProvider } : {}),
       ...(request.taskKind ? { taskKind: request.taskKind } : {})
     });

@@ -5,7 +5,8 @@ import { formatCommitMessage, validateCommitDraft } from "../src/core/commit-mes
 import type { ControlRoomStore, RepositoryPublisher } from "../src/core/control-room.js";
 import type { AgentAdapter, AgentRunRequest } from "../src/core/contracts.js";
 import { Orchestrator } from "../src/core/orchestrator.js";
-import { registryOf, preferences } from "./helpers.js";
+import { descriptorOf, preferences } from "./helpers.js";
+import { ProviderRegistry } from "../src/core/provider-registry.js";
 import { createControlRoomServer } from "../src/control-room/local-api.js";
 import { ControlRoomService } from "../src/core/control-room-service.js";
 
@@ -24,9 +25,31 @@ function fixture(response = JSON.stringify(draft)) {
   });
   const adapter: AgentAdapter = { provider: "fake", supportedTasks: new Set(["planning"]),
     health: async () => ({ provider: "fake", available: true, authenticated: true, detail: "fake" }), run };
-  const orchestrator = new Orchestrator(registryOf([adapter], () => preferences()));
-  return { service: new CommitSuggestionService(store, publisher, orchestrator), store, publisher, run };
+  const unsafe = { ...adapter, provider: "unsafe", health: vi.fn(async () => ({ provider: "unsafe", available: true, authenticated: true, detail: "fake" })) };
+  const orchestrator = new Orchestrator(new ProviderRegistry([
+    { descriptor: descriptorOf("unsafe", { affinity: { planning: 100 } }), adapter: unsafe },
+    { descriptor: descriptorOf("fake", { supportsToolDenial: true }), adapter }
+  ], () => preferences()));
+  return { service: new CommitSuggestionService(store, publisher, orchestrator), store, publisher, run, unsafe };
 }
+
+describe("Sugestões de edição", () => {
+  const input = { instruction: "Remova o trecho", selection: "  trecho\n" };
+  it("filtra provedores sem garantia de isolamento antes de rotear e respeita a escolha explícita", async () => {
+    const { service, run, unsafe } = fixture('{"replacement":""}');
+    expect(await service.suggestEdit(input)).toEqual({ replacement: "", provider: "fake" });
+    expect(await service.suggestEdit({ ...input, provider: "fake", model: "compact" })).toEqual({ replacement: "", provider: "fake" });
+    expect(run.mock.calls[1]![0]).toMatchObject({ model: "compact", tools: "deny" });
+    await expect(access(run.mock.calls[1]![0].cwd)).rejects.toThrow();
+    await expect(service.suggestEdit({ ...input, provider: "unsafe" })).rejects.toThrow("sem ferramentas");
+    expect(unsafe.health).not.toHaveBeenCalled();
+    expect(run).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["", "texto", "{}", '{"replacement":null}', JSON.stringify({ replacement: "x".repeat(32_001) })])("recusa respostas inválidas", async (response) => {
+    await expect(fixture(response).service.suggestEdit(input)).rejects.toThrow("Resposta de edição inválida");
+  });
+});
 
 describe("Commit suggestions", () => {
   it("serves suggestions only through the explicit local POST endpoint", async () => {

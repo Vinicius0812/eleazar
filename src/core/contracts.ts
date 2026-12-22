@@ -36,6 +36,8 @@ export interface ProviderDescriptor {
   editPolicies?: readonly EditPolicy[];
   /** This adapter implements the Area pilot's restricted per-file tool policy. */
   areaExecution?: true;
+  /** The adapter enforces a session with no tools, including reads. */
+  supportsToolDenial?: true;
   id: ProviderName;
   label: string;
   transport: "acp" | "legacy";
@@ -191,6 +193,7 @@ export interface ProviderConfig extends ProviderCatalog {
 }
 
 export interface RouteRequest {
+  requireToolDenial?: boolean;
   prompt: string;
   preferredProvider?: ProviderName;
   taskKind?: TaskKind;

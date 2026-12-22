@@ -2855,7 +2855,7 @@ a.secondary, a.primary { text-decoration: none; }
 .explorer-editor { display: flex; flex-direction: column; flex: 1; min-height: 350px; padding: 14px; gap: 8px; min-width: 0; }
 .explorer-editor label { color: var(--text-strong); font-weight: 600; font-size: var(--type-support); overflow-wrap: anywhere; }
 .explorer-editor p { margin: 0; color: var(--text-muted); font-size: var(--type-meta); }
-.explorer-editor textarea { flex: 1; width: 100%; min-height: 300px; resize: vertical; padding: 12px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--surface-subtle); color: var(--text); font: 13px/1.6 ui-monospace, "Cascadia Code", Consolas, monospace; tab-size: 4; white-space: pre; overflow: auto; }
+.explorer-editor > textarea { flex: 1; width: 100%; min-height: 300px; resize: vertical; padding: 12px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--surface-subtle); color: var(--text); font: 13px/1.6 ui-monospace, "Cascadia Code", Consolas, monospace; tab-size: 4; white-space: pre; overflow: auto; }
 .syntax-comment { color: #687764; font-style: italic; }
 .syntax-string { color: #986018; }
 .syntax-keyword, .syntax-tag { color: #8250b6; }

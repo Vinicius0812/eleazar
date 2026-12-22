@@ -82,6 +82,7 @@ export class ProviderStatusService {
         executable,
         installations: installations.get(item.provider) ?? [],
         transport: descriptor.transport, roles: descriptor.roles,
+        ...(descriptor.supportsToolDenial ? { supportsToolDenial: true as const } : {}),
         ...(descriptor.editPolicies ? { editPolicies: descriptor.editPolicies } : {}),
         login: { command: descriptor.loginCommand, hint: descriptor.loginHint },
         preferences: registry.preferences(item.provider),

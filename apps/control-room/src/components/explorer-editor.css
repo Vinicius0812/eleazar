@@ -1,0 +1,20 @@
+.explorer-viewer:has(.explorer-editor) { overflow-y: auto; }
+.editor-tabs { display: flex; flex: none; overflow-x: auto; border-bottom: 1px solid var(--border); }
+.editor-tabs > div { display: flex; background: var(--surface-subtle); border-inline-end: 1px solid var(--border); }
+.editor-tabs .active { background: var(--accent-soft); box-shadow: inset 0 -2px var(--accent); }
+.editor-tabs button { padding: 9px; font-size: var(--type-meta); background: none; border: 0; color: var(--text); white-space: nowrap; }
+.editor-tabs button:hover { color: var(--accent-strong); }
+.edit-panes { display: grid; grid-template-columns: minmax(0,1fr); flex: 1 0 360px; min-height: 360px; gap: 8px; }
+.edit-panes.split, .edit-options { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 10px; }
+.edit-panes > div, .edit-comparison { min-width: 0; min-height: 0; overflow: hidden; border: 1px solid var(--border); }
+.edit-comparison { height: 310px; }
+.edit-suggestion, .edit-suggestion form, .edit-suggestion label { display: grid; grid-template-columns: minmax(0,1fr); gap: 8px; }
+.edit-suggestion { padding: 12px; background: var(--surface-subtle); border-radius: 8px; font-size: var(--type-support); }
+.edit-suggestion pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 220px; overflow: auto; }
+.edit-suggestion [role="alert"] { color: var(--danger); }
+.edit-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+.edit-buttons button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-strong); }
+@media (max-width: 800px) {
+  .edit-options, .edit-panes.split { grid-template-columns: minmax(0,1fr); }
+  .edit-panes.split { min-height: 660px; grid-template-rows: repeat(2,minmax(0,1fr)); }
+}

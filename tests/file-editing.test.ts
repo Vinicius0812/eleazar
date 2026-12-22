@@ -6,6 +6,10 @@ import { TaskFileExplorer, maxPreviewBytes, safeSegments } from "../src/control-
 import { createControlRoomServer } from "../src/control-room/local-api.js";
 import { createLocalControlRoomService } from "../src/control-room/local-service.js";
 import { SqliteControlRoomStore } from "../src/persistence/sqlite-control-room-store.js";
+import { CommitSuggestionService } from "../src/control-room/commit-suggestion.js";
+import { ProjectAreas } from "../src/control-room/project-areas.js";
+import type { RepositoryPublisher } from "../src/core/control-room.js";
+import type { Orchestrator } from "../src/core/orchestrator.js";
 
 const hooks = vi.hoisted(() => ({ failRename: false, staged: null as (() => Promise<void>) | null }));
 vi.mock("node:fs", async (original) => {
@@ -42,6 +46,51 @@ async function fixture() {
 }
 
 describe("Edição segura no explorador", () => {
+  it("valida seleção e revisão antes e depois da sugestão sem escrever no arquivo", async () => {
+    const f = await fixture();
+    const path = "privado.ts";
+    const file = join(f.directory, path);
+    const content = "NAO_ENVIAR\r\n  um\r\n  dois\r\n";
+    await writeFile(file, content);
+    const { revision } = await f.explorer.file(f.task.id, f.directoryId, path);
+    const input = { directoryId: f.directoryId, path, revision, selection: "  um\n  dois", instruction: "Compacte" };
+    const output = { route: { selected: "fake" }, result: { status: "success", response: JSON.stringify({ replacement: "  três" }) } };
+    const run = vi.fn(async (_request: { prompt: string }) => output);
+    const suggestions = new CommitSuggestionService(f.store, {} as RepositoryPublisher, { run } as unknown as Orchestrator);
+    const server = createControlRoomServer(f.service, undefined, undefined, undefined, undefined, f.explorer, undefined, suggestions);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const { port } = server.address() as { port: number };
+      const post = (scope: string, changes: object = {}) => fetch(`http://127.0.0.1:${port}/api/control-room/${scope}/edit-suggestion`, {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...input, ...changes })
+      });
+      const project = `projects/${f.project.id}`;
+      const task = `tasks/${f.task.id}`;
+      await mkdir(join(f.directory, "area"));
+      const area = new ProjectAreas(f.service).create(f.project.id, f.directoryId, "area", "Área");
+      const restricted = f.service.createTask({ projectId: f.project.id, areaId: area.id, title: "Área", prompt: "Editar" });
+      expect((await post(`tasks/${restricted.id}`)).status).toBe(409);
+      expect((await post(project, { revision: "0".repeat(64) })).status).toBe(409);
+      expect((await post(task, { directoryId: "outro" })).status).toBe(404);
+      expect((await post(project, { path: "../fora" })).status).toBe(400);
+      expect((await post(task, { selection: "fora do arquivo" })).status).toBe(409);
+      expect((await post(task, { instruction: "a".repeat(2001) })).status).toBe(400);
+      expect(run).not.toHaveBeenCalled();
+      for (const scope of [project, task]) {
+        const response = await post(scope);
+        expect(response.headers.get("cache-control")).toBe("no-store");
+        expect(await response.json()).toEqual({ provider: "fake", replacement: "  três" });
+      }
+      const request = run.mock.calls[0]![0];
+      expect(request.prompt).toContain(JSON.stringify({ selection: input.selection, instruction: input.instruction }));
+      expect(request.prompt).not.toMatch(/privado|NAO_ENVIAR|eleazar-edit/);
+      expect(await readFile(file, "utf8")).toBe(content);
+      expect(f.store.listExecutions(f.task.id)).toHaveLength(0);
+      run.mockImplementationOnce(async () => { await writeFile(file, "mudou"); return output; });
+      expect((await post(task)).status).toBe(409);
+    } finally { await new Promise<void>((resolve) => server.close(() => resolve())); }
+  });
+
   it("salva em ambos os escopos preservando BOM UTF-8, CRLF e permissões", async () => {
     const f = await fixture();
     const path = join(f.directory, "codigo.php");

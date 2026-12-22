@@ -118,6 +118,14 @@ Os três endpoints abaixo recebem JSON por `POST` em `/api/control-room/projects
 
 Use uma branch local com pelo menos um commit. A prévia de push consulta o único destino de envio do `origin`. Se a branch de mesmo nome não existir, a prévia indica `newBranch: true` e conta todo o histórico alcançável. Se existir, seu último commit precisa ser um ancestral conhecido do HEAD local. A confirmação consulta novamente a branch remota e envia o hash aprovado sem forçar a atualização. Em caso de divergência, sincronize a pasta antes de gerar outra prévia.
 
+### Sugestão de edição por seleção
+
+No explorador do projeto ou da tarefa, selecione um trecho já salvo e descreva a edição. O Eleazar envia ao provedor somente o trecho e o pedido, além das instruções de formato. Selecione apenas texto que possa compartilhar. O caminho, o restante do arquivo, a revisão e a conversa da tarefa ficam de fora. A sugestão não altera o arquivo. Revise a substituição no rascunho e use **Salvar** para gravar.
+
+`POST /api/control-room/projects/:id/edit-suggestion` e `POST /api/control-room/tasks/:id/edit-suggestion` recebem `{ directoryId, path, revision, selection, instruction, provider?, model? }`. A seleção aceita até 16.000 caracteres, o pedido até 2.000 e o identificador de modelo até 160. O servidor verifica o escopo do explorador, a possibilidade de editar o arquivo e a presença do trecho na revisão antes e depois da consulta. A comparação aceita seleções com LF em arquivos CRLF. Conflitos de revisão ou seleção retornam 409, assim como solicitações para tarefas de Área.
+
+Com `provider` ausente ou igual a `auto`, o roteador considera somente provedores compatíveis com sessões sem ferramentas. A escolha explícita também exige `supportsToolDenial: true` em `GET /api/control-room/providers/status`. A consulta usa uma pasta temporária vazia e uma sessão nova, com permissões negadas. O Eleazar não grava o pedido ou a resposta no histórico da tarefa. A API retorna `{ replacement, provider }`. A substituição aceita até 32.000 caracteres e uma string vazia representa remoção. Respostas sem esse campo são recusadas.
+
 ### Explorador de arquivos
 
 `#/tasks/:id/files` abre o explorador da tarefa (botão **Explorar arquivos** na tarefa e no resultado da execução; cada arquivo afetado no resultado abre direto o seu diff). Ele mostra a pasta em que o agente trabalha: a worktree da tarefa ou, no modo **Direto na pasta**, a própria pasta do projeto. A aba **Alterações** lista o que mudou com contagem de linhas; **Todos os arquivos** navega a árvore completa sob demanda (uma pasta por vez, até 2.000 itens por pasta, sem `.git`). O arquivo abre em **Diff** (com números de linha antigos e novos) ou **Conteúdo**. Enquanto a tarefa roda, a lista e o arquivo aberto são relidos a cada 5 s.

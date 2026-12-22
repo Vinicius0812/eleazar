@@ -165,6 +165,9 @@ export function createHttpControlRoomClient(baseUrl = apiBase): ControlRoomClien
         alerts, actions: snapshot.actions ?? [], pullRequests: snapshot.pullRequests ?? [] } satisfies ControlRoomSnapshot;
     },
     getTaskFileRoots(taskId) { return request<ExplorerRoot[]>(`/tasks/${encodeURIComponent(taskId)}/files/roots`); },
+    suggestFileEdit(scope, id, input) {
+      return request<import("./contracts.js").EditSuggestion>(`/${scope}/${encodeURIComponent(id)}/edit-suggestion`, { method: "POST", body: JSON.stringify(input) });
+    },
     listTaskFiles(taskId, directoryId, path = "") { return request<ExplorerListing>(`/tasks/${encodeURIComponent(taskId)}/files?${explorerQuery(directoryId, path)}`); },
     getTaskChanges(taskId, directoryId) { return request<ExplorerChanges>(`/tasks/${encodeURIComponent(taskId)}/changes?${explorerQuery(directoryId)}`); },
     getTaskFile(taskId, directoryId, path) { return request<ExplorerFile>(`/tasks/${encodeURIComponent(taskId)}/files/content?${explorerQuery(directoryId, path)}`); },

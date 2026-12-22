@@ -94,6 +94,15 @@ export interface TaskWorktree {
 /** Optimistic edit of an existing UTF-8 file; revision binds bytes to the scoped root. */
 export interface ExplorerSaveInput { content: string; revision: string; }
 
+export interface EditSuggestionInput {
+  selection: string;
+  instruction: string;
+  provider?: string;
+  model?: string;
+}
+
+export interface EditSuggestion { replacement: string; provider: string; }
+
 export interface ProjectGitHistory {
   branch: string | null;
   commits: Array<{ hash: string; subject: string; author: string; date: string }>;
@@ -264,6 +273,7 @@ export interface ProviderQuotaStatus {
   state: "ok" | "low" | "exhausted";
 }
 export interface ProviderStatus {
+  supportsToolDenial?: true;
   editPolicies?: readonly import("./contracts.js").EditPolicy[];
   provider: ProviderName;
   label: string;

@@ -17,6 +17,15 @@ function stubApi(fetch: typeof globalThis.fetch) {
 }
 
 describe("HTTP Control Room client", () => {
+  it.each(["tasks", "projects"] as const)("requests an edit for a selection in %s", async (scope) => {
+    const result = { replacement: "Olá", provider: "fake" };
+    const fetch = vi.fn().mockResolvedValue(Response.json(result));
+    stubApi(fetch);
+    const input = { directoryId: "d", path: "src/x.ts", revision: "r", selection: "Oi", instruction: "Teste" };
+    await expect(createHttpControlRoomClient("/api/control-room").suggestFileEdit(scope, "a/b", input)).resolves.toEqual(result);
+    expect(fetch).toHaveBeenCalledWith(`/api/control-room/${scope}/a%2Fb/edit-suggestion`,
+      expect.objectContaining({ method: "POST", body: JSON.stringify(input) }));
+  });
   it("posts Git suggestions, previews and confirmations with only the requested data", async () => {
     const fetch = vi.fn(async () => Response.json({ result: "ok" }));
     stubApi(fetch);

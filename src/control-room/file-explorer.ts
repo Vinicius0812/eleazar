@@ -258,6 +258,18 @@ export class TaskFileExplorer {
     return { root, path: relativePath, exists: Boolean(info), size: info?.size ?? null, binary, content, tooLarge, change, diff, diffTruncated, revision, editUnavailable };
   }
 
+  assertEditableSelection(scope: ExplorerScope, directoryId: string, path: string, revision: string, selection: string): void {
+    const root = this.root(scope, directoryId);
+    const segments = safeSegments(path);
+    if (!segments.length || !/^[a-f0-9]{64}$/.test(revision)) throw new Error("Informe o caminho e a revisão do arquivo.");
+    const current = readEditable(root.path, segments);
+    if (current.revision !== revision) throw conflict("O arquivo mudou. Recarregue-o antes de solicitar uma nova sugestão.");
+    if (mixedEndings(current.content)) throw new Error("Quebras de linha mistas impedem a edição.");
+    if (!current.content.replace(/\r\n/g, "\n").includes(selection.replace(/\r\n/g, "\n"))) {
+      throw conflict("A seleção não pertence à revisão salva. Salve o rascunho ou selecione um trecho já salvo.");
+    }
+  }
+
   async save(scope: ExplorerScope, directoryId: string, path: string, input: ExplorerSaveInput): Promise<ExplorerFile> {
     if (typeof input.content !== "string" || typeof input.revision !== "string" || !/^[a-f0-9]{64}$/.test(input.revision)) throw new Error("Informe o conteúdo e a revisão original do arquivo.");
     if (Buffer.byteLength(input.content, "utf8") > maxPreviewBytes || input.content.includes("\0") || decodeUtf8(Buffer.from(input.content, "utf8")) !== input.content) throw new Error("Conteúdo inválido ou acima do limite de edição (512 KB).");

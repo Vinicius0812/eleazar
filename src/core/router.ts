@@ -49,6 +49,7 @@ export class Router {
     const taskKind = request.taskKind ?? classifyTask(request.prompt);
     const explicit = request.preferredProvider !== undefined;
     const pool = this.registry.list().filter(({ descriptor }) => {
+      if (request.requireToolDenial && !descriptor.supportsToolDenial) return false;
       if (explicit) return descriptor.id === request.preferredProvider;
       const preferences = this.registry.preferences(descriptor.id);
       return preferences.enabled && preferences.automatic && descriptor.roles.implementer;
