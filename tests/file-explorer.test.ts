@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, symlink, unlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -147,6 +147,16 @@ describe("explorador de arquivos da tarefa", () => {
     try {
       const address = server.address(); if (!address || typeof address === "string") throw new Error("Endereco ausente");
       const base = `http://127.0.0.1:${address.port}/api/control-room/projects/${project.id}`;
+      const history = `${base}/git-history?directoryId=${directoryId}`;
+      await expect(fetch(history).then((response) => response.json())).resolves.toEqual({
+        branch: (await git(repository, ["branch", "--show-current"])).trim(),
+        commits: [{ hash: (await git(repository, ["rev-parse", "HEAD"])).trim(), subject: "initial", author: "Eleazar Test",
+          date: (await git(repository, ["log", "-1", "--format=%aI"])).trim() }]
+      });
+      const plain = service.registerProject({ name: "Pasta", path: await temporary("eleazar-plain-") });
+      expect((await fetch(`${base}/git-history`)).status).toBe(400);
+      expect((await fetch(`${base}/git-history?directoryId=${plain.directories[0]!.id}`)).status).toBe(404);
+      expect((await fetch(`${base.replace(project.id, plain.id)}/git-history?directoryId=${plain.directories[0]!.id}`)).status).toBe(400);
       await expect(fetch(`${base}/files/roots`).then((response) => response.json())).resolves.toMatchObject([{ directoryId, mode: "direct", path: repository, base: "HEAD" }]);
       await expect(fetch(`${base}/changes?directoryId=${directoryId}`).then((response) => response.json())).resolves.toMatchObject({ changes: [{ path: "README.md", kind: "modified" }] });
       const file = await fetch(`${base}/files/content?directoryId=${directoryId}&path=README.md`).then((response) => response.json()) as { diff: string };
@@ -156,6 +166,32 @@ describe("explorador de arquivos da tarefa", () => {
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+  });
+
+  it("lê o histórico com HEAD destacado e mantém títulos e autores separados", async () => {
+    const { service, repository } = await fixture();
+    await git(repository, ["commit", "--allow-empty", "-m", "ação | exemplo", "-m", "corpo"]);
+    await git(repository, ["checkout", "--detach"]);
+    const project = service.registerProject({ name: "Repo", path: repository });
+    const history = await new TaskFileExplorer(service).gitHistory(project.id, project.directories[0]!.id);
+    expect(history.branch).toBeNull();
+    expect(history.commits.map((commit) => commit.subject)).toEqual(["ação | exemplo", "initial"]);
+  });
+
+  it("mostra o diff antes do primeiro commit e nunca usa o Git da pasta pai", async () => {
+    const { service, repository } = await fixture();
+    const nested = join(repository, "src");
+    await git(nested, ["init", "-b", "inicio"]);
+    await git(nested, ["add", "app.ts"]);
+    const project = service.registerProject({ name: "Interno", path: nested });
+    const directoryId = project.directories[0]!.id;
+    const scope = { projectId: project.id };
+    const explorer = new TaskFileExplorer(service, 0);
+    expect(await explorer.gitHistory(project.id, directoryId)).toEqual({ branch: "inicio", commits: [] });
+    expect((await explorer.file(scope, directoryId, "app.ts")).diff).toContain("+export {};");
+    await rename(join(nested, ".git"), join(repository, "saved-git"));
+    await expect(explorer.gitHistory(project.id, directoryId)).rejects.toThrow(/Git/);
+    expect(await explorer.changes(scope, directoryId)).toMatchObject({ changes: [], warnings: [expect.any(String)] });
   });
 
   it("no modo direto marca o que ja estava alterado antes da tarefa", async () => {

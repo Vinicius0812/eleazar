@@ -94,6 +94,24 @@ export interface TaskWorktree {
 /** Optimistic edit of an existing UTF-8 file; revision binds bytes to the scoped root. */
 export interface ExplorerSaveInput { content: string; revision: string; }
 
+export interface ProjectGitHistory {
+  branch: string | null;
+  commits: Array<{ hash: string; subject: string; author: string; date: string }>;
+}
+
+export interface ProjectGitPreview {
+  id: string;
+  kind: "commit" | "push";
+  branch: string;
+  head: string;
+  remote: string | null;
+  files: string[];
+  title: string;
+  body: string;
+  commits: number;
+  newBranch?: boolean;
+}
+
 export const outboundActionKinds = ["commit", "push", "pull_request"] as const;
 export type OutboundActionKind = (typeof outboundActionKinds)[number];
 export type OutboundActionStatus = "pending" | "running" | "completed" | "failed" | "rejected";
@@ -489,6 +507,7 @@ export interface ControlRoomStore {
   isDirectoryInUse(directoryId: string): boolean;
   hasActiveDispatchForDirectories(directoryIds: readonly string[], excludingTaskId?: string): boolean;
   hasActivePublicationForDirectories(directoryIds: readonly string[], excludingActionId?: string): boolean;
+  withProjectPublication<T>(directoryId: string, operation: () => Promise<T>): Promise<T>;
   createTask(task: ControlRoomTask, imageInput?: TaskImageInput): void;
   getTaskImageInput(taskId: string): TaskImageInput | null;
   getTask(id: string): ControlRoomTask | null;

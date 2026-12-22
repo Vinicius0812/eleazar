@@ -104,6 +104,20 @@ A CLI (`plan`, `run`, `doctor`) lê as mesmas preferências e o mesmo `.eleazar/
 
 Campos de `.eleazar/providers.json`: `id`, `label`, `executable` (comando do PATH ou caminho absoluto), `requiredMode`, `loginCommand` e `loginHint` são obrigatórios. Opcionais: `args`, `versionArgs` (padrão `["--version"]`), `minimumVersion`, `affinity` (0 a 100 por tipo de tarefa), `roles` e `sessionConfirmsLogin`. Use `sessionConfirmsLogin: true` somente para agentes que recusam `session/new` sem login; sem ele o login fica não confirmado e o agente só roda por escolha explícita. Entradas inválidas são ignoradas com aviso no terminal do host.
 
+### Central Git
+
+Em `#/git`, escolha o projeto e a pasta para consultar alterações e os últimos 30 commits alcançáveis a partir de `HEAD`. A leitura de histórico e alterações usa apenas a pasta cadastrada. Commit e push são ações independentes e cada uma exige confirmação. A publicação por tarefa mantém as regras próprias.
+
+`GET /api/control-room/projects/:id/git-history?directoryId=…` retorna `{ branch, commits }`. Cada commit traz o hash completo (`hash`), o título (`subject`), o nome do autor (`author`) e a data de autoria em ISO 8601 (`date`). Com `HEAD` destacado, `branch` é `null`. Antes do primeiro commit, a lista é vazia. A API rejeita pastas sem Git e diretórios de outros projetos.
+
+Os três endpoints abaixo recebem JSON por `POST` em `/api/control-room/projects/:id/git/`.
+
+- `suggest` recebe `{ directoryId, files, context? }`. O Automático recebe contagens por tipo de alteração, totais de linhas disponíveis e o contexto opcional de até 280 caracteres. A sugestão não inclui caminhos da seleção, conteúdo de arquivos ou diffs. Evite dados privados no contexto, mesmo com a filtragem de credenciais. A resposta contém `draft` e `provider`.
+- `preview` recebe `{ directoryId, kind: "commit", files, title, body? }` ou `{ directoryId, kind: "push" }`. A prévia contém `id`, `kind`, `branch`, `head`, `remote`, `files`, `title`, `body` e `commits`. A seleção usa caminhos literais relativos e inclui os dois nomes em uma renomeação. O commit usa a versão atual dos arquivos selecionados e preserva as outras entradas do índice.
+- `confirm` recebe `{ directoryId, id }` e retorna `{ result }`. A prévia vale por cinco minutos no servidor atual, é substituída pela próxima da mesma pasta e se esgota na primeira tentativa de confirmação. A aplicação revalida a pasta, a branch, o HEAD, o destino e a árvore selecionada. Tarefas diretas ou publicações simultâneas em pastas sobrepostas bloqueiam a operação.
+
+Use uma branch local com pelo menos um commit. A prévia de push consulta o único destino de envio do `origin`. Se a branch de mesmo nome não existir, a prévia indica `newBranch: true` e conta todo o histórico alcançável. Se existir, seu último commit precisa ser um ancestral conhecido do HEAD local. A confirmação consulta novamente a branch remota e envia o hash aprovado sem forçar a atualização. Em caso de divergência, sincronize a pasta antes de gerar outra prévia.
+
 ### Explorador de arquivos
 
 `#/tasks/:id/files` abre o explorador da tarefa (botão **Explorar arquivos** na tarefa e no resultado da execução; cada arquivo afetado no resultado abre direto o seu diff). Ele mostra a pasta em que o agente trabalha: a worktree da tarefa ou, no modo **Direto na pasta**, a própria pasta do projeto. A aba **Alterações** lista o que mudou com contagem de linhas; **Todos os arquivos** navega a árvore completa sob demanda (uma pasta por vez, até 2.000 itens por pasta, sem `.git`). O arquivo abre em **Diff** (com números de linha antigos e novos) ou **Conteúdo**. Enquanto a tarefa roda, a lista e o arquivo aberto são relidos a cada 5 s.

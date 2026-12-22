@@ -6,7 +6,7 @@ import { ExplorerFileEditor } from "./ExplorerFileEditor.js";
 import { syntaxLanguage, syntaxLines, SyntaxText } from "./SyntaxText.js";
 import type { ControlRoomClient, ExplorerChanges, ExplorerChange, ExplorerChangeKind, ExplorerEntry, ExplorerFile, ExplorerListing, ExplorerRoot, ExplorerSaveInput, ExplorerSearch, Project, Task } from "../services/contracts.js";
 
-const changeLabel: Record<ExplorerChangeKind, string> = { added: "Adicionado", modified: "Alterado", deleted: "Removido", renamed: "Renomeado", untracked: "Novo, não rastreado" };
+export const changeLabel: Record<ExplorerChangeKind, string> = { added: "Adicionado", modified: "Alterado", deleted: "Removido", renamed: "Renomeado", untracked: "Novo, não rastreado" };
 const changeLetter: Record<ExplorerChangeKind, string> = { added: "A", modified: "M", deleted: "D", renamed: "R", untracked: "U" };
 /** Turns that are still producing changes: the list is re-read while they last. */
 const liveStatuses = new Set<Task["status"]>(["planning", "running"]);

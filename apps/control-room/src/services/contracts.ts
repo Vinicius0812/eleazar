@@ -117,6 +117,12 @@ export interface ExplorerEntry { name: string; path: string; type: "file" | "dir
 export interface ExplorerListing { root: ExplorerRoot; path: string; entries: ExplorerEntry[]; truncated: boolean; }
 export interface ExplorerChange { path: string; previousPath: string | null; kind: ExplorerChangeKind; additions: number | null; deletions: number | null; preexisting?: boolean; }
 export interface ExplorerSearch { root: ExplorerRoot; query: string; paths: string[]; truncated: boolean; }
+export interface ProjectGitHistory { branch: string | null; commits: Array<{ hash: string; subject: string; author: string; date: string }>; }
+export type GitPreviewInput = { kind: "commit"; files: string[]; title: string; body: string } | { kind: "push" };
+export interface GitPreview {
+  id: string; kind: "commit" | "push"; branch: string; head: string; remote: string | null;
+  files: string[]; title: string; body: string; commits: number; newBranch?: boolean;
+}
 export interface ExplorerChanges { root: ExplorerRoot; changes: ExplorerChange[]; warnings: string[]; }
 export interface ExplorerSaveInput { content: string; revision: string; }
 export interface ExplorerFile { root: ExplorerRoot; path: string; exists: boolean; size: number | null; binary: boolean; content: string | null; tooLarge: boolean; change: ExplorerChange | null; diff: string | null; diffTruncated: boolean; revision: string | null; editUnavailable: string | null; }
@@ -277,6 +283,10 @@ export interface ControlRoomClient {
   /** Resolves true when the shell exited, false when the stream ended for another reason. */
   streamTerminalEvents(sessionId: string, options: TerminalStreamOptions): Promise<boolean>;
   /** The same explorer over the project's own folders, compared with their HEAD. */
+  getProjectGitHistory(projectId: string, directoryId: string): Promise<ProjectGitHistory>;
+  suggestProjectCommit(projectId: string, input: { directoryId: string; files: string[]; context?: string }): Promise<import("../../../../src/core/commit-message.js").CommitSuggestion>;
+  previewProjectGit(projectId: string, input: GitPreviewInput & { directoryId: string }): Promise<GitPreview>;
+  confirmProjectGit(projectId: string, input: { directoryId: string; id: string }): Promise<{ result: string }>;
   getProjectFileRoots(projectId: string): Promise<ExplorerRoot[]>;
   listProjectFiles(projectId: string, directoryId: string, path?: string): Promise<ExplorerListing>;
   getProjectChanges(projectId: string, directoryId: string): Promise<ExplorerChanges>;

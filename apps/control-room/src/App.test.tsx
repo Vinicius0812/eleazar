@@ -17,6 +17,62 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe("Central Git", () => {
+  it("opens from navigation without a task, fetches diffs on demand and refreshes", async () => {
+    window.location.hash = "#/projects";
+    const user = userEvent.setup();
+    const api = client();
+    const snapshot = await api.getSnapshot();
+    snapshot.tasks = [];
+    const history = vi.spyOn(api, "getProjectGitHistory").mockResolvedValueOnce({ branch: "feature", commits: [
+      { hash: "abc12345".repeat(5), subject: "Primeiro commit", author: "Ana", date: "2026-01-01T12:00:00Z" },
+    ] });
+    api.getProjectChanges = async () => ({ root: explorerRoot, changes: [
+      { path: "README.md", previousPath: null, kind: "modified", additions: 1, deletions: 1 },
+    ], warnings: [] });
+    const forge = vi.spyOn(api, "refreshPullRequests");
+    const file = vi.spyOn(api, "getProjectFile").mockImplementation(api.getTaskFile);
+    render(<App client={api} />);
+    await user.click(await screen.findByRole("link", { name: "Central Git" }));
+    expect(await screen.findByText("Primeiro commit")).toBeInTheDocument();
+    expect(window.location.hash).toBe("#/git");
+    expect(screen.getByText("feature")).toBeInTheDocument();
+    expect(history).toHaveBeenCalledWith("project-1", "directory-1");
+    expect(file).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: /README.md/ }));
+    expect(await screen.findByRole("region", { name: "Diff do arquivo" })).toHaveTextContent("novo");
+    expect(file).toHaveBeenCalledWith("project-1", "directory-1", "README.md");
+    api.getProjectChanges = async () => ({ root: explorerRoot, changes: [], warnings: ["Leitura incompleta"] });
+    await user.click(screen.getByRole("button", { name: "Atualizar" }));
+    expect(await screen.findByText("Ainda não há commits nesta pasta.")).toBeInTheDocument();
+    expect(screen.getByText("Leitura incompleta")).toBeInTheDocument();
+    expect(screen.queryByText("Nenhuma alteração local encontrada.")).toBeNull();
+    expect(forge).not.toHaveBeenCalled();
+    expect(screen.queryByRole("region", { name: "Diff do arquivo" })).toBeNull();
+  });
+
+  it("ignores late history, preserves changes on errors and skips non-Git folders", async () => {
+    window.location.hash = "#/git";
+    const user = userEvent.setup();
+    const api = client();
+    const project = (await api.getSnapshot()).projects[0]!;
+    const first = project.directories[0]!;
+    project.directories.push({ ...first, id: "second", name: "API" }, { ...first, id: "third", name: "Docs", isGitRepository: false });
+    let resolve!: (value: { branch: string; commits: [] }) => void;
+    const history = vi.spyOn(api, "getProjectGitHistory").mockImplementationOnce(() => new Promise((done) => { resolve = done; }))
+      .mockRejectedValueOnce(new Error("offline"));
+    render(<App client={api} />);
+    await chooseOption(user, "Pasta", "second");
+    expect(await screen.findByText(/Não foi possível consultar o histórico/)).toBeInTheDocument();
+    expect(screen.getByText("Nenhuma alteração local encontrada.")).toBeInTheDocument();
+    await act(async () => resolve({ branch: "antiga", commits: [] }));
+    expect(screen.queryByText("antiga")).toBeNull();
+    await chooseOption(user, "Pasta", "third");
+    expect(screen.getByText("Esta pasta não é um repositório Git.")).toBeInTheDocument();
+    expect(history).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("File explorer", () => {
   it("opens from the task and shows the diff of a changed file", async () => {
     window.location.hash = "#/tasks/task-1/conversation";
@@ -1237,7 +1293,7 @@ describe("Control Room routes", () => {
     expect(await screen.findByText("Modo local · API loopback")).toBeInTheDocument();
     expect(await screen.findByRole("heading", { name: "O que vamos construir?" })).toBeInTheDocument();
     const menu = within(screen.getByRole("navigation", { name: "Navegação principal" }));
-    expect(menu.getAllByRole("link").map((link) => link.textContent)).toEqual(["Início", "Chat", "Tarefas", "Projetos", "Histórico", "Configurações"]);
+    expect(menu.getAllByRole("link").map((link) => link.textContent)).toEqual(["Início", "Chat", "Tarefas", "Projetos", "Central Git", "Histórico", "Configurações"]);
     expect(menu.getByRole("link", { name: "Chat" })).toHaveAttribute("aria-current", "location");
     expect(screen.getAllByRole("link", { name: "Nova conversa" }).every((link) => link.getAttribute("href") === "#/chat")).toBe(true);
     expect(screen.queryByRole("heading", { name: "Próximas tarefas" })).not.toBeInTheDocument();
@@ -1594,6 +1650,10 @@ function client(): ControlRoomClient {
     pinTask: async (taskId, pinned) => ({ ...snapshot.tasks[0]!, id: taskId, pinnedAt: pinned ? "2026-01-02T00:00:00.000Z" : null }), deleteTask: async () => undefined,
     ...conversationClient(),
     listTerminals: async () => [], openTerminal: async () => { throw new Error("unused"); }, sendTerminalInput: async () => { throw new Error("unused"); }, closeTerminal: async () => { throw new Error("unused"); }, streamTerminalEvents: async () => true,
+    getProjectGitHistory: async () => ({ branch: "main", commits: [] }),
+    suggestProjectCommit: async () => { throw new Error("unused"); },
+    previewProjectGit: async () => { throw new Error("unused"); },
+    confirmProjectGit: async () => { throw new Error("unused"); },
     getProjectFileRoots: async () => [explorerRoot], listProjectFiles: async (_project, _directory, path = "") => ({ root: explorerRoot, path, entries: [{ name: "package.json", path: "package.json", type: "file", size: 6, change: null, changedBelow: 0 }], truncated: false }),
     getProjectChanges: async () => ({ root: explorerRoot, changes: [], warnings: [] }),
     getProjectFile: async (_project, _directory, path) => ({ root: explorerRoot, path, exists: true, size: 2, binary: false, content: "{}\n", tooLarge: false, change: null, diff: null, diffTruncated: false, revision: null, editUnavailable: null }),

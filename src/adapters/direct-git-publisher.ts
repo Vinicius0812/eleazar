@@ -18,7 +18,9 @@ export class DirectGitPublisher {
     const reference = (await this.git(root, ["symbolic-ref", "HEAD"]).catch(() => { throw new Error("HEAD destacado: selecione uma branch antes de publicar."); })).trim();
     if (!reference.startsWith("refs/heads/")) throw new Error("HEAD deve apontar para uma branch local.");
     const branch = reference.slice("refs/heads/".length);
-    const head = (await this.git(root, ["rev-parse", "HEAD"])).trim();
+    const head = (await this.git(root, ["rev-parse", "--verify", "HEAD"]).catch(() => {
+      throw new Error("Crie o primeiro commit localmente antes de publicar pela Central Git.");
+    })).trim();
     const gitDirectory = (await this.git(root, ["rev-parse", "--absolute-git-dir"])).trim();
     if (["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer"].some((state) => existsSync(join(gitDirectory, state)))) throw new Error("Conclua ou cancele o merge, rebase ou cherry-pick antes de publicar.");
     const status = await this.git(root, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"]);
@@ -72,6 +74,46 @@ export class DirectGitPublisher {
     if (remoteHead !== parent) throw new Error("Push bloqueado: a branch remota deve existir e apontar exatamente para o pai deste commit. Envie os commits anteriores manualmente.");
     await this.git(approved.root, ["push", "--porcelain", "--no-follow-tags", "--recurse-submodules=no", `--force-with-lease=${ref}:${parent}`, "--", remote, `${approved.commit}:${ref}`]);
     return `commit ${approved.commit} enviado para ${target.remote} · ${target.branch}`;
+  }
+
+  /** Independent project pushes do not relax the one-commit policy of task pushes. */
+  async projectPushPlan(target: OutboundActionTarget) {
+    const { root, remoteFingerprint } = target.direct!;
+    const url = await this.remote(root);
+    if (!url || fingerprint(url) !== remoteFingerprint) throw new Error("Configure e revise um único destino de push no origin.");
+    return this.inspectPushDestination(target, url);
+  }
+
+  private async inspectPushDestination(target: OutboundActionTarget, url: string) {
+    const { root, head } = target.direct!;
+    const ref = `refs/heads/${target.branch}`;
+    const output = await this.git(root, ["ls-remote", "--heads", "--", url, ref]).catch(() => {
+      throw new Error("Não foi possível consultar o destino de push do origin. Confira o remoto e sua autenticação.");
+    });
+    const tip = output.split(/\r?\n/).find((line) => line.endsWith(`\t${ref}`))?.split("\t")[0] ?? null;
+    if (tip === head) throw new Error("A branch remota já está atualizada.");
+    if (tip) {
+      await this.git(root, ["merge-base", "--is-ancestor", tip, head]).catch(() => {
+        throw new Error("A branch remota divergiu ou tem commits desconhecidos. Sincronize a pasta antes de enviar.");
+      });
+    }
+    const commits = Number(await this.git(root, ["rev-list", "--count", tip ? `${tip}..${head}` : head]));
+    return { tip, commits };
+  }
+
+  async pushProject(target: OutboundActionTarget, expectedTip: string | null): Promise<string> {
+    await this.validate(target);
+    const { root, head, remoteFingerprint } = target.direct!;
+    const url = await this.remote(root);
+    if (!url || fingerprint(url) !== remoteFingerprint) throw new Error("O destino de push mudou. Revise novamente.");
+    const { tip } = await this.inspectPushDestination(target, url);
+    if (tip !== expectedTip) throw new Error("A branch remota mudou. Revise uma nova prévia.");
+    // Pin the source object and push just this branch. Normal fast-forward checks still apply.
+    await this.git(root, ["push", "--porcelain", "--no-follow-tags",
+      "--recurse-submodules=no", "--", url, `${head}:refs/heads/${target.branch}`]).catch(() => {
+      throw new Error("Push recusado ou interrompido. Confira a branch remota antes de tentar novamente.");
+    });
+    return `Commit ${head} enviado para origin · ${target.branch}`;
   }
 
   private async validate(target: OutboundActionTarget, files?: readonly string[]) {

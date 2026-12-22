@@ -138,8 +138,19 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
       return this.getProject(project.id);
     })();
   }
+  readonly #projectPublications = new Set<string>();
+
+  async withProjectPublication<T>(directoryId: string, operation: () => Promise<T>): Promise<T> {
+    if (this.hasActiveDispatchForDirectories([directoryId]) || this.hasActivePublicationForDirectories([directoryId])) {
+      throw Object.assign(new Error("Uma tarefa ou publicação ocupa esta pasta. Aguarde a conclusão."), { statusCode: 409 });
+    }
+    this.#projectPublications.add(directoryId);
+    try { return await operation(); }
+    finally { this.#projectPublications.delete(directoryId); }
+  }
+
   isDirectoryInUse(directoryId: string): boolean {
-    return ["task_directory_scopes", "task_worktrees", "task_pull_requests", "execution_file_changes"].some((table) =>
+    return this.#projectPublications.has(directoryId) || ["task_directory_scopes", "task_worktrees", "task_pull_requests", "execution_file_changes"].some((table) =>
       Boolean(this.#db.prepare(`SELECT 1 FROM ${table} WHERE directory_id = ? LIMIT 1`).get(directoryId)))
       || Boolean(this.#db.prepare("SELECT 1 FROM tasks WHERE target_directory_id = ? LIMIT 1").get(directoryId));
   }
@@ -156,6 +167,7 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
   }
   hasActivePublicationForDirectories(directoryIds: readonly string[], excludingActionId?: string): boolean {
     const shared = this.sharedDirectoryIds(directoryIds);
+    if (shared.some((id) => this.#projectPublications.has(id))) return true;
     return this.listOutboundActions().some((action) => action.id !== excludingActionId && (action.status === "pending" || action.status === "running") && action.targets.some((target) => target.direct && shared.includes(target.directoryId)));
   }
   private sharedDirectoryIds(ids: readonly string[]): string[] {

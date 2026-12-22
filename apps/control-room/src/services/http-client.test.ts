@@ -17,6 +17,28 @@ function stubApi(fetch: typeof globalThis.fetch) {
 }
 
 describe("HTTP Control Room client", () => {
+  it("posts Git suggestions, previews and confirmations with only the requested data", async () => {
+    const fetch = vi.fn(async () => Response.json({ result: "ok" }));
+    stubApi(fetch);
+    const client = createHttpControlRoomClient("/api/control-room");
+    const suggestion = { directoryId: "d", files: ["a b"], context: "texto" };
+    const review = { directoryId: "d", kind: "commit" as const, files: ["a b"], title: "teste", body: "" };
+    const confirmation = { directoryId: "d", id: "p" };
+    await client.suggestProjectCommit("a/b", suggestion);
+    await client.previewProjectGit("a/b", review);
+    await expect(client.confirmProjectGit("a/b", confirmation)).resolves.toEqual({ result: "ok" });
+    for (const [operation, payload] of [["suggest", suggestion], ["preview", review], ["confirm", confirmation]]) {
+      expect(fetch).toHaveBeenCalledWith("/api/control-room/projects/a%2Fb/git/" + operation,
+        expect.objectContaining({ method: "POST", body: JSON.stringify(payload) }));
+    }
+  });
+  it("encodes project and folder in the Git history request", async () => {
+    const history = { branch: null, commits: [] };
+    const fetch = vi.fn().mockResolvedValue(Response.json(history));
+    stubApi(fetch);
+    await expect(createHttpControlRoomClient("/api/control-room").getProjectGitHistory("a/b", "x&y")).resolves.toEqual(history);
+    expect(fetch.mock.calls[0]?.[0]).toBe("/api/control-room/projects/a%2Fb/git-history?directoryId=x%26y");
+  });
   it("explains an outdated local host when the direct publication route is missing", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({ error: "Rota nao encontrada." }), { status: 404 })));
     await expect(createHttpControlRoomClient().getDirectPublishing!("task")).rejects.toThrow("API local do Eleazar está desatualizada");

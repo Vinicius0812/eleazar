@@ -1,0 +1,33 @@
+.git-page { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
+.git-filters, .git-columns { display: grid; gap: 16px; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); align-items: start; }
+.git-filters label { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
+.git-path, .git-page small { color: var(--text-muted); font-size: var(--type-meta); }
+.git-branch, .git-columns h2, .git-file button { display: flex; align-items: center; gap: 10px; }
+.git-branch code, .git-columns li code { color: var(--accent-strong); }
+.git-columns section { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+.git-columns h2 { margin: 0; padding: 16px; font-size: var(--type-heading-sm); }
+.git-columns ol { list-style: none; margin: 0; padding: 0; }
+.git-columns li, .git-file { border-top: 1px solid var(--border); }
+.git-columns p, .git-columns li, .git-file button { margin: 0; padding: 12px 16px; font-size: var(--type-support); }
+.git-columns small { display: block; margin-top: 5px; }
+.git-file button { width: 100%; text-align: left; background: transparent; border: 0; color: var(--text); white-space: normal; }
+.git-file button span { flex: 1; min-width: 0; }
+.git-file button:hover, .git-file button[aria-expanded="true"] { background: var(--surface-hover); }
+.git-file .explorer-code { max-height: 55vh; overflow-wrap: normal; }
+.git-add { color: var(--success); }
+.git-delete, .git-columns [role="alert"] { color: var(--danger); }
+@media (max-width: 900px) {
+  .git-filters, .git-columns { grid-template-columns: minmax(0, 1fr); }
+}
+.git-select-all, .git-file-row { display: flex; align-items: center; gap: 10px; padding-inline: 16px; }
+.git-file-row button { min-width: 0; padding-inline: 0; }
+.git-select-all, .git-actions { font-size: var(--type-support); }
+.git-file-row input, .git-select-all input { width: 16px; height: 16px; flex-shrink: 0; margin: 0; accent-color: var(--accent); }
+.git-actions, .git-review { display: grid; gap: 12px; padding: 16px; grid-template-columns: minmax(0, 1fr); }
+.git-actions fieldset { border: none; min-width: 0; padding: 0; margin: 0; }
+.git-actions p, .git-actions li { padding: 0; border: none; }
+.git-actions .permission-options { flex-wrap: wrap; }
+.git-review { background: var(--surface-subtle); border-radius: 10px; }
+.git-review ul, .git-review pre, .git-review h3 { margin: 0; }
+.git-review ul { max-height: 14rem; overflow: auto; padding-inline-start: 20px; }
+.git-review pre, .git-review code { white-space: pre-wrap; overflow-wrap: anywhere; }

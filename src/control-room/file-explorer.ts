@@ -6,7 +6,7 @@ import { dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:p
 import { runProcess } from "../adapters/process-runner.js";
 import { gitEnvironment } from "../core/git-environment.js";
 import type { ControlRoomService } from "../core/control-room-service.js";
-import type { ExplorerSaveInput, LocalProjectDirectory } from "../core/control-room.js";
+import type { ExplorerSaveInput, LocalProjectDirectory, ProjectGitHistory } from "../core/control-room.js";
 
 /** Git's well-known empty tree: the base of a repository that has no commit yet. */
 const emptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
@@ -215,7 +215,8 @@ export class TaskFileExplorer {
     const absolute = await insideRoot(root.path, segments, false);
     const info = await lstat(absolute).catch(() => null);
     if (info && !info.isFile()) throw new Error("O caminho informado nao e um arquivo.");
-    const change = root.isGitRepository ? (await this.collect(root)).changes.find((item) => item.path === relativePath) ?? null : null;
+    const collected = root.isGitRepository ? await this.collect(root) : null;
+    const change = collected?.changes.find((item) => item.path === relativePath) ?? null;
     if (!info && !change) throw notFound("Arquivo nao encontrado.");
 
     let content: string | null = null;
@@ -249,7 +250,7 @@ export class TaskFileExplorer {
       if (change.kind === "untracked") {
         diff = binary ? null : content !== null ? addedFileDiff(relativePath, content) : null;
       } else {
-        const result = await git(root.path, ["diff", "--no-color", "--no-ext-diff", "-M", root.base ?? "HEAD", "--", ...(change.previousPath ? [change.previousPath] : []), relativePath]);
+        const result = await git(root.path, ["diff", "--no-color", "--no-ext-diff", "-M", collected?.root.base ?? "HEAD", "--", ...(change.previousPath ? [change.previousPath] : []), relativePath]);
         diff = result.ok ? result.stdout : null;
       }
       if (diff !== null && diff.length > maxDiffChars) { diff = diff.slice(0, maxDiffChars); diffTruncated = true; }
@@ -269,7 +270,7 @@ export class TaskFileExplorer {
     this.#saving.add(key);
     let temporary: string | null = null;
     try {
-      this.assertIdle(root.path);
+      this.assertIdle(root);
       const before = readEditable(root.path, segments);
       if (before.revision !== input.revision) throw conflict("O arquivo ou a pasta mudou desde a leitura. Copie seu rascunho e recarregue o arquivo antes de tentar novamente.");
       if (mixedEndings(before.content)) throw new Error("Quebras de linha mistas não podem ser editadas aqui.");
@@ -281,7 +282,7 @@ export class TaskFileExplorer {
       const handle = await open(temporary, "wx", before.mode & 0o777);
       try { await handle.writeFile(bytes); await handle.chmod(before.mode & 0o777); await handle.sync(); } finally { await handle.close(); }
       // Keep the final check and replacement in one host turn: dispatch cannot acquire a lease between them.
-      this.assertIdle(root.path);
+      this.assertIdle(root);
       const staged = readEditable(root.path, [...segments.slice(0, -1), parse(temporary).base]);
       if (staged.content !== content || (staged.mode & 0o777) !== (before.mode & 0o777)) throw conflict("O arquivo temporário mudou. O arquivo original foi preservado.");
       if (this.root(scope, directoryId).path !== root.path || readEditable(root.path, segments).revision !== input.revision) throw conflict("O arquivo ou a pasta mudou durante a edição. Seu rascunho foi mantido; copie-o e recarregue.");
@@ -295,8 +296,13 @@ export class TaskFileExplorer {
     }
   }
 
-  private assertIdle(rootPath: string): void {
-    const target = realpathSync.native(rootPath);
+  clearChanges(): void { this.#cache.clear(); }
+
+  private assertIdle(directory: ExplorerRoot): void {
+    if (directory.mode === "direct" && this.service.store.hasActivePublicationForDirectories([directory.directoryId])) {
+      throw conflict("Uma publicação ocupa esta pasta. Aguarde a conclusão antes de salvar.");
+    }
+    const target = realpathSync.native(directory.path);
     for (const task of this.service.listTasks().filter((item) => item.dispatchLease)) {
       for (const root of this.roots(task.id)) {
         let active: string;
@@ -304,6 +310,28 @@ export class TaskFileExplorer {
         if (within(target, active) || within(active, target)) throw conflict("Um agente está trabalhando neste diretório. Aguarde o turno terminar antes de salvar.");
       }
     }
+  }
+
+  async gitHistory(projectId: string, directoryId: string): Promise<ProjectGitHistory> {
+    const root = this.root({ projectId }, directoryId);
+    if (!root.isGitRepository) throw new Error("A pasta selecionada não é um repositório Git.");
+    const ref = await git(root.path, ["symbolic-ref", "--quiet", "HEAD"]);
+    if (!ref.ok && ref.exitCode !== 1) throw new Error("Não foi possível identificar a branch Git.");
+    const branch = ref.ok ? ref.stdout.trim().replace(/^refs\/heads\//, "") : null;
+    const log = await git(root.path, ["log", "-30", "--no-show-signature", "--encoding=UTF-8", "-z", "--format=%H%x00%s%x00%an%x00%aI", "HEAD", "--"]);
+    if (!log.ok) {
+      // A newly initialized repository has a symbolic HEAD but no corresponding ref yet.
+      if (branch && (await git(root.path, ["show-ref", "--verify", "--quiet", ref.stdout.trim()])).exitCode === 1) {
+        return { branch, commits: [] };
+      }
+      throw new Error("Não foi possível ler o histórico Git local.");
+    }
+    const fields = log.stdout.split("\0");
+    const commits: ProjectGitHistory["commits"] = [];
+    for (let i = 0; i + 3 < fields.length; i += 4) {
+      commits.push({ hash: fields[i]!, subject: fields[i + 1]!, author: fields[i + 2]!, date: fields[i + 3]! });
+    }
+    return { branch, commits };
   }
 
   private root(scope: ExplorerScope, directoryId: string): ExplorerRoot {
@@ -343,7 +371,7 @@ export class TaskFileExplorer {
       changes.push({ path, previousPath: null, kind: "untracked", additions: null, deletions: null });
     }
     changes.sort((left, right) => left.path.localeCompare(right.path));
-    return { root, changes, warnings: [] };
+    return { root: { ...root, base }, changes, warnings: [] };
   }
 }
 
@@ -505,11 +533,13 @@ export function parseNumstat(stdout: string): Map<string, { additions: number | 
 }
 function count(value: string | undefined): number | null { return value && /^\d+$/.test(value) ? Number(value) : null; }
 
-async function git(cwd: string, args: string[]): Promise<{ ok: boolean; stdout: string; timedOut: boolean }> {
+async function git(cwd: string, args: string[]) {
   try {
-    const result = await runProcess("git", ["-c", "core.quotepath=off", ...args], { cwd, timeoutMs: gitTimeoutMs, env: gitEnvironment(), maxOutputBytes: maxGitOutputBytes });
-    return { ok: result.exitCode === 0 && !result.timedOut, stdout: result.stdout, timedOut: result.timedOut };
-  } catch { return { ok: false, stdout: "", timedOut: false }; }
+    const env = { ...gitEnvironment(), GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" };
+    // Never discover an enclosing repository if this checkout's .git disappears.
+    const result = await runProcess("git", ["--git-dir=.git", "-c", "core.quotepath=off", ...args], { cwd, timeoutMs: gitTimeoutMs, env, maxOutputBytes: maxGitOutputBytes });
+    return { ok: result.exitCode === 0 && !result.timedOut, exitCode: result.exitCode, stdout: result.stdout, timedOut: result.timedOut };
+  } catch { return { ok: false, exitCode: null, stdout: "", timedOut: false }; }
 }
 
 function notFound(message: string): Error {

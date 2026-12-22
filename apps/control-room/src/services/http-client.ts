@@ -1,6 +1,6 @@
 import { readableProviderMessage } from "./run-messages.js";
 import { controlRoomInstanceHeader, controlRoomProtocolHeader, controlRoomProtocolVersion, type ControlRoomHostInfo } from "../../../../src/core/control-room-host.js";
-import type { HostConnection } from "./contracts.js";
+import type { CommitSuggestion, GitPreview, HostConnection, ProjectGitHistory } from "./contracts.js";
 import { isLiveExecution, terminalEventKinds, type Approval, type AcpProvider, type CodexConfig, type ProviderConfig, type ExecuteOptions, type EventStreamOptions, type ExecutionEvent, type ControlRoomClient, type ExecutionLimits, type OutboundActionInput, type TaskOutboundAction, type TaskPullRequest, type PullRequestRefresh, type ExplorerRoot, type ExplorerListing, type ExplorerChanges, type ExplorerFile, type ExplorerSearch, type ComparisonStart, type TaskTemplate, type Skill, type AgentProfile, type CatalogImportPreview, type CatalogImportResult, type TerminalEvent, type TerminalSession, ControlRoomSnapshot, CreateTaskInput, ExecutionDetail, ExecutionProvider, Project, ProviderStatus, RegisterProjectInput, Run, Task } from "./contracts.js";
 
 // VITE_CONTROL_ROOM_API points a second copy of the interface at another local host, such as a test database.
@@ -58,6 +58,8 @@ export function createHttpControlRoomClient(baseUrl = apiBase): ControlRoomClien
   };
   const conversation = (id: string) => `/conversations/${encodeURIComponent(id)}`;
   const areas = (id: string) => `/projects/${encodeURIComponent(id)}/areas`;
+  const git = <T>(id: string, operation: "suggest" | "preview" | "confirm", input: object) =>
+    request<T>(`/projects/${encodeURIComponent(id)}/git/${operation}`, { method: "POST", body: JSON.stringify(input) });
   const area = (scope: import("./contracts.js").AreaScope) => `${areas(scope.projectId)}/${encodeURIComponent(scope.areaId)}`;
   return {
     checkHost,
@@ -217,6 +219,10 @@ export function createHttpControlRoomClient(baseUrl = apiBase): ControlRoomClien
       }
       return exited;
     },
+    getProjectGitHistory(projectId, directoryId) { return request<ProjectGitHistory>(`/projects/${encodeURIComponent(projectId)}/git-history?${explorerQuery(directoryId)}`); },
+    suggestProjectCommit(projectId, input) { return git<CommitSuggestion>(projectId, "suggest", input); },
+    previewProjectGit(projectId, input) { return git<GitPreview>(projectId, "preview", input); },
+    confirmProjectGit(projectId, input) { return git<{ result: string }>(projectId, "confirm", input); },
     getProjectFileRoots(projectId) { return request<ExplorerRoot[]>(`/projects/${encodeURIComponent(projectId)}/files/roots`); },
     listProjectFiles(projectId, directoryId, path = "") { return request<ExplorerListing>(`/projects/${encodeURIComponent(projectId)}/files?${explorerQuery(directoryId, path)}`); },
     getProjectChanges(projectId, directoryId) { return request<ExplorerChanges>(`/projects/${encodeURIComponent(projectId)}/changes?${explorerQuery(directoryId)}`); },

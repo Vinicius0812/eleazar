@@ -22,6 +22,7 @@ import { resolveProposalChatReferences } from "./chat-references.js";
 import { getProjectBrief, saveProjectBrief } from "../core/project-brief.js";
 import { conversationModes, type ConversationEvent, type ConversationMode, type ConversationSpace } from "../core/conversations.js";
 import { ProjectAreas } from "./project-areas.js";
+import { ProjectGit } from "./project-git.js";
 import { areaTaskDiff } from "./area-task-review.js";
 import { controlRoomInstanceHeader, controlRoomProtocolHeader } from "../core/control-room-host.js";
 import { HostMaintenance } from "./host-maintenance.js";
@@ -33,6 +34,7 @@ const uiOrigins = new Set([
 
 /** A small, local JSON API intended for the future React Control Room UI. */
 export function createControlRoomServer(service: ControlRoomService, executor?: ControlRoomTaskExecutor, providers?: ProviderStatusService, actions?: OutboundActionService, pullRequests?: PullRequestService, explorer: TaskFileExplorer = new TaskFileExplorer(service), terminals?: ProjectTerminals, suggestions?: CommitSuggestionService, conversations?: ConversationService, host = new HostMaintenance()): Server {
+  const projectGit = new ProjectGit(service.store, explorer, suggestions);
   return createServer(async (request, response) => {
     try {
       assertSafeLocalRequest(request);
@@ -68,7 +70,7 @@ export function createControlRoomServer(service: ControlRoomService, executor?: 
       }
       await host.request(async () => {
         if (await routeConversations(conversations, executor, service, explorer, request, response)) return;
-        await route(service, executor, providers, actions, pullRequests, explorer, terminals, request, response, suggestions);
+        await route(service, executor, providers, actions, pullRequests, explorer, terminals, request, response, projectGit, suggestions);
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : "Erro interno.";
@@ -78,7 +80,7 @@ export function createControlRoomServer(service: ControlRoomService, executor?: 
   });
 }
 
-async function route(service: ControlRoomService, executor: ControlRoomTaskExecutor | undefined, providers: ProviderStatusService | undefined, actions: OutboundActionService | undefined, pullRequests: PullRequestService | undefined, explorer: TaskFileExplorer, terminals: ProjectTerminals | undefined, request: IncomingMessage, response: ServerResponse, suggestions?: CommitSuggestionService): Promise<void> {
+async function route(service: ControlRoomService, executor: ControlRoomTaskExecutor | undefined, providers: ProviderStatusService | undefined, actions: OutboundActionService | undefined, pullRequests: PullRequestService | undefined, explorer: TaskFileExplorer, terminals: ProjectTerminals | undefined, request: IncomingMessage, response: ServerResponse, projectGit: ProjectGit, suggestions?: CommitSuggestionService): Promise<void> {
   const method = request.method ?? "GET";
   const url = new URL(request.url ?? "/", "http://127.0.0.1");
   const review = /^\/api\/control-room\/tasks\/([^/]+)\/area-review\/([^/]+)\/([^/]+)$/.exec(url.pathname);
@@ -302,8 +304,19 @@ async function route(service: ControlRoomService, executor: ControlRoomTaskExecu
     response.end(icon.body);
     return;
   }
+  const projectGitMatch = /^\/api\/control-room\/projects\/([^/]+)\/git\/(suggest|preview|confirm)$/.exec(url.pathname);
+  if (method === "POST" && projectGitMatch?.[1]) {
+    const projectId = decodeURIComponent(projectGitMatch[1]);
+    const body = await readBody(request);
+    const directoryId = stringField(body, "directoryId");
+    if (projectGitMatch[2] === "confirm") return json(response, 200, await projectGit.confirm(projectId, directoryId, stringField(body, "id")));
+    const files = arrayOfStrings(body.files ?? [], "files");
+    if (projectGitMatch[2] === "suggest") return json(response, 200, await projectGit.suggest(projectId, directoryId, files, optionalString(body, "context")));
+    if (body.kind !== "commit" && body.kind !== "push") throw new Error("Escolha commit ou push.");
+    return json(response, 200, await projectGit.preview(projectId, directoryId, body.kind, files, optionalString(body, "title"), optionalString(body, "body")));
+  }
   // The same read-only explorer over the project's own folders.
-  const projectFilesMatch = /^\/api\/control-room\/projects\/([^/]+)\/(files\/roots|files\/content|files\/search|files|changes)$/.exec(url.pathname);
+  const projectFilesMatch = /^\/api\/control-room\/projects\/([^/]+)\/(files\/roots|files\/content|files\/search|files|changes|git-history)$/.exec(url.pathname);
   if (method === "POST" && projectFilesMatch?.[1] && projectFilesMatch[2] === "files/content") {
     const body = await readBody(request, maxPreviewBytes * 6 + 1_024);
     if (typeof body.content !== "string" || typeof body.path !== "string") throw new Error("Informe o caminho e o conteúdo do arquivo.");
@@ -314,6 +327,7 @@ async function route(service: ControlRoomService, executor: ControlRoomTaskExecu
     if (projectFilesMatch[2] === "files/roots") return json(response, 200, explorer.projectRoots(scope.projectId));
     const directoryId = url.searchParams.get("directoryId");
     if (!directoryId) throw new Error("Informe directoryId.");
+    if (projectFilesMatch[2] === "git-history") return json(response, 200, await explorer.gitHistory(scope.projectId, directoryId));
     const path = url.searchParams.get("path") ?? "";
     if (projectFilesMatch[2] === "files") return json(response, 200, await explorer.list(scope, directoryId, path));
     if (projectFilesMatch[2] === "changes") return json(response, 200, await explorer.changes(scope, directoryId));
