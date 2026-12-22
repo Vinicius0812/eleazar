@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -116,7 +117,7 @@ describe("ACP Control Room backend", () => {
     const claudeRunning = await service.dispatch(claudeTask.id, { selectedProvider: "claude", reason: "test", candidates: [], requestedActions: [] });
     const claudePrior = store.listExecutions(claudeTask.id)[0]!;
     service.setExecutionMetadata(claudePrior.id, claudeRunning.dispatchLease!, "acp", null, "claude-id");
-    service.recordAgentUpdate(claudePrior.id, claudeRunning.dispatchLease!, { sessionId: "claude-id", kind: "edit_policy", payload: { mode: "review", roots: project.directories.map((directory) => directory.path) } });
+    service.recordAgentUpdate(claudePrior.id, claudeRunning.dispatchLease!, { sessionId: "claude-id", kind: "edit_policy", payload: { mode: "review", roots: project.directories.map((directory) => realpathSync.native(directory.path)) } });
     service.finishProviderRun(claudeTask.id, claudeRunning.dispatchLease!, { provider: "claude", status: "success", response: "ok", durationMs: 1 });
     await executor.start(next.id, "claude", undefined, "claude-id");
     await vi.waitFor(() => expect(run).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "claude-id" }), "claude"));
