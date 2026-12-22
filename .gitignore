@@ -1,4 +1,6 @@
 node_modules/
+apps/desktop/stage/
+apps/desktop/release/
 dist/
 coverage/
 .eleazar/

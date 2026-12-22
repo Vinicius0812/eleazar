@@ -1,0 +1,43 @@
+{
+  "name": "eleazar-desktop",
+  "version": "0.1.0",
+  "productName": "Eleazar",
+  "private": true,
+  "description": "Eleazar Control Room",
+  "author": "Eleazar",
+  "main": "main.cjs",
+  "scripts": {
+    "build": "npm --prefix ../.. run build && npm --prefix ../control-room run build && npm run package",
+    "package": "node stage.mjs && electron-builder --win nsis --x64 --publish never",
+    "smoke": "node smoke.mjs"
+  },
+  "devDependencies": {
+    "@resvg/resvg-js": "2.6.2",
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "dev.eleazar.desktop",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "main.cjs"
+    ],
+    "afterPack": "./after-pack.cjs",
+    "npmRebuild": false,
+    "compression": "normal",
+    "win": {
+      "target": "nsis",
+      "icon": "stage/icon.png"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "allowElevation": false,
+      "packElevateHelper": false,
+      "runAfterFinish": false,
+      "artifactName": "Eleazar-Setup-${version}-x64.exe"
+    }
+  }
+}
