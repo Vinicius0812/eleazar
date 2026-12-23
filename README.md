@@ -11,6 +11,8 @@ O Eleazar roda na sua máquina e coordena provedores como **Codex**, **Claude Co
 
 ## Aplicativo para Windows x64
 
+Para um passo a passo voltado a analistas (gerar, distribuir, instalar, atualizar e desinstalar), veja o [guia de instalação do Eleazar desktop](docs/INSTALACAO.md).
+
 O instalador local `apps/desktop/release/Eleazar-Setup-0.1.0-x64.exe` instala o Eleazar só para o usuário atual. Abra **Eleazar** pelo menu Iniciar. O aplicativo inclui Node.js, SQLite e a interface do Control Room. As contas e ferramentas externas dos provedores continuam dependendo da sua configuração local. Esta compilação não tem assinatura digital.
 
 Feche outras instâncias do servidor de desenvolvimento antes de abrir o aplicativo. Ele usa as portas locais `4173` e `4317` e encerra o servidor ao sair. O banco, os backups e o arquivo opcional `providers.json` ficam em `%APPDATA%\Eleazar\.eleazar`. O instalador não importa o banco da pasta de desenvolvimento.

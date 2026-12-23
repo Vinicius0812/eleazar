@@ -1,0 +1,192 @@
+# Instalação do Eleazar desktop no Windows
+
+Este guia é para quem vai **usar** o Eleazar no dia a dia, sem trabalhar no código do projeto. Ele tem duas partes:
+
+1. [Gerar o instalador](#1-gerar-o-instalador-pessoa-responsável): feita uma vez, por uma pessoa responsável.
+2. [Instalar](#2-instalar-cada-analista): feita por cada analista, na própria máquina.
+
+O aplicativo funciona somente no **Windows x64**.
+
+---
+
+## 1. Gerar o instalador (pessoa responsável)
+
+### Pré-requisitos
+
+- Windows x64.
+- [Node.js](https://nodejs.org/) **x64**, versão **22.12 ou superior**, com npm.
+- Uma cópia do repositório do Eleazar.
+
+Confira a versão e a arquitetura do Node no PowerShell:
+
+```powershell
+node --version
+node -p "process.platform + ' ' + process.arch"
+```
+
+A segunda linha deve mostrar `win32 x64`. Com outra arquitetura, a geração do instalador para com a mensagem `Use Node para Windows x64.`
+
+### Comandos
+
+Na **raiz do repositório**, execute:
+
+```powershell
+npm ci
+npm ci --prefix apps/control-room
+npm ci --prefix apps/desktop
+npm --prefix apps/desktop run build
+npm --prefix apps/desktop run smoke   # opcional
+```
+
+- O `build` compila o núcleo e a interface, prepara o runtime (Node.js, SQLite e interface) e gera o instalador NSIS. O empacotamento usa `--publish never`: nada é enviado para fora da máquina.
+- O `smoke` é opcional. Ele abre uma cópia temporária do aplicativo em janela oculta, cria um projeto de exemplo e verifica o editor, sem chamar modelos e sem executar o instalador. As portas `4173` e `4317` precisam estar livres. Se der certo, a última linha é `Eleazar OK: interface isolada, API, SQLite temporário e editor Monaco.`
+
+### Arquivo gerado
+
+O instalador fica em:
+
+```text
+apps\desktop\release\Eleazar-Setup-0.1.0-x64.exe
+```
+
+O número no nome vem do campo `version` de `apps/desktop/package.json`.
+
+### Como distribuir internamente
+
+- Copie **somente** o arquivo `Eleazar-Setup-<versão>-x64.exe` para um local interno que os analistas acessem, como uma pasta de rede ou o drive da equipe. Os demais arquivos de `apps\desktop\release` não são necessários para instalar.
+- O executável **não tem assinatura digital**. Para que os analistas confirmem que receberam o arquivo correto, divulgue o hash junto com o instalador:
+
+  ```powershell
+  Get-FileHash .\apps\desktop\release\Eleazar-Setup-0.1.0-x64.exe -Algorithm SHA256
+  ```
+
+- Informe aos analistas a versão disponibilizada e o link para este guia.
+
+---
+
+## 2. Instalar (cada analista)
+
+### Passo 1: instale e entre em pelo menos um provedor
+
+O Eleazar não traz os agentes de IA. Ele usa os CLIs instalados na sua máquina e as contas em que você já entrou neles. O Eleazar não faz login por você nem copia credenciais.
+
+Instale e autentique **pelo menos um** dos provedores abaixo, seguindo as instruções oficiais de cada um:
+
+| Provedor | Programa | Como entrar na conta |
+| --- | --- | --- |
+| Codex | `codex` | `codex login` (conta ChatGPT) |
+| Claude Code | `claude` | `claude auth login` (conta Claude) |
+| Antigravity | `agy`, versão **1.5 ou superior** | Abra o `agy` uma vez e entre com a sua conta Google |
+
+Depois, abra um **novo** PowerShell e confira se o programa é encontrado:
+
+```powershell
+codex --version
+claude --version
+agy --version
+```
+
+Rode só a linha do provedor que você instalou. Se aparecer um número de versão, o programa está no `PATH` e o Eleazar conseguirá encontrá-lo. A confirmação do login é feita depois, dentro do aplicativo (veja o [Passo 5](#passo-5-confira-os-provedores-e-cadastre-seus-projetos)).
+
+> **Antigravity:** não use esse provedor em projetos dentro da pasta temporária do sistema. Veja a [limitação de permissões](control-room.md#turnos-worktrees-e-ações-de-saída).
+
+### Passo 2 (opcional): Git e GitHub CLI
+
+Necessários apenas se você quiser trabalhar com repositórios Git e abrir pull requests pelo painel.
+
+- Instale o [Git for Windows](https://git-scm.com/download/win). Em pastas que são repositórios Git, o Eleazar faz as tarefas numa cópia separada (*worktree*). O terminal do projeto também usa o bash do Git for Windows.
+- Instale o [GitHub CLI](https://cli.github.com/) e entre na sua conta:
+
+  ```powershell
+  gh auth login
+  gh auth status
+  ```
+
+  O `gh auth status` deve mostrar que você está conectado.
+
+Sem Git, o Eleazar trabalha normalmente em pastas comuns, alterando os arquivos originais.
+
+### Passo 3: execute o instalador
+
+1. Copie o `Eleazar-Setup-<versão>-x64.exe` do local indicado pela pessoa responsável. Se ela divulgou o hash, confira:
+
+   ```powershell
+   Get-FileHash .\Eleazar-Setup-0.1.0-x64.exe -Algorithm SHA256
+   ```
+
+2. Dê um duplo clique no arquivo.
+3. Como o executável não tem assinatura digital, o Windows pode mostrar o aviso **"O Windows protegeu o computador"** (SmartScreen). Clique em **Mais informações** e depois em **Executar assim mesmo**. Faça isso apenas com o arquivo recebido pelo canal interno.
+4. A instalação é de um clique: não há telas de opções. Ela termina sozinha e **não abre o aplicativo** ao final.
+
+A instalação é **só para o seu usuário do Windows** e **não exige permissão de administrador**. Cada analista instala na própria conta.
+
+### Passo 4: abra o Eleazar
+
+Abra o **menu Iniciar** e procure **Eleazar**.
+
+- O aplicativo inclui Node.js, SQLite e a interface do Control Room. Você não precisa instalar o Node.js.
+- Ele usa as portas locais `4173` e `4317`, acessíveis apenas na sua máquina. Feche outros servidores do Eleazar antes de abrir o aplicativo.
+- Só uma janela do Eleazar fica aberta por vez. Abrir de novo traz a janela existente para a frente.
+- Ao fechar a janela, o servidor local também é encerrado.
+
+### Passo 5: confira os provedores e cadastre seus projetos
+
+Seus dados (banco, backups e o arquivo opcional `providers.json`) ficam em:
+
+```text
+%APPDATA%\Eleazar\.eleazar
+```
+
+Na primeira abertura essa pasta começa vazia. O instalador não importa dados de outra instalação do Eleazar, então você precisa cadastrar seus projetos:
+
+1. Em **Configurações → Provedores**, confira se o provedor que você instalou aparece como disponível. Use **Verificar conexão** para confirmar o login. Se faltar entrar, o cartão mostra o comando de login.
+2. Em **Projetos**, cadastre cada projeto e as pastas em que quer trabalhar. Use o caminho completo, por exemplo `C:\Projetos\meu-projeto`.
+3. Crie uma tarefa pequena para testar. Revise sempre a resposta e os arquivos alterados antes de publicar qualquer mudança.
+
+> **Local não significa offline:** executar uma tarefa envia o pedido e o contexto necessário ao provedor escolhido. Não inclua senhas nem conteúdo que você não pode compartilhar.
+
+### Como atualizar
+
+1. Feche o Eleazar.
+2. Baixe o novo `Eleazar-Setup-<versão>-x64.exe` disponibilizado internamente.
+3. Execute-o como na primeira instalação, passando pelo aviso do SmartScreen se ele aparecer.
+
+O aplicativo não se atualiza sozinho. Seus dados em `%APPDATA%\Eleazar\.eleazar` ficam fora da pasta do programa. Antes de atualizar, você pode criar uma cópia em **Configurações → Sistema → Dados e backup → Criar backup local**.
+
+### Como desinstalar
+
+1. Feche o Eleazar.
+2. Abra **Configurações do Windows → Aplicativos → Aplicativos instalados**.
+3. Localize **Eleazar**, clique em **⋯** e escolha **Desinstalar**.
+
+A pasta `%APPDATA%\Eleazar` fica fora da pasta do programa. Se quiser apagar também os projetos cadastrados, o histórico e os backups, confira se ela ainda existe depois da desinstalação e apague-a manualmente. Os CLIs dos provedores, o Git e o GitHub CLI não são removidos.
+
+---
+
+## Problemas comuns
+
+### Provedor não encontrado ou sem login
+
+- Abra um novo PowerShell e rode `codex --version`, `claude --version` ou `agy --version`. Se o comando não for reconhecido, reinstale o CLI ou corrija o `PATH`.
+- O Eleazar lê o `PATH` quando é aberto. Depois de instalar um CLI, **feche e abra o Eleazar de novo**.
+- Se o CLI estiver instalado num local fora do `PATH`, informe o caminho completo do executável em **Configurações → Provedores → Ajustes**.
+- Para o Antigravity, confirme que o `agy --version` mostra 1.5 ou superior.
+- Se o provedor aparecer sem login, rode o comando de login da tabela do [Passo 1](#passo-1-instale-e-entre-em-pelo-menos-um-provedor) e use **Verificar conexão**.
+
+### Aviso do SmartScreen
+
+O aviso aparece porque o executável não tem assinatura digital. Clique em **Mais informações → Executar assim mesmo**. Se o botão não aparecer, uma política da empresa pode estar bloqueando executáveis sem assinatura: procure a equipe de TI. Em caso de dúvida sobre a origem do arquivo, compare o hash SHA256 com o divulgado pela pessoa responsável.
+
+### O aplicativo não abre: "Não foi possível manter o painel local aberto"
+
+As portas `4173` e `4317` estão ocupadas, geralmente por um `npm run control-room` ou outra instância do Eleazar, ou não há permissão para gravar em `%APPDATA%\Eleazar`. Feche o outro processo e abra o Eleazar de novo.
+
+### Falha do better-sqlite3 durante o build (pessoa responsável)
+
+Ao final da preparação, o build carrega o `better-sqlite3` com o mesmo Node usado no comando. Ele falha se o módulo nativo foi instalado com outra versão ou arquitetura do Node. Para corrigir:
+
+1. Confirme que `node -p "process.platform + ' ' + process.arch"` mostra `win32 x64` e que a versão é 22.12 ou superior.
+2. Reinstale as dependências da raiz **com esse mesmo Node**: `npm ci`.
+3. Rode de novo `npm --prefix apps/desktop run build`.
+
+Se você trocou de versão do Node (por exemplo, com um gerenciador de versões), repita o `npm ci` depois da troca. O empacotamento não recompila módulos nativos para o Electron. O backend roda com o Node copiado para dentro do aplicativo.
