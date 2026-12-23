@@ -3,6 +3,7 @@ import { existsSync, statSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 
 import { classifyTask } from "./router.js";
+import { recordedAutonomy } from "./autonomy.js";
 import { providerOutput, summarizeProviderResult } from "./provider-result.js";
 import {
   assertSafeTaskActions,
@@ -573,7 +574,11 @@ function visibleAgentPayload(update: AgentUpdate): Record<string, unknown> | nul
   if (update.kind === "edit_policy" || update.kind === "permission_auto_decision") {
     if (value.mode !== "scope" && value.mode !== "review") return null;
     const paths = (raw: unknown) => Array.isArray(raw) ? raw.slice(0, 20).filter((path): path is string => typeof path === "string" && path.length <= 500) : [];
-    if (update.kind === "edit_policy") return { mode: value.mode, roots: Array.isArray(value.roots) ? value.roots.filter((root): root is string => typeof root === "string" && root.length <= 4_096) : [], scopeExpansion: false };
+    if (update.kind === "edit_policy") {
+      const autonomy = recordedAutonomy(value.autonomy);
+      return { mode: value.mode, roots: Array.isArray(value.roots) ? value.roots.filter((root): root is string => typeof root === "string" && root.length <= 4_096) : [],
+        scopeExpansion: false, ...(autonomy ? { autonomy } : {}) };
+    }
     if (value.decision !== "approved" && value.decision !== "denied") return null;
     return { mode: value.mode, decision: value.decision, locations: paths(value.locations),
       toolCallId: typeof value.toolCallId === "string" ? value.toolCallId.slice(0, 200) : "",

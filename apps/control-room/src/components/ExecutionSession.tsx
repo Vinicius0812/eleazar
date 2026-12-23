@@ -1,5 +1,6 @@
 import { Ban, MessageSquare, ShieldQuestion, Terminal } from "lucide-react";
 
+import { AutonomySummary, recordedPolicy } from "./AutonomySummary.js";
 import { AgentConversation } from "./AgentConversation.js";
 import { AutomaticEditHistory } from "./AutomaticEditHistory.js";
 import { AgentMarkdown } from "./AgentMarkdown.js";
@@ -49,6 +50,7 @@ export function ExecutionSession({ client, executionId, showRequest = true, show
   const preparing = active && execution.status === "planned" && !session.events.some((event) => event.kind === "started");
   const queued = preparing && task.waitingForSlot;
   const editPolicy = session.events.filter((event) => event.kind === "edit_policy").at(-1)?.payload;
+  const autonomy = recordedPolicy(editPolicy?.autonomy);
   const hasEvents = session.events.some((event) => event.kind !== "started");
   // Persisted fallback for runs without streamed text (legacy history or a reload). For a failed or
   // cancelled run it is kept as partial output, unless it merely repeats the reason shown above.
@@ -80,9 +82,11 @@ export function ExecutionSession({ client, executionId, showRequest = true, show
           </button>
         )}
       </div>
+      {autonomy && <AutonomySummary policy={autonomy} review={editPolicy?.mode === "review"} />}
       {editPolicy && <details className="edit-policy-summary">
-        <summary>Aprovar edições: {editPolicy.mode === "scope" ? "Automático" : "Uma a uma"} · só nesta rodada</summary>
-        <p>A próxima rodada volta ao padrão. Pastas em que o agente pode editar:</p>
+        <summary>{autonomy ? editPolicy.mode === "review" ? "Revisão adicional nesta rodada" : "Regras do perfil nesta rodada"
+          : "Aprovar edições: " + (editPolicy.mode === "scope" ? "Automático" : "Uma a uma") + " · só nesta rodada"}</summary>
+        <p>{autonomy ? "Pastas da rodada sujeitas ao perfil" : "A próxima rodada volta ao padrão. Pastas em que o agente pode editar:"}</p>
         <ul>{(Array.isArray(editPolicy.roots) ? editPolicy.roots : []).filter((root): root is string => typeof root === "string").map((root) => <li key={root}><code>{root}</code></li>)}</ul>
       </details>}
       {outcome && showOutcome && (

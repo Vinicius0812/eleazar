@@ -44,6 +44,15 @@ describe("Edit policy controls", () => {
     expect(selectValue(screen.getByRole("combobox"))).toBe("scope");
   });
 
+  it("explains that a profile starts a fresh follow-up session and still controls edits", async () => {
+    const user = userEvent.setup();
+    render(<TaskFollowUp busy={false} resumesSession onSend={vi.fn()} policy={{ profile: "automatic", rules: { read: "allow", create: "allow", edit: "allow" }, paths: [] }} />);
+    expect(screen.getByText(/sessão nova, com as permissões atuais/)).toBeInTheDocument();
+    expect(screen.getByText(/As regras do perfil definem quando pedir aprovação/)).toBeInTheDocument();
+    await chooseOption(user, screen.getByRole("combobox", { name: "Aprovar edições" }), "review");
+    expect(screen.getByText(/Criações e edições permitidas também exigem aprovação/)).toBeInTheDocument();
+  });
+
   it("groups automatic decisions by file with replay deduplication and leaves manual events separate", async () => {
     const repeated = event(1, "C:\\P\\a.ts");
     const events = [repeated, repeated, event(2, "c:/p/a.ts"), event(3, "C:\\P\\a.ts", "denied"), event(4, "C:\\P\\b.ts"), { ...event(5, "C:\\P\\a.ts"), kind: "permission_resolved" }];

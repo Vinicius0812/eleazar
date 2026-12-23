@@ -1,6 +1,7 @@
 import { lstatSync, realpathSync } from "node:fs";
 import { isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import type { EditPolicy, ScopedEditDecision } from "../core/contracts.js";
+import type { EffectiveAutonomy } from "../core/autonomy.js";
 
 interface EditTool { name?: string | null; kind?: string | null; rawInput?: unknown; _meta?: unknown; locations?: Array<{ path: string }> | null; }
 const protectedNames = new Set([".git", ".eleazar", ".ssh", ".aws", ".azure", ".gnupg", ".kube", ".codex", ".claude", ".agents", ".npmrc", ".netrc", "_netrc", "credentials", "credentials.json", "id_rsa", "id_ed25519"]);
@@ -36,6 +37,10 @@ function canonical(path: string, allowMissing: boolean): string {
 
 /** Area reads are individually approved by the host, not just by the provider's working directory. */
 export function claudeAreaReadDecision(tool: EditTool, root: string): ScopedEditDecision {
+  return readDecision(tool, [root], true);
+}
+
+function readDecision(tool: EditTool, roots: readonly string[], area: boolean): ScopedEditDecision {
   const deny = (): ScopedEditDecision => ({ decision: "deny", reason: "Leitura sem arquivo local verificável na Área.", locations: [] });
   if (tool.name !== "Read" || tool.kind !== "read" || tool._meta && (typeof tool._meta !== "object" || Object.keys(tool._meta).length) ||
     !tool.rawInput || typeof tool.rawInput !== "object" || Array.isArray(tool.rawInput)) return deny();
@@ -45,11 +50,60 @@ export function claudeAreaReadDecision(tool: EditTool, root: string): ScopedEdit
     !tool.locations?.length || tool.locations.length > 20) return deny();
   try {
     const target = canonical(path, false);
-    const base = canonical(root, false);
-    if (!contained(base, target) || relative(base, target).split(sep).some(areaPart) ||
+    const bases = area ? roots.map(root => canonical(root, false)) : roots;
+    if (!bases.some(root => contained(root, target) && !relative(root, target).split(sep).some(area ? areaPart : protectedPart)) ||
       !lstatSync(target).isFile() || tool.locations.some((location) => canonical(location.path, false) !== target)) return deny();
     return { decision: "approve", reason: "Leitura verificada na Área.", locations: [target] };
   } catch { return deny(); }
+}
+
+/** The identity is checked after a human decision, never sent to the audit log. */
+export function claudeAutonomyDecision(tool: EditTool, roots: readonly string[], policy: EditPolicy,
+  autonomy: EffectiveAutonomy, managedRoots: readonly string[] = []): ScopedEditDecision & { identity?: string } {
+  const deny = (reason: string): ScopedEditDecision => ({ decision: "deny", reason, locations: [] });
+  try {
+    if (policy !== "scope" && policy !== "review" || !["supervised", "automatic", "advanced"].includes(autonomy.profile) ||
+      !Array.isArray(autonomy.paths) || tool._meta != null && (typeof tool._meta !== "object" || Array.isArray(tool._meta) || Object.keys(tool._meta).length)) {
+      return deny("Perfil ou metadados incompatíveis.");
+    }
+    const allowed = checkedRoots(roots, managedRoots);
+    const verified = tool.name === "Read" ? readDecision(tool, allowed, false) : claudeEditDecision(tool, roots, policy, managedRoots);
+    const path = verified.locations[0];
+    if (!path || verified.decision === "deny") return verified;
+    const info = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+    if (info ? !info.isFile() || info.nlink !== 1n : tool.name !== "Write") return deny("Arquivo não verificável.");
+    const action = tool.name === "Read" ? "read" : info ? "edit" : "create";
+    const rule = autonomy.rules[action];
+    if (rule !== "allow" && rule !== "ask") return deny("Operação bloqueada pelo perfil de autonomia.");
+    let review = verified.decision === "manual" || rule === "ask";
+    const fold = (value: string) => process.platform === "win32" ? value.normalize("NFC").toLowerCase() : value.normalize("NFC");
+    // A nested root cannot hide a restriction on another applicable root.
+    const relatives = allowed.filter(base => contained(base, path)).map(base => fold(relative(base, path).split(sep).join("/")));
+    for (const entry of autonomy.paths) {
+      if (!entry.path || entry.path.includes("\\") || entry.path.split("/").some(part => !part || part === "." || part === "..") ||
+        !["deny", "read-only", "review"].includes(entry.access)) return deny("Regra de caminho inválida.");
+      const prefix = fold(entry.path);
+      if (!relatives.some(item => item === prefix || item.startsWith(prefix + "/"))) continue;
+      if (entry.access === "deny" || action !== "read" && entry.access === "read-only") return deny("Operação bloqueada por regra de caminho.");
+      if (action !== "read" && entry.access === "review") review = true;
+    }
+    const identity = info ? [action, info.dev, info.ino, info.ctimeNs, info.size].join(":") : action;
+    return { decision: review ? "manual" : "approve", locations: [path], identity,
+      reason: review ? "A operação exige revisão." : "Operação permitida pelo perfil de autonomia." };
+  } catch { return deny("Perfil ou caminho não verificável."); }
+}
+
+function checkedRoots(roots: readonly string[], managedRoots: readonly string[]): string[] {
+  const allowed = roots.map((root) => canonical(root, false));
+  const managed = managedRoots.map((root) => canonical(root, false));
+  for (const root of allowed) {
+    // A narrower scope in a host-provisioned worktree still excludes protected descendants.
+    const worktree = managed.find((candidate) => contained(candidate, root) &&
+      !relative(candidate, root).split(sep).some(protectedPart));
+    if (!lstatSync(root).isDirectory() || checkedParts(root).some((part) =>
+      protectedPart(part) && !(part.toLowerCase() === ".eleazar" && worktree))) throw Error("Raiz protegida.");
+  }
+  return allowed;
 }
 
 /** Only the pinned Claude Edit/Write shapes are eligible, never a title that happens to say Edit. */
@@ -70,16 +124,7 @@ export function claudeEditDecision(tool: EditTool, roots: readonly string[], pol
   if (tool.name === "Write" && (!texts.length || texts.some((value) => typeof value !== "string" || value !== texts[0]))) return deny("Formato Write inválido ou divergente.");
   if (!tool.locations?.length || tool.locations.length > 20) return deny("Edição sem localização verificável.");
   try {
-    const allowed = roots.map((root) => canonical(root, false));
-    const managed = managedRoots.map((root) => canonical(root, false));
-    if (allowed.some((root) => {
-      if (!lstatSync(root).isDirectory()) return true;
-      // The host can bind a narrower scope inside a provisioned worktree without
-      // granting that whole worktree or accepting protected descendants as roots.
-      const worktree = managed.find((candidate) => contained(candidate, root) &&
-        !relative(candidate, root).split(sep).some(protectedPart));
-      return checkedParts(root).some((part) => protectedPart(part) && !(part.toLowerCase() === ".eleazar" && worktree));
-    })) return deny("Raiz protegida não autorizada pelo host.");
+    const allowed = checkedRoots(roots, managedRoots);
     const target = canonical(path, tool.name === "Write");
     const root = allowed.find((root) => contained(root, target) && !relative(root, target).split(sep).some(area ? areaPart : protectedPart));
     if (!root || tool.locations.some((location) => canonical(location.path, tool.name === "Write") !== target)) return deny("Localizações divergentes, protegidas ou fora do escopo.");

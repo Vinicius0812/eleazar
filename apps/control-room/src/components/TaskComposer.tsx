@@ -2,7 +2,9 @@ import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 
 import { BookmarkPlus, FolderGit2, Play, Trash2, X } from "lucide-react";
 
 import { isTaskPurpose, operationChoice, supportsPurpose, taskDefaultLabel, taskPurposes, usePurposeDefaults } from "../services/purpose-defaults.js";
+import { autonomyConflict, useAutonomy } from "../services/autonomy.js";
 import type { ControlRoomClient, AgentProfile, CreateTaskInput, Priority, Project, ProviderStatus, Skill, TaskExecuteRequest, TaskTemplate, TaskTemplateInput } from "../services/contracts.js";
+import { AutonomySummary } from "./AutonomySummary.js";
 import { Select } from "./Select.js";
 
 export function TaskComposer({ client, projects, initialProjectId, busy, error, onSubmit, onRegisterProject, agents = [], onCompare, templates = [], onSaveTemplate, onDeleteTemplate, agentProfiles = [], skills = [], providers = [], loadModels, draft }: {
@@ -43,6 +45,8 @@ export function TaskComposer({ client, projects, initialProjectId, busy, error, 
   const additional = project?.directories.filter((directory) => directory.id !== target?.id) ?? [];
   const [compare, setCompare] = useState(false);
   const defaults = usePurposeDefaults(client, project?.id);
+  const autonomy = useAutonomy(client, project?.id);
+  const policy = autonomy?.data?.effective;
   const [taskKind, setTaskKind] = useState("auto");
   const [templateId, setTemplateId] = useState("");
   const [agentProfileId, setAgentProfileId] = useState("");
@@ -120,6 +124,10 @@ export function TaskComposer({ client, projects, initialProjectId, busy, error, 
   const [runModel, setRunModel] = useState("");
   const [models, setModels] = useState<{ key: string; items: Array<{ id: string; name: string }> } | null>(null);
   const chosenProvider = runnable.find((item) => item.provider === runProvider);
+  const inheritedProvider = chosenAgent?.provider ?? (isTaskPurpose(taskKind) ? (defaults?.data?.project[taskKind] ?? defaults?.data?.global[taskKind])?.provider : undefined);
+  const runConflict = policy ? autonomyConflict(providers, runProvider || inheritedProvider) : "";
+  const compareConflict = policy && comparing && rivals.some((id) => !providers.some((item) => item.provider === id && item.supportsAutonomy))
+    ? "A comparação exige dois provedores compatíveis com o perfil." : "";
   const exhausted = providers.filter((item) => item.usage?.quota?.state === "exhausted" && (comparing ? rivals.includes(item.provider) : item.provider === (!runProvider ? chosenAgent?.provider : runProvider)));
   const modelKey = chosenProvider?.transport === "acp" && target ? `${chosenProvider.provider}:${target.id}` : "";
   useEffect(() => {
@@ -154,6 +162,7 @@ export function TaskComposer({ client, projects, initialProjectId, busy, error, 
     if (input.directoryIds.length > 1) input.scopeConfirmed = true;
     const saveOnly = queueOnly.current;
     queueOnly.current = false;
+    if (!saveOnly && (runConflict || compareConflict)) return;
     if (comparing && onCompare) onCompare({ ...input, directoryIds: [target.id] }, rivals);
     else onSubmit(input, saveOnly ? null : { ...operationChoice(runProvider), ...(runModel && modelChoices.some((item) => item.id === runModel) ? { model: runModel } : {}) });
   }
@@ -263,7 +272,7 @@ export function TaskComposer({ client, projects, initialProjectId, busy, error, 
                 {directory.name}
               </label>
             ))}
-            <small>As pastas marcadas aqui já valem como a sua confirmação: o agente pode alterar todas.</small>
+            <small>{policy ? "As pastas marcadas definem o escopo da tarefa. O perfil ainda controla o acesso a cada arquivo." : "As pastas marcadas aqui já valem como a sua confirmação: o agente pode alterar todas."}</small>
           </fieldset>
         )}
         {comparable && (
@@ -309,17 +318,18 @@ export function TaskComposer({ client, projects, initialProjectId, busy, error, 
         </button>
       ))}
       <div className="composer-footer">
+        <AutonomySummary policy={policy} providers={runnable} error={autonomy?.error} conflict={comparing ? compareConflict : runConflict} />
         {exhausted.length > 0 && <small role="alert">{exhausted.map((item) => item.label).join(", ")}: cota esgotada. A execução será recusada enquanto a cota estiver esgotada.</small>}
         <small><kbd>Ctrl</kbd> + <kbd>Enter</kbd> {comparing ? "cria" : "cria e executa"}.</small>
         {!comparing && <div className="composer-run" role="group" aria-label="Quem executa">
           <Select aria-label="Provedor que executa" size="compact" value={runProvider} disabled={busy} onChange={(value) => { setRunProvider(value); setRunModel(""); }}
-            options={[{ value: "", label: "Usar padrão", description: inherited }, { value: "auto", label: "Automático" }, ...runnable.map((item) => ({ value: item.provider, label: `${item.label}${!item.available ? " (não encontrado)" : item.authenticated === false ? " (falta entrar)" : ""}`, disabled: !item.available || item.authenticated === false }))]} />
+            options={[{ value: "", label: "Usar padrão", description: inherited }, { value: "auto", label: "Automático" }, ...runnable.map((item) => ({ value: item.provider, label: `${item.label}${policy && !item.supportsAutonomy ? " (incompatível)" : !item.available ? " (não encontrado)" : item.authenticated === false ? " (falta entrar)" : ""}`, disabled: (Boolean(policy) && !item.supportsAutonomy) || !item.available || item.authenticated === false }))]} />
           {!runProvider && <small>{inherited}</small>}
           {modelChoices.length > 0 && <Select aria-label="Modelo" size="compact" value={runModel} disabled={busy} onChange={setRunModel} searchable={modelChoices.length > 8}
             options={[{ value: "", label: "Modelo padrão" }, ...modelChoices.map((model) => ({ value: model.id, label: model.name }))]} />}
         </div>}
         {!comparing && <button type="submit" className="secondary" disabled={busy || !target} onClick={() => { queueOnly.current = true; window.setTimeout(() => { queueOnly.current = false; }, 0); }}>Só salvar na fila</button>}
-        <button className="primary" disabled={busy || !target || (comparing && rivals[0] === rivals[1])}><Play size={16} aria-hidden="true" /> {busy ? "Criando…" : comparing ? "Criar e comparar" : "Criar e executar"}</button>
+        <button className="primary" disabled={busy || !target || Boolean(runConflict || compareConflict) || (comparing && rivals[0] === rivals[1])}><Play size={16} aria-hidden="true" /> {busy ? "Criando…" : comparing ? "Criar e comparar" : "Criar e executar"}</button>
       </div>
     </form>
   );

@@ -27,6 +27,7 @@ export class Orchestrator {
     const route = await this.#router.route({
       prompt: request.prompt,
       ...(request.tools === "deny" ? { requireToolDenial: true } : {}),
+      ...(request.autonomy ? { requireAutonomy: true } : {}),
       ...(preferredProvider ? { preferredProvider } : {}),
       ...(request.taskKind ? { taskKind: request.taskKind } : {})
     });
@@ -38,6 +39,7 @@ export class Orchestrator {
     if (request.assertAreaScope && this.registry.get(route.selected)?.descriptor.areaExecution !== true) {
       throw new Error("O provedor não oferece o escopo exigido pela Área.");
     }
+    request.assertCurrentPolicy?.();
     return {
       route,
       result: await this.registry.get(route.selected)!.adapter.run({ ...request, taskKind: route.taskKind })

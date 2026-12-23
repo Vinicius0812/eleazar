@@ -1723,6 +1723,8 @@ function client(): ControlRoomClient {
     getProjectGitHistory: async () => ({ branch: "main", commits: [] }),
     suggestProjectCommit: async () => { throw new Error("unused"); },
     suggestFileEdit: async () => { throw new Error("unused"); },
+    getAutonomy: async () => ({ global: null, project: null, effective: null }),
+    saveAutonomy: async () => ({ global: null, project: null, effective: null }),
     getPurposeDefaults: async () => ({ global: {}, project: {} }),
     savePurposeDefaults: async (defaults, id) => id ? { global: {}, project: defaults } : { global: defaults, project: {} },
     previewProjectGit: async () => { throw new Error("unused"); },

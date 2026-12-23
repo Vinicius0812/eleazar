@@ -1,7 +1,8 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { AutonomySettings } from "./AutonomySettings.js";
 import { PurposeSettings } from "./PurposeSettings.js";
 import type { ControlRoomClient, ExecutionLimits, Project, ProviderStatus } from "../services/contracts.js";
-import { Activity, Bell, BellOff, BookOpen, Bot, Database, Gauge, Keyboard, Monitor, Moon, PlugZap, Sun } from "lucide-react";
+import { Activity, ShieldCheck, Bell, BellOff, BookOpen, Bot, Database, Gauge, Keyboard, Monitor, Moon, PlugZap, Sun } from "lucide-react";
 import { InterfaceQuestionnaire, type InterfacePreference } from "./InterfaceProfile.js";
 import { Select } from "./Select.js";
 import { startupOptions, type StartupPage } from "../services/startup.js";
@@ -18,7 +19,9 @@ const settingsGroups = [
     { id: "agents", label: "Agentes", href: "#/agents", icon: Bot },
     { id: "skills", label: "Skills", href: "#/skills", icon: BookOpen },
   ] },
-  { label: "Execução", entries: [{ id: "limits", label: "Limites de execução", href: "#/settings/limits", icon: Gauge }] },
+  { label: "Execução", entries: [
+    { id: "autonomy", label: "Autonomia e permissões", href: "#/settings/autonomy", icon: ShieldCheck },
+    { id: "limits", label: "Limites de execução", href: "#/settings/limits", icon: Gauge }] },
   { label: "Sistema", entries: [
     { id: "diagnostics", label: "Diagnóstico", href: "#/settings/diagnostics", icon: Activity },
     { id: "data", label: "Dados e backup", href: "#/settings/data", icon: Database },
@@ -61,6 +64,7 @@ export function SettingsPage({ current, client, projects, providers, notificatio
   diagnostics?: ReactNode;
 }) {
   switch (current) {
+    case "autonomy": return <AutonomySettings client={client} projects={projects} providers={providers} />;
     case "ai": return <PurposeSettings client={client} projects={projects} providers={providers} />;
     case "limits": return <ExecutionLimitSettings client={client} providers={providers} />;
     case "diagnostics":

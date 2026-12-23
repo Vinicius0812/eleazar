@@ -7,6 +7,7 @@ import { dirname, isAbsolute, relative, resolve } from "node:path";
 import * as acp from "@agentclientprotocol/sdk";
 
 import { gitEnvironment } from "../core/git-environment.js";
+import { recordedAutonomy, type EffectiveAutonomy } from "../core/autonomy.js";
 import { terminateProcessTree } from "./process-tree.js";
 import type { AgentRunRequest, AgentRunResult, EditPolicy, ProviderName, ScopedEditDecision, TokenUsage } from "../core/contracts.js";
 
@@ -69,6 +70,8 @@ export class AcpClient {
     sessionMeta?: (request: AgentRunRequest) => Record<string, unknown>;
     strictFileScope?: boolean;
     supportsToolDenial?: boolean;
+    autonomyDecision?: (tool: acp.ToolCallUpdate, roots: readonly string[], policy: EditPolicy, autonomy: EffectiveAutonomy,
+      managedRoots?: readonly string[]) => ScopedEditDecision & { identity?: string };
     areaReadDecision?: (tool: acp.ToolCallUpdate, root: string) => ScopedEditDecision;
     editDecision?: (tool: acp.ToolCallUpdate, roots: readonly string[], policy: EditPolicy, managedRoots?: readonly string[], area?: boolean) => ScopedEditDecision;
   }) {}
@@ -93,6 +96,15 @@ export class AcpClient {
   }
 
   async run(request: AgentRunRequest): Promise<AgentRunResult> {
+    if (request.autonomy !== undefined) {
+      const autonomy = recordedAutonomy(request.autonomy);
+      if (!autonomy || !this.deps.autonomyDecision || !this.deps.editDecision || request.assertAreaScope || request.tools ||
+        request.sessionId !== undefined || (request.editPolicy !== "scope" && request.editPolicy !== "review")) {
+        return { provider: this.provider, status: "error", response: "", durationMs: 0, error: "Sessão incompatível com a política de autonomia." };
+      }
+      request = { ...request, autonomy, ...(request.additionalDirectories ? { additionalDirectories: [...request.additionalDirectories] } : {}),
+        ...(request.managedWorktreeRoots ? { managedWorktreeRoots: [...request.managedWorktreeRoots] } : {}) };
+    }
     if (request.assertAreaScope && (!this.deps.areaReadDecision || !this.deps.editDecision || !request.editPolicy ||
       request.tools || request.images?.length || request.additionalDirectories?.length || request.sessionId)) {
       return { provider: this.provider, status: "error", response: "", durationMs: 0, error: "Sessão incompatível com o escopo de Área." };
@@ -165,11 +177,17 @@ export class AcpClient {
         }
       }, (notification) => {
         const incomingKind: string = notification.update.sessionUpdate;
-        if (incomingKind === "edit_policy" || incomingKind === "permission_auto_decision" || incomingKind === "area_scope") return;
+        if (incomingKind === "edit_policy" || incomingKind === "permission_auto_decision" || incomingKind === "area_scope" || incomingKind === "autonomy_policy") return;
         // Configuration updates always feed the mode confirmation; nothing else counts outside the turn.
         modeOptions = configOptionsUpdate(notification) ?? modeOptions;
         if (!turn.active) return;
         if (notification.update.sessionUpdate === "tool_call") response.toolCall();
+        if (request.autonomy && (notification.update.sessionUpdate === "tool_call" || notification.update.sessionUpdate === "tool_call_update")) {
+          const { toolCallId, name, kind, status } = notification.update;
+          const title = name === "Read" || name === "Write" || name === "Edit" ? name : "Ferramenta";
+          request.onUpdate?.({ sessionId: notification.sessionId, kind: incomingKind, payload: { toolCallId, title, name: title, kind, status } });
+          return;
+        }
         if (notification.update.sessionUpdate === "agent_message_chunk" && notification.update.content.type === "text") {
           response.append(notification.update.content.text, notification.update.messageId ?? null);
         }
@@ -237,6 +255,49 @@ export class AcpClient {
         const rawLocations = (params.toolCall.locations ?? []).map((item) => ({ path: typeof item?.path === "string" ? localPath(item.path) : "" }));
         const locations = rawLocations.slice(0, 20).map((item) => item.path.slice(0, 500));
         const roots = [request.cwd, ...(request.additionalDirectories ?? [])];
+        if (request.autonomy && request.editPolicy && this.deps.autonomyDecision) {
+          if (params.sessionId !== activeSession) return cancelled;
+          const { toolCall, sessionId } = params;
+          const { editPolicy, autonomy, managedWorktreeRoots } = request;
+          const check = () => this.deps.autonomyDecision!(toolCall, roots, editPolicy, autonomy, managedWorktreeRoots);
+          const verified = check();
+          const once = options.filter(option => option.kind === "allow_once");
+          const safe = once.length === 1 && new Set(options.map(option => option.id)).size === options.length &&
+            options.every(option => option.id.length > 0 && option.id.length <= 200) &&
+            !permissionRequiresElevation(toolCall, locations, roots);
+          const name = ["Read", "Edit", "Write"].find(value => value === toolCall.name) ?? "Ferramenta não elegível";
+          const action = verified.identity?.split(":", 1)[0];
+          const title = action === "read" ? "Ler arquivo" : action === "create" ? "Criar arquivo" : "Alterar arquivo";
+          const audit = (approved: boolean, reason: string) => request.onUpdate?.({ sessionId, kind: "permission_auto_decision",
+            payload: { toolCallId: toolCall.toolCallId, toolName: name, locations: [...verified.locations], mode: editPolicy,
+              decision: approved ? "approved" : "denied", optionId: approved ? once[0]!.id : null, reason } });
+          if (!safe || verified.decision === "deny" || !verified.identity) {
+            audit(false, safe ? verified.reason : "Solicitação sem opção temporária segura ou fora do escopo.");
+            return cancelled;
+          }
+          if (verified.decision === "manual") {
+            const reject = options.find(item => item.kind === "reject_once");
+            let rejectIndex = 0;
+            while (options.some(item => item.id === `eleazar:reject_once:${rejectIndex}`)) rejectIndex += 1;
+            const localRejectId = `eleazar:reject_once:${rejectIndex}`;
+            const fallbackReject = reject ? [] : [{ id: localRejectId, kind: "reject_once" as const, name: "Recusar" }];
+            const choice = await request.onPermission?.({ sessionId, toolCallId: toolCall.toolCallId, title,
+              toolName: title, toolKind: name === "Read" ? "read" : "edit", locations: [...verified.locations], requiresElevation: false,
+              options: [...options.filter(item => item.kind === "allow_once" || item.kind === "reject_once")
+                .map(({ id, kind }) => ({ id, kind, name: kind === "allow_once" ? "Permitir uma vez" : "Recusar" })), ...fallbackReject] });
+            if (!live()) return cancelled;
+            if (choice !== once[0]!.id) {
+              return choice && reject?.id === choice
+                ? { outcome: { outcome: "selected" as const, optionId: choice } } : cancelled;
+            }
+            const current = check();
+            if (current.decision !== "manual" || current.identity !== verified.identity || current.locations[0] !== verified.locations[0]) {
+              audit(false, "O arquivo ou a operação mudou durante a revisão.");
+              return cancelled;
+            }
+          } else audit(true, verified.reason);
+          return live() ? { outcome: { outcome: "selected" as const, optionId: once[0]!.id } } : cancelled;
+        }
         if (this.deps.editDecision && request.editPolicy) {
           const elevated = permissionRequiresElevation(params.toolCall, locations, roots);
           const verdict = elevated ? { decision: "deny" as const, reason: "Elevação ou rede não permitida neste fluxo.", locations: [] }

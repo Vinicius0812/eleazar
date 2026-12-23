@@ -24,6 +24,7 @@ import { conversationModes, type ConversationEvent, type ConversationMode, type 
 import { ProjectAreas } from "./project-areas.js";
 import { ProjectGit } from "./project-git.js";
 import { parsePurposeDefaults, purposeChoice } from "../core/purpose-defaults.js";
+import { autonomySettings, parseAutonomy } from "../core/autonomy.js";
 import { areaTaskDiff } from "./area-task-review.js";
 import { controlRoomInstanceHeader, controlRoomProtocolHeader } from "../core/control-room-host.js";
 import { HostMaintenance } from "./host-maintenance.js";
@@ -117,6 +118,17 @@ async function route(service: ControlRoomService, executor: ControlRoomTaskExecu
     throw Object.assign(new Error("Esta operação ainda não está disponível para tarefas de Área."), { statusCode: 409 });
   }
   if (method === "GET" && url.pathname === "/api/control-room/snapshot") return json(response, 200, service.snapshot(true));
+  if (url.pathname === "/api/control-room/autonomy" && (method === "GET" || method === "POST")) {
+    const projectId = url.searchParams.get("projectId");
+    if (url.searchParams.getAll("projectId").length > 1) throw new Error("Informe somente um projeto.");
+    if (projectId !== null && !service.getProject(projectId)) throw Object.assign(new Error("Projeto não encontrado."), { statusCode: 404 });
+    if (method === "POST") {
+      const body = await readBody(request);
+      if (Object.keys(body).length !== 1 || !Object.hasOwn(body, "policy")) throw new Error("Informe somente o campo policy.");
+      service.store.saveAutonomy(projectId, body.policy === null ? null : parseAutonomy(body.policy));
+    }
+    return json(response, 200, autonomySettings(service.store, projectId));
+  }
   if (url.pathname === "/api/control-room/purpose-defaults" && (method === "GET" || method === "POST")) {
     const projectId = url.searchParams.get("projectId");
     if (projectId !== null && !service.getProject(projectId)) throw Object.assign(new Error("Projeto não encontrado."), { statusCode: 404 });
@@ -829,6 +841,7 @@ function rejectAreaTask(body: Record<string, unknown>): void {
 }
 function turnEditPolicy(body: Record<string, unknown>): EditPolicy {
   rejectAreaTask(body);
+  if (Object.hasOwn(body, "autonomy") || Object.hasOwn(body, "policy")) throw new Error("Use as configurações de autonomia para definir o perfil.");
   if (["additionalDirectories", "additionalRoots", "extraDirectories", "scopeRoots", "scopePath", "scope", "expandedScope", "roots", "directoryIds", "managedWorktreeRoots"].some((key) => Object.hasOwn(body, key))) throw new Error("Ampliação de escopo por turno indisponível: os locks e a atribuição de arquivos só cobrem os diretórios já aprovados na tarefa.");
   if (body.editPolicy === undefined) return "scope";
   if (body.editPolicy !== "scope" && body.editPolicy !== "review") throw new Error("Política de edição inválida.");

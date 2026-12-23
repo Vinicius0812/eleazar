@@ -25,6 +25,7 @@ import type {
 } from "../core/control-room.js";
 import type { ProviderPreferences } from "../core/contracts.js";
 import type { PurposeDefaults } from "../core/purpose-defaults.js";
+import { parseAutonomy, type AutonomyPolicy } from "../core/autonomy.js";
 import type { ProjectBrief } from "../core/project-brief.js";
 import type { StoredProjectArea } from "../core/project-area.js";
 import type { Conversation, ConversationEvent, ConversationEventKind, ConversationMessage, ConversationSpace, ConversationSpaceSettings, ConversationStore, TaskProposal } from "../core/conversations.js";
@@ -501,6 +502,20 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
       mergeable: stringValue(item, "mergeable") as TaskPullRequest["mergeable"], checks: JSON.parse(stringValue(item, "checks_json")) as TaskPullRequest["checks"],
       fetchedAt: stringValue(item, "fetched_at") }));
   }
+  getAutonomy(projectId: string | null): AutonomyPolicy | null {
+    const row = this.#db.prepare("SELECT policy_json FROM autonomy_settings WHERE scope = ?").get(projectId ?? "") as { policy_json: string } | undefined;
+    return row ? parseAutonomy(JSON.parse(row.policy_json)) : null;
+  }
+
+  saveAutonomy(projectId: string | null, policy: AutonomyPolicy | null): void {
+    if (policy === null) {
+      this.#db.prepare("DELETE FROM autonomy_settings WHERE scope = ?").run(projectId ?? "");
+      return;
+    }
+    this.#db.prepare(`INSERT INTO autonomy_settings (scope, project_id, policy_json) VALUES (?, ?, ?)
+      ON CONFLICT(scope) DO UPDATE SET policy_json = excluded.policy_json`).run(projectId ?? "", projectId, JSON.stringify(parseAutonomy(policy)));
+  }
+
   getPurposeDefaults(projectId: string | null): PurposeDefaults {
     const row = this.#db.prepare("SELECT defaults_json FROM purpose_defaults WHERE scope = ?").get(projectId ?? "") as { defaults_json: string } | undefined;
     return row ? JSON.parse(row.defaults_json) as PurposeDefaults : {};
@@ -668,6 +683,8 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
       CREATE TABLE IF NOT EXISTS task_templates (id TEXT PRIMARY KEY, name TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', prompt TEXT NOT NULL,
         kind TEXT, priority TEXT NOT NULL, project_id TEXT REFERENCES projects(id), created_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS execution_settings (id INTEGER PRIMARY KEY CHECK (id = 1), limits_json TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS autonomy_settings (scope TEXT PRIMARY KEY, project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,
+        policy_json TEXT NOT NULL, CHECK (scope = COALESCE(project_id, '')));
       CREATE TABLE IF NOT EXISTS purpose_defaults (scope TEXT PRIMARY KEY, project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,
         defaults_json TEXT NOT NULL, CHECK (scope = COALESCE(project_id, '')));
       CREATE TABLE IF NOT EXISTS provider_settings (provider_id TEXT PRIMARY KEY, enabled INTEGER NOT NULL, automatic INTEGER NOT NULL,

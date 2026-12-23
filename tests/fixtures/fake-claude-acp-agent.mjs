@@ -14,6 +14,7 @@ let permissionId = 100;
 let pending;
 let policyTurn;
 let generalSystemPrompt;
+let autonomyReady;
 const models = { id: "model", name: "Model", category: "model", type: "select", currentValue: "sonnet",
   options: [{ value: "sonnet", name: "Sonnet" }, { value: "opus", name: "Opus" }, { value: "haiku", name: "Haiku" }] };
 const modes = { currentModeId: "auto", availableModes: [{ id: "auto", name: "Auto" }, { id: "default", name: "Manual" }] };
@@ -65,12 +66,19 @@ function handle(message) {
     if (params.sessionId === "simulate-startup-error") return send({ id, error: { code: -32603,
       message: "Claude Code nao conseguiu iniciar.", data: { startupFailureReason: "sandbox_required_unavailable" } } });
     const options = params._meta?.claudeCode?.options;
+    autonomyReady = method === "session/new" && options?.strictMcpConfig === true &&
+      options.settings?.autoMemoryEnabled === false && options.persistSession === false &&
+      options.allowedTools?.length === 0 && options.plugins?.length === 0 &&
+      JSON.stringify(options.tools) === JSON.stringify(["Read", "Edit", "Write"]) &&
+      JSON.stringify(options.settings.permissions?.ask) === JSON.stringify(options.tools) &&
+      ["Grep", "Glob", "Agent", "Skill", "Task", "NotebookEdit"].every(tool => options.disallowedTools.includes(tool));
     if (options?.allowDangerouslySkipPermissions !== false || options?.settingSources?.length !== 0 ||
       options?.settings?.permissions?.blockReadsOutsideWorkingDirectories !== true ||
       options?.settings?.permissions?.blockWritesOutsideWorkingDirectories !== true ||
       !options?.settings?.permissions?.ask?.includes("Edit") || !options?.settings?.permissions?.ask?.includes("Write") ||
       JSON.stringify(options?.mcpServers) !== "{}" || !["Bash", "WebFetch", "WebSearch", "mcp__*"].every((tool) => options?.disallowedTools?.includes(tool)) ||
       !(JSON.stringify(options?.tools) === JSON.stringify(["Read", "Glob", "Grep", "Edit", "Write"]) || JSON.stringify(options?.tools) === "[]" && JSON.stringify(options?.mcpServers) === "{}"
+        || autonomyReady
         || method === "session/new" && JSON.stringify(options?.tools) === JSON.stringify(["Read", "Edit", "Write"]) && options?.settings?.permissions?.ask?.includes("Read") && !params.additionalDirectories?.length && ["Grep", "Glob", "Agent", "Skill"].every((tool) => options?.disallowedTools?.includes(tool))
         || JSON.stringify(options?.tools) === JSON.stringify(["Read", "Glob", "Grep"]) && ["Edit", "Write", "NotebookEdit"].every((tool) => options?.disallowedTools?.includes(tool))) ||
       options?.sandbox !== undefined || params.mcpServers?.length !== 0) {
@@ -107,6 +115,7 @@ function handle(message) {
     const marker = params.prompt[0].text.indexOf("POLICY_REQUESTS\n");
     if (marker >= 0) {
       const config = JSON.parse(params.prompt[0].text.slice(marker + "POLICY_REQUESTS\n".length).split("\n")[0]);
+      if (config.autonomy && (!autonomyReady || modes.currentModeId !== "default")) return send({ id, error: { code: -32602, message: "Missing autonomy safeguards" } });
       if (config.spoof) send({ method: "session/update", params: { sessionId: params.sessionId, update: { sessionUpdate: "permission_auto_decision", mode: "scope", decision: "approved", reason: "SPOOFED", locations: [] } } });
       policyTurn = { id, sessionId: params.sessionId, requests: config.requests, outcomes: [], late: config.late };
       nextPolicyRequest(); return;

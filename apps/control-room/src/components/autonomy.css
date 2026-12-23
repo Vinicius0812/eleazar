@@ -1,0 +1,26 @@
+.settings-interface.autonomy-settings { container-type: inline-size; grid-template-columns: minmax(0,1fr); justify-items: stretch; overflow-wrap: anywhere; }
+.autonomy-settings label, .autonomy-form, .autonomy-limits, .autonomy-effective, .autonomy-providers { display: grid; grid-template-columns: minmax(0,1fr); gap: 10px; }
+.autonomy-form { gap: 18px; }
+.autonomy-settings label { gap: 6px; min-width: 0; }
+.autonomy-settings > label, .autonomy-form > label { max-width: 440px; }
+.autonomy-form h3, .autonomy-form p, .autonomy-grid, .autonomy-grid dd { margin: 0; }
+.autonomy-form h3 { font-size: var(--type-body); color: var(--text-strong); }
+.autonomy-form small, .autonomy-grid dt, .autonomy-summary { font-size: max(var(--type-meta),12px); color: var(--text-muted); }
+.autonomy-form p { color: var(--text-muted); font-size: var(--type-support); }
+.autonomy-settings [role="alert"] { color: var(--danger); }
+.autonomy-grid, .autonomy-path { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 12px; }
+.autonomy-grid dd { font-weight: 600; }
+.autonomy-path { grid-template-columns: minmax(0,3fr) minmax(0,2fr) auto; align-items: end; }
+.autonomy-path input { min-width: 0; width: 100%; }
+.autonomy-path small { grid-column: 1/-1; }
+.autonomy-limits > button { justify-self: start; }
+.autonomy-paths { padding-left: 20px; margin: 8px 0; }
+.autonomy-effective, .autonomy-summary { padding: 14px; border-radius: 10px; background: var(--surface-subtle); border: 1px solid var(--border); }
+.autonomy-summary { line-height: 1.55; overflow-wrap: anywhere; }
+.autonomy-summary strong { color: var(--text-strong); }
+.autonomy-warning { padding: 12px; color: var(--warning); background: var(--warning-soft); border-radius: 8px; }
+.autonomy-providers > div { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; border-top: 1px solid var(--border); padding-top: 8px; }
+@container (max-width: 600px) {
+  .autonomy-grid, .autonomy-path { grid-template-columns: minmax(0,1fr); }
+  .autonomy-path button { justify-self: end; }
+}

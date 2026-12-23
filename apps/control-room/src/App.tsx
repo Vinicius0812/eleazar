@@ -81,6 +81,7 @@ import { ChatPage, chatHash, chatRoute, preferredChatHash } from "./components/C
 import { AgentsPage } from "./components/AgentsPage.js";
 import { CatalogImportDialog } from "./components/CatalogImportDialog.js";
 import { TaskFollowUp } from "./components/TaskFollowUp.js";
+import { useAutonomy } from "./services/autonomy.js";
 import { MoreMenu } from "./components/MoreMenu.js";
 import { TaskPublishing } from "./components/TaskPublishing.js";
 import { DirectTaskPublishing } from "./components/DirectTaskPublishing.js";
@@ -688,6 +689,7 @@ export function App({ client }: { client: ControlRoomClient }) {
   const tasks = data?.tasks ?? [];
   const approvals = data?.approvals ?? [];
   const selectedTask = tasks.find((task) => task.id === taskRoute);
+  const selectedAutonomy = useAutonomy(client, selectedTask?.projectId);
   const missingTaskRoute = data && !selectedTask && taskRoute !== "new" ? taskRoute : null;
   const [checkedTaskRoute, setCheckedTaskRoute] = useState<string | null>(null);
   useEffect(() => {
@@ -1062,6 +1064,7 @@ export function App({ client }: { client: ControlRoomClient }) {
                    latestLog={selectedRun && latestLogForRun(selectedRun.id)}
                    failure={selectedTask.status === "failed" && selectedRun ? readableRunSummary(selectedRun.summary) : undefined}
                    followUp={selectedTaskFinished && selectedRun ? <TaskFollowUp key={`${selectedTask.id}:${selectedRun.id}`} busy={busy} resumesSession={selectedRun.transport === "acp" && Boolean(selectedRun.sessionId)}
+                     policy={selectedAutonomy?.data?.effective} policyError={selectedAutonomy?.error}
                      supportsScope={Boolean(providers.find((item) => item.provider === selectedRun.provider)?.editPolicies?.includes("scope"))}
                      roots={(data?.projects.find((item) => item.id === selectedTask.projectId)?.directories ?? []).filter((item) => selectedTask.directoryIds.includes(item.id))} worktree={selectedTask.usesWorktree}
                      primary={selectedTask.status !== "failed"}
@@ -1545,7 +1548,7 @@ export function App({ client }: { client: ControlRoomClient }) {
               <ExecutionLaunchFields launch={launch} busy={busy} roots={(data?.projects.find((item) => item.id === dialog.task.projectId)?.directories ?? []).filter((item) => dialog.task.directoryIds.includes(item.id))} worktree={dialog.task.usesWorktree} />
               <div className="form-actions">
                 <button type="button" className="secondary" disabled={busy} onClick={() => setDialog(null)}>Cancelar</button>
-                <button className="primary" disabled={busy} onClick={() => void mutate(() => {
+                <button className="primary" disabled={busy || Boolean(launch.conflict)} onClick={() => void mutate(() => {
                   const options = launch.options();
                   return untilPreparing(dialog.task.id, Object.keys(options).length ? client.executeTask(dialog.task.id, launch.provider || undefined, options) : client.executeTask(dialog.task.id, launch.provider || undefined));
                 }, "Execução solicitada. Acompanhe o andamento da tarefa.")}>

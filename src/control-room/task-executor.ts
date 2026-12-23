@@ -2,7 +2,9 @@ import type { AgentRunRequest, AgentRunResult, EditPolicy, ProviderConfig, Provi
 import { realpathSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { ProjectAreas } from "./project-areas.js";
-import { resolve } from "node:path";
+import { resolve, sep } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { turnAutonomy } from "../core/autonomy.js";
 import type { Orchestrator, OrchestratorRun } from "../core/orchestrator.js";
 import type { ProviderRegistry } from "../core/provider-registry.js";
 import { resolvePurpose, validatePurposeChoice } from "../core/purpose-defaults.js";
@@ -239,9 +241,13 @@ export class ControlRoomTaskExecutor {
     const lost = this.service.store.listExecutions(taskId)[0];
     if (!lost?.provider) throw conflict("A ultima tentativa nao chegou a um provedor; execute a tarefa novamente.");
     const sessionId = await this.resumableSession(taskId, lost.provider);
+    const events = this.service.store.listExecutionEvents(lost.id);
+    const isolated = turnAutonomy(this.service.store, task.projectId, editPolicy) ||
+      events.some((event) => event.kind === "edit_policy" && event.payload.autonomy);
     return this.start(taskId, lost.provider, undefined, sessionId, task.areaId !== undefined
       ? "Retome o pedido original a partir dos arquivos atuais desta Área."
-      : buildResumeMessage(lost, this.service.store.listExecutionEvents(lost.id), sessionId !== undefined), editPolicy);
+      : isolated ? "Retome o pedido original verificando os arquivos permitidos pela política atual."
+        : buildResumeMessage(lost, events, sessionId !== undefined), editPolicy);
   }
 
   private lastProvider(taskId: string): ProviderName | undefined {
@@ -252,7 +258,7 @@ export class ControlRoomTaskExecutor {
   private async resumableSession(taskId: string, provider: ProviderName | undefined): Promise<string | undefined> {
     const task = this.service.getTask(taskId);
     // Never load a provider session in the pilot; each turn reapplies the restricted policy.
-    if (task?.areaId !== undefined) return undefined;
+    if (task?.areaId !== undefined || (task && turnAutonomy(this.service.store, task.projectId, "scope"))) return undefined;
     const resumable = this.service.store.listExecutions(taskId).find((execution) => execution.provider === provider && execution.startedAt && execution.transport === "acp" &&
       execution.sessionId && (execution.status === "completed" || execution.status === "failed"));
     if (!task?.targetDirectoryId || !resumable?.sessionId || !provider || !this.usesAcp(provider)) return undefined;
@@ -263,6 +269,14 @@ export class ControlRoomTaskExecutor {
   async start(taskId: string, preferredProvider?: ProviderName, model?: string, sessionId?: string, followUp?: string, editPolicy: EditPolicy = "scope"): Promise<ControlRoomTask> {
     if (editPolicy !== "scope" && editPolicy !== "review") throw new Error("Política de edição inválida.");
     const task = this.requireStartableTask(taskId, followUp !== undefined);
+    const autonomy = turnAutonomy(this.service.store, task.projectId, editPolicy);
+    if (autonomy && task.areaId !== undefined) throw conflict("A Área usa uma política própria e não pode iniciar com um perfil de autonomia ativo.");
+    if (autonomy && sessionId) throw conflict("O perfil de autonomia exige uma sessão nova.");
+    const checkPolicy = () => {
+      if (!isDeepStrictEqual(autonomy, turnAutonomy(this.service.store, task.projectId, editPolicy))) {
+        throw conflict("A política de autonomia mudou durante a preparação. Revise e execute novamente.");
+      }
+    };
     const automatic = preferredProvider === "auto";
     if (automatic) preferredProvider = undefined;
     if (model && !preferredProvider) throw new Error("Selecione o provedor do modelo antes de executar.");
@@ -304,13 +318,21 @@ export class ControlRoomTaskExecutor {
         model = choice.model ?? undefined;
       }
     }
+    const supportsAutonomy = (id: string) => this.usesAcp(id) && this.registry.get(id)?.descriptor.supportsAutonomy === true;
+    if (autonomy && preferredProvider && !supportsAutonomy(preferredProvider)) throw conflict("O provedor escolhido não oferece suporte ao perfil de autonomia.");
+    if (autonomy?.paths.length) assertSeparateRoots(this.requireTaskDirectories(task));
     const briefing = area ? "" : this.catalog.briefing(task);
-    const request = makeRunRequest(task, area ? { ...directory, path: area.path } : directory, null, followUp, Boolean(sessionId), briefing);
+    const request: AgentRunRequest = { ...makeRunRequest(task, area ? { ...directory, path: area.path } : directory, null, followUp, Boolean(sessionId), briefing),
+      ...(autonomy ? { autonomy } : {}), assertCurrentPolicy: checkPolicy };
     const route = await this.runner.router.route({
       prompt: request.prompt,
       taskKind: task.kind,
+      ...(autonomy ? { requireAutonomy: true } : {}),
       ...(preferredProvider ? { preferredProvider } : {})
     });
+    if (autonomy && (!route.selected || !supportsAutonomy(route.selected) || (preferredProvider && preferredProvider !== route.selected))) {
+      throw conflict("Nenhum provedor compatível com a autonomia está disponível para esta escolha.");
+    }
     if (!route.selected) throw new Error(this.unavailableReason(route, preferredProvider));
     if (model && route.selected !== preferredProvider) throw conflict("O modelo selecionado pertence a outro provedor.");
     if (imageInput && route.selected !== imageInput.provider) throw conflict("O roteador não selecionou o provedor autorizado para as imagens.");
@@ -332,6 +354,7 @@ export class ControlRoomTaskExecutor {
     if (sessionId && !(await this.providerConfig(route.selected, directory.id)).capabilities?.loadSession) throw new Error("O provedor ACP não anuncia retomada de sessão.");
 
     const provider = route.selected;
+    checkPolicy();
     if (this.runner.router.quotaExhausted?.(provider)) throw conflict(this.quotaMessage(provider));
     const queued = this.queue.size > 0 || !this.hasSlot(provider);
     let occupied = !queued;
@@ -383,7 +406,7 @@ export class ControlRoomTaskExecutor {
       return worktree ? { ...item, path: worktree.path } : item;
     };
     const directories = this.requireTaskDirectories(dispatched).map(located);
-    const workingRequest = worktrees.length ? makeRunRequest(task, located(directory), worktrees[0]!.branch, followUp, Boolean(sessionId), briefing) : request;
+    const workingRequest = worktrees.length ? { ...request, ...makeRunRequest(task, located(directory), worktrees[0]!.branch, followUp, Boolean(sessionId), briefing) } : request;
     const execution = this.service.store.listExecutions(task.id).find((item) => item.leaseId === dispatched.dispatchLease);
     if (!execution) throw new Error("Execucao reservada nao encontrada.");
     const controller = new AbortController();
@@ -401,8 +424,9 @@ export class ControlRoomTaskExecutor {
           if (!permission) return null;
           return new Promise<string | null>((resolve) => this.pendingPermissions.set(permission.id, { executionId: execution.id, resolve }));
         } } : {}) };
-    if (task.areaId === undefined && this.registry.get(provider)?.descriptor.editPolicies?.includes(editPolicy)) this.service.recordAgentUpdate(execution.id, dispatched.dispatchLease, {
-      sessionId: sessionId ?? "", kind: "edit_policy", payload: { mode: editPolicy, roots: directories.map((item) => canonicalRoot(item.path)), scopeExpansion: false }
+    if (task.areaId === undefined && (request.autonomy || this.registry.get(provider)?.descriptor.editPolicies?.includes(editPolicy))) this.service.recordAgentUpdate(execution.id, dispatched.dispatchLease, {
+      sessionId: sessionId ?? "", kind: "edit_policy", payload: { mode: editPolicy, roots: directories.map((item) => canonicalRoot(item.path)), scopeExpansion: false,
+        ...(request.autonomy ? { autonomy: request.autonomy } : {}) }
     });
     void this.runAndPersist(dispatched, runRequest, provider, directories, execution.id, followUp).finally(() => this.releaseSlot(provider));
     return dispatched;
@@ -417,6 +441,8 @@ export class ControlRoomTaskExecutor {
       return execution ? snapshot.collect(execution.id) : { files: [], warnings: ["Execucao nao encontrada para registrar os arquivos afetados."] };
     };
     try {
+      request.assertCurrentPolicy?.();
+      if (request.autonomy?.paths.length && directories) assertSeparateRoots(directories);
       if (task.areaId !== undefined) {
         const areaId = task.areaId;
         const areaHost = new ProjectAreas(this.service);
@@ -452,6 +478,7 @@ export class ControlRoomTaskExecutor {
         snapshot = directories ? await this.changes.capture(directories) : null;
       }
       request.signal?.throwIfAborted();
+      request.assertCurrentPolicy?.();
       if (this.runner.router.quotaExhausted?.(selectedProvider)) throw conflict(this.quotaMessage(selectedProvider));
       const outcome = await this.runner.run(request, selectedProvider);
       try { request.assertAreaScope?.(); } catch (error) { snapshot = null; throw error; }
@@ -543,12 +570,20 @@ export class ControlRoomTaskExecutor {
       (previous.id === task.id || (!this.service.store.getTaskImageInput(previous.id) && !this.service.store.getTaskImageInput(task.id))));
   }
   private sameRecordedRoots(executionId: string, task: ControlRoomTask, provider: ProviderName): boolean {
-    if (!this.registry.get(provider)?.descriptor.editPolicies) return true;
     const recorded = this.service.store.listExecutionEvents(executionId).find((event) => event.kind === "edit_policy");
+    if (recorded?.payload.autonomy) return false;
+    if (!this.registry.get(provider)?.descriptor.editPolicies) return true;
     if (!Array.isArray(recorded?.payload.roots) || !recorded.payload.roots.every((root): root is string => typeof root === "string")) return false;
     const worktrees = this.service.store.listTaskWorktrees(task.id);
     const roots = this.requireTaskDirectories(task).map((directory) => canonicalRoot(worktrees.find((item) => item.directoryId === directory.id)?.path ?? directory.path)).sort();
     return [...recorded.payload.roots].map(normalizedRoot).sort().join("\0") === roots.join("\0");
+  }
+}
+
+function assertSeparateRoots(directories: LocalProjectDirectory[]): void {
+  const roots = directories.map((directory) => normalizedRoot(realpathSync.native(directory.path)));
+  if (roots.some((root, i) => roots.some((other, j) => i !== j && (other === root || other.startsWith(root.endsWith(sep) ? root : root + sep))))) {
+    throw conflict("As restrições por caminho exigem diretórios sem sobreposição.");
   }
 }
 

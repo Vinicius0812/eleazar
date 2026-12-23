@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import type { ControlRoomClient, Project, ProviderStatus, Purpose, PurposeDefaults, PurposeScopes } from "../services/contracts.js";
 import { describeChoice, purposes, supportsPurpose } from "../services/purpose-defaults.js";
 import { PurposeFields } from "./PurposeFields.js";
-import { Select } from "./Select.js";
+import { SettingsScope } from "./SettingsScope.js";
 
 const keys = Object.keys(purposes) as Purpose[];
 
@@ -16,12 +16,8 @@ export function PurposeSettings({ client, projects, providers }: { client: Contr
   return <section className="settings-interface purpose-settings" aria-label="Padrões por finalidade">
     <h2>Padrões por finalidade</h2>
     <p>Uma escolha feita na operação tem prioridade sobre o projeto, que tem prioridade sobre o padrão global. Automático ignora o padrão herdado.</p>
-    <label>Escopo<Select aria-label="Escopo dos padrões" value={scope} disabled={saving} searchable={projects.length > 8}
-      options={[{ value: "", label: "Global" }, ...projects.map((item) => ({ value: item.id, label: item.name, description: item.path }))]}
-      onChange={(next) => {
-        if (next === scope || (dirty && !window.confirm("Descartar as mudanças não salvas deste escopo?"))) return;
-        setDirty(false); setScope(next);
-      }} /></label>
+    <SettingsScope projects={projects} label="Escopo dos padrões" value={scope} disabled={saving} dirty={dirty}
+      onChange={(next) => { setDirty(false); setScope(next); }} />
     <p>O Code usa estes padrões fora de Áreas. O Chat geral continua com Haiku.</p>
     {directory && <small>Catálogo de modelos da pasta <code>{directory.path}</code></small>}
     {scope && !project ? <p role="alert">Projeto indisponível.</p> :

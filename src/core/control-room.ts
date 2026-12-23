@@ -273,6 +273,7 @@ export interface ProviderQuotaStatus {
   state: "ok" | "low" | "exhausted";
 }
 export interface ProviderStatus {
+  supportsAutonomy?: true;
   supportedTasks: TaskKind[];
   supportsToolDenial?: true;
   editPolicies?: readonly import("./contracts.js").EditPolicy[];
@@ -556,6 +557,8 @@ export interface ControlRoomStore {
   deleteTaskWorktrees(taskId: string): void;
   upsertTaskPullRequest(pullRequest: TaskPullRequest): void;
   listTaskPullRequests(taskId?: string): TaskPullRequest[];
+  getAutonomy(projectId: string | null): import("./autonomy.js").AutonomyPolicy | null;
+  saveAutonomy(projectId: string | null, policy: import("./autonomy.js").AutonomyPolicy | null): void;
   getPurposeDefaults(projectId: string | null): import("./purpose-defaults.js").PurposeDefaults;
   savePurposeDefaults(projectId: string | null, defaults: import("./purpose-defaults.js").PurposeDefaults): void;
   getProviderPreferences(providerId: ProviderName): ProviderPreferences | null;

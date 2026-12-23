@@ -33,6 +33,7 @@ export interface TokenUsage {
 
 /** Everything the core needs to know about a provider; how it is launched stays in the adapters. */
 export interface ProviderDescriptor {
+  supportsAutonomy?: true;
   editPolicies?: readonly EditPolicy[];
   /** This adapter implements the Area pilot's restricted per-file tool policy. */
   areaExecution?: true;
@@ -105,6 +106,9 @@ export interface AgentVerification {
 }
 
 export interface AgentRunRequest {
+  autonomy?: import("./autonomy.js").EffectiveAutonomy;
+  /** Final host check after asynchronous routing, before handing the turn to an adapter. */
+  assertCurrentPolicy?(): void;
   /** Binary context explicitly supplied for this run, never inferred from local paths. */
   images?: readonly import("./conversation-attachments.js").AgentImage[];
   editPolicy?: EditPolicy;
@@ -193,6 +197,7 @@ export interface ProviderConfig extends ProviderCatalog {
 }
 
 export interface RouteRequest {
+  requireAutonomy?: boolean;
   requireToolDenial?: boolean;
   prompt: string;
   preferredProvider?: ProviderName;
