@@ -647,7 +647,7 @@ export function App({ client }: { client: ControlRoomClient }) {
     setProjectFilter(proposal.projectId);
     window.location.hash = "/tasks/new";
   }
-  function executeProposal(conversationId: string, proposal: TaskProposal, options?: { imageIds: string[]; provider: string }) {
+  function executeProposal(conversationId: string, proposal: TaskProposal, options?: { imageIds?: string[]; provider: string }) {
     void mutate(() => options ? client.executeProposal(conversationId, proposal.id, options) : client.executeProposal(conversationId, proposal.id), (result) => result.executionError ? "Tarefa criada e salva na fila." : result.task.waitingForSlot ? "Tarefa na fila de execução." : `"${proposal.title}": o agente já começou.`,
       (result) => { if (result.executionError) setError(`A tarefa foi criada, mas o agente não começou: ${result.executionError}`); });
   }
@@ -689,7 +689,7 @@ export function App({ client }: { client: ControlRoomClient }) {
   const tasks = data?.tasks ?? [];
   const approvals = data?.approvals ?? [];
   const selectedTask = tasks.find((task) => task.id === taskRoute);
-  const selectedAutonomy = useAutonomy(client, selectedTask?.projectId);
+  const selectedAutonomy = useAutonomy(client, selectedTask?.projectId, selectedTask?.areaId);
   const missingTaskRoute = data && !selectedTask && taskRoute !== "new" ? taskRoute : null;
   const [checkedTaskRoute, setCheckedTaskRoute] = useState<string | null>(null);
   useEffect(() => {

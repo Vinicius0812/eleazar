@@ -36,3 +36,54 @@ export function previewPolicy(policy: AutonomyPolicy | null, parent: AutonomyPol
   }
   return { profile, rules: { ...(inherited?.rules ?? base), ...policy.rules }, paths: [...paths.values()] };
 }
+
+/** Rebase inherited paths onto an Area and combine its additional restrictions. */
+export function previewAreaPolicy(area: AutonomyPolicy | null, parent: EffectiveAutonomy | null, areaPath: string): EffectiveAutonomy | null {
+  if (!area && !parent) return null;
+  const local = area && previewPolicy(area, parent);
+  const inherited = parent && { ...parent, rules: { ...parent.rules }, paths: [] as AutonomyPath[] };
+  const rank = { allow: 0, ask: 1, deny: 2 };
+  const pathRank = { review: 0, "read-only": 1, deny: 2 };
+  const fold = (value: string) => value.normalize("NFC").toLowerCase();
+  const baseParts = areaPath.split("/");
+  const matches = (parts: string[], prefix: string[]) => prefix.length <= parts.length &&
+    prefix.every((part, index) => fold(part) === fold(parts[index]!));
+  const paths = new Map<string, AutonomyPath>();
+  const add = (entry: AutonomyPath) => {
+    const key = entry.path;
+    const previous = paths.get(key);
+    if (!previous || pathRank[entry.access] > pathRank[previous.access]) paths.set(key, entry);
+  };
+  for (const entry of parent?.paths ?? []) {
+    const parts = entry.path.split("/");
+    if (matches(baseParts, parts)) {
+      if (!inherited) continue;
+      if (entry.access === "deny") inherited.rules = { read: "deny", create: "deny", edit: "deny" };
+      else if (entry.access === "read-only") {
+        inherited.rules.create = "deny";
+        inherited.rules.edit = "deny";
+      } else {
+        if (rank[inherited.rules.create] < rank.ask) inherited.rules.create = "ask";
+        if (rank[inherited.rules.edit] < rank.ask) inherited.rules.edit = "ask";
+      }
+    } else if (matches(parts, baseParts)) add({ ...entry, path: parts.slice(baseParts.length).join("/") });
+  }
+  for (const entry of area?.paths ?? []) add(entry);
+  const inheritedRules = inherited?.rules;
+  const localRules = local?.rules;
+  const rules: EffectiveAutonomy["rules"] = {
+    read: inheritedRules && localRules ? rank[inheritedRules.read] > rank[localRules.read] ? inheritedRules.read : localRules.read : (inheritedRules?.read ?? localRules!.read),
+    create: inheritedRules && localRules ? rank[inheritedRules.create] > rank[localRules.create] ? inheritedRules.create : localRules.create : (inheritedRules?.create ?? localRules!.create),
+    edit: inheritedRules && localRules ? rank[inheritedRules.edit] > rank[localRules.edit] ? inheritedRules.edit : localRules.edit : (inheritedRules?.edit ?? localRules!.edit)
+  };
+  return { profile: area?.profile ?? parent!.profile, rules, paths: [...paths.values()] };
+}
+
+/** Host-created context must omit paths that an Area agent may not read. */
+export function autonomyAllowsRead(policy: EffectiveAutonomy | null | undefined, relativePath: string): boolean {
+  if (!policy) return true;
+  if (policy.rules.read !== "allow") return false;
+  const target = relativePath.normalize("NFC").toLowerCase().split("/");
+  return !policy.paths.some(entry => entry.access === "deny" &&
+    entry.path.normalize("NFC").toLowerCase().split("/").every((part, index) => target[index] === part));
+}

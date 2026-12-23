@@ -41,6 +41,12 @@ function client() {
 }
 
 describe("Codex ACP stdio", () => {
+  it("aceita modo por opções agrupadas e recusa seletores de modo ambíguos", async () => {
+    const info = await client().inspect(process.cwd(), "config-only");
+    expect(info.configOptions[1]).toMatchObject({ id: "mode", currentValue: "workspace-write" });
+    await expect(client().inspect(process.cwd(), "config-duplicate")).rejects.toThrow("inequívoca");
+  });
+
   it("negocia versao, capacidades e modelos sem enviar prompt", async () => {
     const info = await client().inspect(process.cwd());
     expect(info).toMatchObject({ agentName: "fake-acp", sessionId: "fake-session", capabilities: { loadSession: true } });

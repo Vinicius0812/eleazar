@@ -58,6 +58,12 @@ function handle(message) {
   } else if (message.method === "session/new") {
     reply(message.id, { sessionId: "fake-session", modes: { currentModeId: "workspace-write", availableModes: [{ id: "workspace-write", name: "Workspace write" }] }, configOptions: [model] });
   } else if (message.method === "session/load") {
+    if (message.params.sessionId.startsWith("config-")) {
+      const mode = { id: "mode", name: "Mode", category: "mode", type: "select", currentValue: "workspace-write",
+        options: [{ group: "builtin", name: "Built-in", options: [{ value: "workspace-write", name: "Workspace write" }] }] };
+      reply(message.id, { configOptions: message.params.sessionId === "config-duplicate" ? [mode, mode] : [model, mode] });
+      return;
+    }
     if (message.params.sessionId === "replay-session") replayHistory(message.params.sessionId);
     reply(message.id, { modes: { currentModeId: "workspace-write", availableModes: [{ id: "workspace-write", name: "Workspace write" }] }, configOptions: [model] });
   } else if (message.method === "session/set_config_option") {

@@ -5,6 +5,8 @@ import { isAbsolute, relative, sep } from "node:path";
 import type { ChatReference } from "../core/chat-reference-types.js";
 import type { ControlRoomService } from "../core/control-room-service.js";
 import type { ProjectArea, StoredProjectArea } from "../core/project-area.js";
+import { turnAutonomy, type EffectiveAutonomy } from "../core/autonomy.js";
+import { autonomyAllowsRead } from "../core/autonomy-rules.js";
 import { checkedPath, readEditable, safeSegments } from "./file-explorer.js";
 
 const maxFiles = 2_000;
@@ -62,24 +64,38 @@ export class ProjectAreas {
   }
 
   /** Small relative inventory replaces unrestricted provider search tools in Area turns. */
-  async executionFiles(root: string): Promise<string[]> {
+  async executionFiles(root: string, autonomy?: EffectiveAutonomy): Promise<string[]> {
+    const actualRoot = checkedPath(root, []).absolute;
     const files: string[] = [];
-    const pending = [root];
+    const pending = [actualRoot];
     let visited = 0;
     while (pending.length && files.length < 100 && visited < maxFiles) {
-      const folder = this.#locate(root, relative(root, pending.pop()!), "folder");
+      const folder = this.#locate(actualRoot, relative(actualRoot, pending.pop()!), "folder");
       const entries = (await readdir(folder, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name));
       for (const entry of entries) {
         if (++visited > maxFiles || files.length >= 100) break;
         if (!eligible(entry.name) || (!entry.isFile() && !entry.isDirectory())) continue;
-        const path = [relative(root, folder), entry.name].filter(Boolean).join("/");
+        const path = [relative(actualRoot, folder).split(sep).join("/"), entry.name].filter(Boolean).join("/");
+        if (!autonomyAllowsRead(autonomy, path)) continue;
         let absolute: string;
-        try { absolute = this.#locate(root, path, entry.isDirectory() ? "folder" : "file"); } catch { continue; }
+        try { absolute = this.#locate(actualRoot, path, entry.isDirectory() ? "folder" : "file"); } catch { continue; }
         if (entry.isDirectory()) pending.push(absolute);
-        else files.push(pathParts(relative(root, absolute)).join("/"));
+        else files.push(pathParts(relative(actualRoot, absolute)).join("/"));
       }
     }
     return files;
+  }
+
+  /** Recheck host-added references if the policy changed after the task was created. */
+  assertTaskContext(prompt: string, autonomy?: EffectiveAutonomy): void {
+    const marker = "\n\nArquivos e pastas de referência (caminhos relativos à Área):\n";
+    const start = prompt.lastIndexOf(marker);
+    if (start < 0) return;
+    let entries: unknown;
+    try { entries = JSON.parse(prompt.slice(start + marker.length)); } catch { throw fail("Referências da tarefa não verificáveis.", 409); }
+    if (!Array.isArray(entries) || entries.some((item) => !item || typeof item !== "object" ||
+      (item.kind !== "file" && item.kind !== "folder") || typeof item.path !== "string" ||
+      !autonomyAllowsRead(autonomy, item.path))) throw fail("Uma referência da tarefa não é permitida pela política atual.", 409);
   }
 
   async files(projectId: string, areaId: string, folder: string, query?: string) {
@@ -115,6 +131,7 @@ export class ProjectAreas {
 
   references(projectId: string, areaId: string, input: unknown, includeContents: boolean): { references: ChatReference[]; context: string } {
     const { area, root } = this.#scope(projectId, areaId);
+    const autonomy = turnAutonomy(this.service.store, projectId, "scope", areaId);
     if (input === undefined) return { references: [], context: "" };
     if (!Array.isArray(input) || input.length > 8) throw fail("Selecione até oito referências da Área.");
     const references: ChatReference[] = [];
@@ -128,6 +145,7 @@ export class ProjectAreas {
           typeof path !== "string" || (kind !== "file" && kind !== "folder")) throw fail("Referência fora da Área desta conversa.");
       const target = this.#locate(root, path, kind);
       const local = pathParts(relative(root, target)).join("/");
+      if (!autonomyAllowsRead(autonomy, local)) throw fail("Referência bloqueada pela política da Área.", 409);
       if (seen.has(local)) continue;
       seen.add(local);
       const current = revisionOf(lstatSync(target));

@@ -1,10 +1,13 @@
 import { useEffect, useState } from "react";
 import { AgentMarkdown } from "./AgentMarkdown.js";
 import { DiffView } from "./FileExplorerPage.js";
-import type { AreaFileDiff, ControlRoomClient, ExecutionDetail, ExecutionFileChange, ProjectArea, Run, Task } from "../services/contracts.js";
+import { Select } from "./Select.js";
+import { AutonomySummary } from "./AutonomySummary.js";
+import { useAutonomy } from "../services/autonomy.js";
+import type { AreaFileDiff, ControlRoomClient, ExecutionDetail, ExecutionFileChange, ProjectArea, ProviderStatus, Run, Task } from "../services/contracts.js";
 
-export function ChatAreaTask({ client, task, run, area, reload }: {
-  client: ControlRoomClient; task: Task; run: Run | undefined; area: ProjectArea; reload(): void;
+export function ChatAreaTask({ client, task, run, area, providers = [], reload }: {
+  client: ControlRoomClient; task: Task; run: Run | undefined; area: ProjectArea; providers?: ProviderStatus[]; reload(): void;
 }) {
   const [expanded, setExpanded] = useState(false);
   const [loaded, setLoaded] = useState<{ id: string; detail: ExecutionDetail }>();
@@ -12,6 +15,13 @@ export function ChatAreaTask({ client, task, run, area, reload }: {
   const [actionError, setActionError] = useState("");
   const [working, setWorking] = useState(false);
   const [message, setMessage] = useState("");
+  const [provider, setProvider] = useState("");
+  const autonomy = useAutonomy(client, task.projectId, area.id);
+  const policy = autonomy?.data?.effective;
+  const policyLoading = Boolean(client.getAutonomy) && !autonomy;
+  const choices = providers.filter((item) => !policyLoading && item.areaExecution && (!policy || item.supportsAutonomy) && item.transport === "acp"
+    && item.roles.implementer && item.preferences.enabled && item.available && item.authenticated !== false);
+  const chosen = provider || (choices.some((item) => item.provider === run?.provider) ? run?.provider ?? "" : "");
   const id = run?.id;
   const status = run?.status;
   useEffect(() => {
@@ -35,6 +45,7 @@ export function ChatAreaTask({ client, task, run, area, reload }: {
   const detail = loaded?.id === id ? loaded?.detail : undefined;
   const files = detail?.files.filter(({ path }) => path.startsWith(area.path + "/")) ?? [];
   return <div className="chat-area-result">
+    <AutonomySummary policy={policy} error={autonomy?.error} />
     {id && <details open={expanded} onToggle={(event) => setExpanded(event.currentTarget.open)}>
       <summary>Arquivos e resultado</summary>
       {loadError ? <p role="alert">{loadError}</p> : !detail ? <p>Carregando resultado…</p> : <>
@@ -45,10 +56,14 @@ export function ChatAreaTask({ client, task, run, area, reload }: {
           : <p>Nenhuma alteração em arquivo registrada pelo Git nesta Área.</p>}
       </>}
     </details>}
-    {task.status === "queued" && <button type="button" className="secondary" disabled={working} onClick={() => void act(() => client.executeTask(task.id, "claude"))}>Executar com Claude</button>}
-    {task.status === "failed" && <button type="button" className="secondary" disabled={working} onClick={() => void act(() => client.resumeTask(task.id))}>Retomar nesta Área</button>}
+    {task.status === "queued" && <><label>Provedor da execução<Select aria-label="Provedor da tarefa na Área" value={chosen} disabled={working}
+      onChange={setProvider} options={[{ value: "", label: "Escolha um provedor" }, ...choices.map((item) => ({ value: item.provider, label: item.label }))]} /></label>
+      {policyLoading ? <p role="status">Consultando permissões da Área…</p>
+        : !choices.length && <p role="alert">Nenhum provedor disponível garante as permissões desta Área.</p>}
+      <button type="button" className="secondary" disabled={working || !chosen} onClick={() => void act(() => client.executeTask(task.id, chosen))}>Executar nesta Área</button></>}
+    {task.status === "failed" && <button type="button" className="secondary" disabled={working} onClick={() => void act(() => client.resumeTask(task.id))}>Tentar de novo nesta Área</button>}
     {(task.status === "completed" || task.status === "failed") && <div className="chat-area-followup">
-      <textarea value={message} onChange={(event) => setMessage(event.target.value)} aria-label="Instrução para continuar a tarefa" rows={2} placeholder="O que mais o Claude precisa fazer nesta Área?" />
+      <textarea value={message} onChange={(event) => setMessage(event.target.value)} aria-label="Instrução para continuar a tarefa" rows={2} placeholder="O que mais o agente precisa fazer nesta Área?" />
       <button type="button" className="secondary" disabled={working || !message.trim()} onClick={() => void act(() => client.sendTaskMessage(task.id, message.trim()), true)}>Continuar nesta Área</button>
     </div>}
     {run?.status === "running" && <button type="button" className="secondary" disabled={working} onClick={() => void act(() => client.cancelExecution(run.id))}>Parar tarefa</button>}

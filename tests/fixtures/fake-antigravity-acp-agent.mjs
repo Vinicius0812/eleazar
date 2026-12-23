@@ -24,6 +24,10 @@ function handle(message) {
     if (params.mcpServers?.length !== 0) return send({ id, error: { code: -32602, message: "Unexpected MCP servers" } });
     // Sessions named "plan-*" were left in another mode, so the client must switch them back.
     currentMode = params.sessionId?.startsWith("plan-") ? "plan" : "default";
+    if (params.sessionId?.startsWith("plan-config")) {
+      return send({ id, result: { sessionId: params.sessionId, configOptions: configOptions().map(item =>
+        item.id === "mode" ? { ...item, id: "permission-policy" } : item) } });
+    }
     return send({ id, result: { sessionId: params.sessionId ?? "agy-session", configOptions: configOptions(),
       modes: { currentModeId: currentMode, availableModes: modeIds.map((mode) => ({ id: mode, name: mode })) } } });
   }
@@ -37,7 +41,16 @@ function handle(message) {
     }, 50);
     return;
   }
-  if (method === "session/set_config_option") { model = params.value; return send({ id, result: { configOptions: configOptions() } }); }
+  if (method === "session/set_config_option") {
+    if (params.configId === "permission-policy") {
+      if (params.sessionId !== "plan-config-unconfirmed") currentMode = params.value;
+    } else {
+      model = params.value;
+      if (params.sessionId === "plan-config-drift") currentMode = "auto";
+    }
+    return send({ id, result: { configOptions: configOptions().map(item =>
+      item.id === "mode" && params.sessionId?.startsWith("plan-config") ? { ...item, id: "permission-policy" } : item) } });
+  }
   if (method === "session/close") return send({ id, result: {} });
   if (method === "session/prompt") {
     if (currentMode !== "default") return send({ id, error: { code: -32602, message: "Unsafe mode" } });

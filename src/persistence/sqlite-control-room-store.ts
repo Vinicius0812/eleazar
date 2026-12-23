@@ -516,6 +516,20 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
       ON CONFLICT(scope) DO UPDATE SET policy_json = excluded.policy_json`).run(projectId ?? "", projectId, JSON.stringify(parseAutonomy(policy)));
   }
 
+  getAreaAutonomy(areaId: string): AutonomyPolicy | null {
+    const row = this.#db.prepare("SELECT policy_json FROM area_autonomy_settings WHERE area_id = ?").get(areaId) as { policy_json: string } | undefined;
+    return row ? parseAutonomy(JSON.parse(row.policy_json)) : null;
+  }
+
+  saveAreaAutonomy(areaId: string, policy: AutonomyPolicy | null): void {
+    if (policy === null) {
+      this.#db.prepare("DELETE FROM area_autonomy_settings WHERE area_id = ?").run(areaId);
+      return;
+    }
+    this.#db.prepare(`INSERT INTO area_autonomy_settings (area_id, policy_json) VALUES (?, ?)
+      ON CONFLICT(area_id) DO UPDATE SET policy_json = excluded.policy_json`).run(areaId, JSON.stringify(parseAutonomy(policy)));
+  }
+
   getPurposeDefaults(projectId: string | null): PurposeDefaults {
     const row = this.#db.prepare("SELECT defaults_json FROM purpose_defaults WHERE scope = ?").get(projectId ?? "") as { defaults_json: string } | undefined;
     return row ? JSON.parse(row.defaults_json) as PurposeDefaults : {};
@@ -708,6 +722,9 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
       id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id),
       directory_id TEXT NOT NULL, name TEXT NOT NULL, path TEXT NOT NULL, root_identity TEXT NOT NULL,
       UNIQUE (project_id, directory_id, path))`);
+    this.#db.exec(`CREATE TABLE IF NOT EXISTS area_autonomy_settings (
+      area_id TEXT PRIMARY KEY REFERENCES project_areas(id) ON DELETE CASCADE,
+      policy_json TEXT NOT NULL)`);
     // Never clear the area on a conversation; a missing binding must fail closed.
     this.#addColumnIfMissing("conversations", "area_id", "TEXT");
     this.#addColumnIfMissing("conversation_messages", "model", "TEXT");

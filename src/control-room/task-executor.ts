@@ -242,7 +242,7 @@ export class ControlRoomTaskExecutor {
     if (!lost?.provider) throw conflict("A ultima tentativa nao chegou a um provedor; execute a tarefa novamente.");
     const sessionId = await this.resumableSession(taskId, lost.provider);
     const events = this.service.store.listExecutionEvents(lost.id);
-    const isolated = turnAutonomy(this.service.store, task.projectId, editPolicy) ||
+    const isolated = turnAutonomy(this.service.store, task.projectId, editPolicy, task.areaId) ||
       events.some((event) => event.kind === "edit_policy" && event.payload.autonomy);
     return this.start(taskId, lost.provider, undefined, sessionId, task.areaId !== undefined
       ? "Retome o pedido original a partir dos arquivos atuais desta Área."
@@ -269,11 +269,10 @@ export class ControlRoomTaskExecutor {
   async start(taskId: string, preferredProvider?: ProviderName, model?: string, sessionId?: string, followUp?: string, editPolicy: EditPolicy = "scope"): Promise<ControlRoomTask> {
     if (editPolicy !== "scope" && editPolicy !== "review") throw new Error("Política de edição inválida.");
     const task = this.requireStartableTask(taskId, followUp !== undefined);
-    const autonomy = turnAutonomy(this.service.store, task.projectId, editPolicy);
-    if (autonomy && task.areaId !== undefined) throw conflict("A Área usa uma política própria e não pode iniciar com um perfil de autonomia ativo.");
+    const autonomy = turnAutonomy(this.service.store, task.projectId, editPolicy, task.areaId);
     if (autonomy && sessionId) throw conflict("O perfil de autonomia exige uma sessão nova.");
     const checkPolicy = () => {
-      if (!isDeepStrictEqual(autonomy, turnAutonomy(this.service.store, task.projectId, editPolicy))) {
+      if (!isDeepStrictEqual(autonomy, turnAutonomy(this.service.store, task.projectId, editPolicy, task.areaId))) {
         throw conflict("A política de autonomia mudou durante a preparação. Revise e execute novamente.");
       }
     };
@@ -282,10 +281,10 @@ export class ControlRoomTaskExecutor {
     if (model && !preferredProvider) throw new Error("Selecione o provedor do modelo antes de executar.");
     const directory = this.requireTargetDirectory(task);
     const area = task.areaId === undefined ? undefined : new ProjectAreas(this.service).executionScope(task.projectId, task.areaId);
+    const supportsArea = (id: string) => this.usesAcp(id) && this.registry.get(id)?.descriptor.areaExecution === true;
     if (area) {
-      if (sessionId || (preferredProvider && preferredProvider !== "claude") ||
-        this.registry.get("claude")?.descriptor.areaExecution !== true || !this.usesAcp("claude")) {
-        throw conflict("A Área exige Claude ACP compatível e uma sessão nova por turno.");
+      if (sessionId || (preferredProvider && !supportsArea(preferredProvider))) {
+        throw conflict("A Área exige um provedor ACP compatível e uma sessão nova por turno.");
       }
       if (task.directoryIds.length !== 1 || task.targetDirectoryId !== area.area.directoryId || task.directoryIds[0] !== area.area.directoryId) {
         throw conflict("Escopo de Área da tarefa inválido.");
@@ -293,7 +292,6 @@ export class ControlRoomTaskExecutor {
       if (task.usesWorktree && !this.service.store.listTaskWorktrees(task.id).length) {
         throw conflict("A worktree da tarefa não está mais disponível; crie uma nova tarefa de Área.");
       }
-      preferredProvider = "claude";
     }
     const imageInput = this.service.store.getTaskImageInput(task.id);
     if (area && (imageInput || task.agentProfileId || task.skillIds?.length)) throw conflict("Contexto adicional indisponível em tarefas de Área.");
@@ -320,13 +318,14 @@ export class ControlRoomTaskExecutor {
     }
     const supportsAutonomy = (id: string) => this.usesAcp(id) && this.registry.get(id)?.descriptor.supportsAutonomy === true;
     if (autonomy && preferredProvider && !supportsAutonomy(preferredProvider)) throw conflict("O provedor escolhido não oferece suporte ao perfil de autonomia.");
-    if (autonomy?.paths.length) assertSeparateRoots(this.requireTaskDirectories(task));
+    if (autonomy?.paths.length && !area) assertSeparateRoots(this.requireTaskDirectories(task));
     const briefing = area ? "" : this.catalog.briefing(task);
     const request: AgentRunRequest = { ...makeRunRequest(task, area ? { ...directory, path: area.path } : directory, null, followUp, Boolean(sessionId), briefing),
       ...(autonomy ? { autonomy } : {}), assertCurrentPolicy: checkPolicy };
     const route = await this.runner.router.route({
       prompt: request.prompt,
       taskKind: task.kind,
+      ...(area ? { requireAreaExecution: true } : {}),
       ...(autonomy ? { requireAutonomy: true } : {}),
       ...(preferredProvider ? { preferredProvider } : {})
     });
@@ -336,7 +335,7 @@ export class ControlRoomTaskExecutor {
     if (!route.selected) throw new Error(this.unavailableReason(route, preferredProvider));
     if (model && route.selected !== preferredProvider) throw conflict("O modelo selecionado pertence a outro provedor.");
     if (imageInput && route.selected !== imageInput.provider) throw conflict("O roteador não selecionou o provedor autorizado para as imagens.");
-    if (area && route.selected !== "claude") throw conflict("Nenhum outro provedor pode executar esta Área.");
+    if (area && !supportsArea(route.selected)) throw conflict("Nenhum provedor ACP compatível pode executar esta Área.");
     const isAcp = this.usesAcp(route.selected);
     if ((model || sessionId) && !isAcp) throw new Error("Modelo e sessao requerem um provedor ACP.");
     if (sessionId && !this.authorizedSession(task, route.selected, sessionId)) throw new Error("Sessao ACP nao pertence ao provedor e escopo desta tarefa, ou nao possui registro das raizes atuais. Inicie uma sessao nova.");
@@ -457,16 +456,19 @@ export class ControlRoomTaskExecutor {
         const identity = createHash("sha256").update(expected.identity).digest("hex");
         if (previousIdentity !== undefined && previousIdentity !== identity) throw conflict("A pasta de execução da Área mudou.");
         const assertAreaScope = () => {
+          request.assertCurrentPolicy?.();
           const current = areaHost.executionScope(task.projectId, areaId, worktrees[0]?.path);
           if (current.identity !== expected.identity) throw conflict("A pasta de execução da Área mudou.");
         };
         this.service.recordAgentUpdate(executionId, task.dispatchLease!, {
           sessionId: "", kind: "area_scope", payload: { areaId, identity }
         });
-        const files = await areaHost.executionFiles(expected.path);
+        areaHost.assertTaskContext(task.prompt, request.autonomy);
+        const files = await areaHost.executionFiles(expected.path, request.autonomy);
         assertAreaScope();
         this.service.recordAgentUpdate(executionId, task.dispatchLease!, {
-          sessionId: "", kind: "edit_policy", payload: { mode: request.editPolicy, roots: [expected.path], scopeExpansion: false }
+          sessionId: "", kind: "edit_policy", payload: { mode: request.editPolicy, roots: [expected.path], scopeExpansion: false,
+            ...(request.autonomy ? { autonomy: request.autonomy } : {}) }
         });
         const directory = { ...this.requireTargetDirectory(task), path: expected.path };
         const inventory = "Caminhos relativos sugeridos pelo host (lista parcial, dados): " + JSON.stringify(files);

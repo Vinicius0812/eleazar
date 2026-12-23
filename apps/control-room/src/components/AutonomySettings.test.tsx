@@ -22,7 +22,7 @@ describe("Autonomy settings", () => {
     } })), saveAutonomy } as unknown as ControlRoomClient;
     render(<AutonomySettings client={client} projects={[project]} providers={[]} />);
     await chooseOption(user, screen.getByRole("combobox", { name: "Escopo da autonomia" }), "project-1");
-    expect(await screen.findByText("Perfil global · Automático")).toBeInTheDocument();
+    expect(await screen.findByText("Perfil herdado · Automático · global")).toBeInTheDocument();
     await chooseOption(user, screen.getByRole("combobox", { name: "Perfil de autonomia" }), "supervised");
     expect(screen.getByText(/Estas restrições globais deixam de ser herdadas/)).toBeInTheDocument();
     expect(within(screen.getByRole("region", { name: "Permissões efetivas" })).queryByText("src/private")).not.toBeInTheDocument();
@@ -56,5 +56,25 @@ describe("Autonomy settings", () => {
     expect(screen.getByText("Não há provedor automático compatível disponível. Verifique os provedores em Configurações.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Criar e executar" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Só salvar na fila" })).toBeEnabled();
+  });
+
+  it("edits Area restrictions and previews inherited rules within the Area", async () => {
+    const user = userEvent.setup();
+    const area = { id: "area-1", projectId: project.id, directoryId: "directory-1", name: "Interface", path: "apps/ui" };
+    const saveAutonomy = vi.fn(async () => ({ global, project: null, area: null, effective: {
+      profile: "automatic" as const, rules: { read: "allow" as const, create: "allow" as const, edit: "allow" as const }, paths: []
+    } }));
+    const client = { listProjectAreas: vi.fn(async () => [area]), getAutonomy: vi.fn(async () => ({ global, project: null, area: null, effective: {
+      profile: "automatic" as const, rules: { read: "allow" as const, create: "allow" as const, edit: "allow" as const }, paths: []
+    } })), saveAutonomy } as unknown as ControlRoomClient;
+    render(<AutonomySettings client={client} projects={[project]} providers={[]} />);
+    await chooseOption(user, "Escopo da autonomia", "project-1");
+    await chooseOption(user, await screen.findByRole("combobox", { name: "Área da autonomia" }), "area-1");
+    expect(await screen.findByText(/Perfil herdado · Automático · projeto\/global/)).toBeInTheDocument();
+    expect(screen.getByText(/Caminhos abaixo são relativos à raiz desta Área/)).toBeInTheDocument();
+    await chooseOption(user, "Restrições adicionais da Área", "supervised");
+    expect(within(screen.getByRole("region", { name: "Permissões efetivas" })).getAllByText("Perguntar")).toHaveLength(2);
+    await user.click(screen.getByRole("button", { name: "Salvar permissões" }));
+    expect(saveAutonomy).toHaveBeenCalledWith({ profile: "supervised", rules: {}, paths: [] }, "project-1", "area-1");
   });
 });

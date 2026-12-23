@@ -15,6 +15,13 @@ const runtime = { path: process.execPath, version: "1.5.9", source: "user" as co
 const client = () => new AntigravityAcpClient({ launch: () => nodeAcpLaunch(entryPath), resolveRuntime: async () => runtime });
 
 describe("Antigravity ACP stdio", () => {
+  it("negotiates config-only mode selectors and rejects missing confirmation or mode drift after model selection", async () => {
+    const request = { cwd: process.cwd(), prompt: "Edit", model: "gemini-4-carbon", onPermission: () => "allow" };
+    expect(await client().run({ ...request, sessionId: "plan-config" })).toMatchObject({ status: "success", response: "allowed" });
+    for (const sessionId of ["plan-config-unconfirmed", "plan-config-drift"]) {
+      expect(await client().run({ ...request, sessionId })).toMatchObject({ status: "error", error: expect.stringContaining("nao confirmou modo default") });
+    }
+  });
   it("launches the native agy server in the sandbox and never skips permissions", () => {
     expect(antigravityAcpLaunch({ path: "C:/agy.exe" })).toEqual({ command: "C:/agy.exe", args: ["acp", "--sandbox"] });
   });

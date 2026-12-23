@@ -80,7 +80,7 @@ export interface AutonomyPolicy {
   paths: AutonomyPath[];
 }
 export interface EffectiveAutonomy extends AutonomyPolicy { rules: Record<AutonomyAction, AutonomyDecision>; }
-export interface AutonomyScopes { global: AutonomyPolicy | null; project: AutonomyPolicy | null; effective: EffectiveAutonomy | null; }
+export interface AutonomyScopes { global: AutonomyPolicy | null; project: AutonomyPolicy | null; area?: AutonomyPolicy | null; effective: EffectiveAutonomy | null; }
 export type EditPolicy = "scope" | "review";
 export interface ExecuteOptions { model?: string; sessionId?: string; editPolicy?: EditPolicy; }
 export interface EventStreamOptions { afterId?: string | undefined; signal: AbortSignal; onEvent(event: ExecutionEvent): void; }
@@ -108,7 +108,7 @@ export interface ProviderVerification { connected: boolean; authenticated: boole
 export type ProviderLoginState = "idle" | "waiting" | "cancelling" | "checking" | "confirmed" | "unconfirmed" | "cancelled" | "expired" | "failed";
 /** One copy of a provider's CLI found on this computer; `active` is the one the Eleazar runs. */
 export interface ProviderInstallation { path: string; method: "npm" | "native" | "winget" | "scoop" | "homebrew" | "desktop" | "bundled" | "other"; version: string | null; active: boolean; }
-export interface ProviderStatus { supportsAutonomy?: true; supportedTasks?: string[]; supportsToolDenial?: boolean; installations?: ProviderInstallation[]; editPolicies?: readonly EditPolicy[]; provider: string; label: string; available: boolean; authenticated: boolean | null; version: string | null; detail: string; executable: { path: string; source: string } | null; transport: "acp" | "legacy"; roles: { implementer: boolean; reviewer: boolean }; login: { command: string; hint: string }; preferences: ProviderPreferences; verification: ProviderVerification | null; fetchedAt: string; updateCommand?: string; updateAvailability?: { state: "available" | "current"; version: string } | { state: "unavailable" }; interactiveLogin?: boolean; usage: ProviderUsageStatus; }
+export interface ProviderStatus { supportsAutonomy?: true; areaExecution?: true; supportedTasks?: string[]; supportsToolDenial?: boolean; installations?: ProviderInstallation[]; editPolicies?: readonly EditPolicy[]; provider: string; label: string; available: boolean; authenticated: boolean | null; version: string | null; detail: string; executable: { path: string; source: string } | null; transport: "acp" | "legacy"; roles: { implementer: boolean; reviewer: boolean }; login: { command: string; hint: string }; preferences: ProviderPreferences; verification: ProviderVerification | null; fetchedAt: string; updateCommand?: string; updateAvailability?: { state: "available" | "current"; version: string } | { state: "unavailable" }; interactiveLogin?: boolean; usage: ProviderUsageStatus; }
 export interface ControlRoomSnapshot { projects: Project[]; tasks: Task[]; runs: Run[]; logs: LogEntry[]; approvals: Approval[]; alerts: Alert[]; actions?: TaskOutboundAction[]; pullRequests?: TaskPullRequest[]; }
 /** New state of a project: directories with an `id` are kept (path fixed), the others are added, missing ones removed. */
 export interface UpdateProjectInput { name: string; isolation?: ProjectIsolation; directories: Array<{ id?: string; name?: string; path?: string }>; }
@@ -224,8 +224,8 @@ export interface ControlRoomClient {
   /** Ajustar: ties the card to the task the operator created from the detailed form. */
   linkProposal(conversationId: string, proposalId: string, taskId: string): Promise<ConversationMessage>;
   suggestCommit(taskId: string, choice?: OperationChoice): Promise<import("../../../../src/core/commit-message.js").CommitSuggestion>;
-  getAutonomy(projectId?: string): Promise<AutonomyScopes>;
-  saveAutonomy(policy: AutonomyPolicy | null, projectId?: string): Promise<AutonomyScopes>;
+  getAutonomy(projectId?: string, areaId?: string): Promise<AutonomyScopes>;
+  saveAutonomy(policy: AutonomyPolicy | null, projectId?: string, areaId?: string): Promise<AutonomyScopes>;
   getPurposeDefaults(projectId?: string): Promise<PurposeScopes>;
   savePurposeDefaults(defaults: PurposeDefaults, projectId?: string): Promise<PurposeScopes>;
   getWorktreeCommitFiles?(taskId: string): Promise<import("../../../../src/core/control-room.js").CommitFileGroup[]>;

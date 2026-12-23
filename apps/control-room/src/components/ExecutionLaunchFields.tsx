@@ -13,8 +13,8 @@ function choiceLabel({ label, available, authenticated }: ProviderStatus): strin
 export function ExecutionLaunchFields({ launch, busy, roots = [], worktree = false }: { launch: ExecutionLaunch; busy: boolean; roots?: Array<{ name: string; path: string }>; worktree?: boolean }) {
   const { acp, config, choices, chosen } = launch;
   const name = chosen?.label ?? "";
-  const automatic = choices.filter((item) => item.preferences.automatic && (!launch.policy || item.supportsAutonomy) && item.usage.quota?.state !== "exhausted");
-  const exhausted = choices.filter((item) => item.preferences.automatic && (!launch.policy || item.supportsAutonomy) && item.usage.quota?.state === "exhausted");
+  const automatic = choices.filter((item) => item.preferences.automatic && (!launch.area || item.areaExecution) && (!launch.policy || item.supportsAutonomy) && item.usage.quota?.state !== "exhausted");
+  const exhausted = choices.filter((item) => item.preferences.automatic && (!launch.area || item.areaExecution) && (!launch.policy || item.supportsAutonomy) && item.usage.quota?.state === "exhausted");
   const modelName = (id: string | null | undefined) => config?.models.find((item) => item.id === id)?.name;
   const saved = modelName(chosen?.preferences.defaultModel);
   const announced = modelName(config?.defaultModel) ?? config?.defaultModel;
@@ -24,7 +24,7 @@ export function ExecutionLaunchFields({ launch, busy, roots = [], worktree = fal
       <label>
         Provedor
         <Select value={launch.provider} onChange={launch.setProvider} disabled={busy}
-          options={[{ value: "", label: "Usar padrão" }, { value: "auto", label: "Automático" }, ...choices.map((item) => ({ value: item.provider, label: launch.policy && !item.supportsAutonomy ? item.label + " (incompatível)" : choiceLabel(item), disabled: (!!launch.policy && !item.supportsAutonomy) || !item.available || item.authenticated === false }))]} />
+          options={[{ value: "", label: "Usar padrão" }, { value: "auto", label: "Automático" }, ...choices.map((item) => ({ value: item.provider, label: (launch.area && !item.areaExecution) || (launch.policy && !item.supportsAutonomy) ? item.label + " (incompatível)" : choiceLabel(item), disabled: (launch.area && !item.areaExecution) || (!!launch.policy && !item.supportsAutonomy) || !item.available || item.authenticated === false }))]} />
       </label>
       {!launch.provider && <small>{launch.inherited}</small>}
       {(launch.provider === "auto" || (!launch.provider && launch.inherited.endsWith("Automático"))) && choices.length > 0 && (

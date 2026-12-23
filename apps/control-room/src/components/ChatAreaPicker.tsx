@@ -56,7 +56,7 @@ export function ChatAreaPicker({ client, project, areas, areaId, locked, disable
       onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); setOpen(false); }
         if (event.key === "Enter" && (event.target as HTMLElement).tagName === "INPUT") { event.preventDefault(); event.stopPropagation(); void create(); } }}>
       <legend>Nova área</legend>
-      <p>Escolha uma subpasta existente. O Claude fica limitado a ela quando trabalhar nessa Área.</p>
+      <p>Escolha uma subpasta existente. As execuções nesta Área ficam limitadas a ela.</p>
       {project.directories.length > 1 && <label>Pasta cadastrada
         <Select value={directoryId} onChange={setDirectoryId} options={project.directories.map((directory) => ({ value: directory.id, label: directory.name }))} />
       </label>}

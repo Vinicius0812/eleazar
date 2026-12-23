@@ -14,6 +14,8 @@ import { useConversation } from "./useConversation.js";
 import { useChatArea } from "./useChatArea.js";
 import { ChatAreaPicker } from "./ChatAreaPicker.js";
 import { ChatAreaTask } from "./ChatAreaTask.js";
+import { AutonomySummary } from "./AutonomySummary.js";
+import { useAutonomy } from "../services/autonomy.js";
 import { ComposerPopover } from "./ComposerPopover.js";
 import { WorkspaceSplitter, useCompactPanel, usePanelPreference, usePanelWidth } from "./WorkspaceSplitter.js";
 import { submitOnShortcut } from "./TaskComposer.js";
@@ -39,7 +41,7 @@ export function preferredChatHash(): string {
   try { if (window.localStorage.getItem("eleazar.chatSpace") === "chat") return "#/chat?space=chat"; } catch { /* storage may be disabled */ }
   return "#/chat";
 }
-type ImageDelivery = { imageIds: string[]; provider: string };
+type ProposalDelivery = { provider: string; imageIds?: string[] };
 type DraftContext = { key: string; files: File[]; references: ChatReference[]; projectId: string | null };
 const emptyAssignments = { claude: "", codex: "" };
 function isGroupReply(provider?: string) { return provider === "claude-demo" || provider === "codex-demo" || provider === "claude-api" || provider === "codex-api"; }
@@ -73,7 +75,7 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
   /** A chat opened from a project page keeps that project in its context. */
   projectId?: string | null;
   requestedSpace?: ConversationSpace | undefined;
-  onExecute(conversationId: string, proposal: TaskProposal, options?: ImageDelivery): void;
+  onExecute(conversationId: string, proposal: TaskProposal, options?: ProposalDelivery): void;
   onMissingTasks?(): void;
   onMissingConversation?: (() => void) | undefined;
   onAdjust(conversationId: string, proposal: TaskProposal): void;
@@ -572,7 +574,7 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
           {areaBlocked && <p role="status" className="chat-composer-hint">{scoped.loading ? "Carregando a Área…" : scoped.error || "A Área está indisponível. Nenhuma mensagem será enviada ao projeto inteiro."}</p>}
           {!areaBlocked && scoped.error && <p role="status" className="chat-composer-hint">{scoped.error}</p>}
           {scoped.taskError && areaId && <p role="status" className="chat-composer-hint">{scoped.taskError}</p>}
-          {area && <p className="chat-composer-hint">{mode === "chat" ? "Consulta sem ferramentas. Se quiser incluir um arquivo, selecione-o pelo +." : "O Claude trabalha só nesta pasta. Você confirma cada proposta."}</p>}
+          {area && <p className="chat-composer-hint">{mode === "chat" ? "Consulta sem ferramentas. Se quiser incluir um arquivo, selecione-o pelo +." : "O coordenador prepara uma proposta; a execução com edição usa um provedor compatível e fica limitada à pasta da Área."}</p>}
           {!general && !areaId && <p className="chat-composer-hint">
             <span>{composerHint({ mode, pinned: pinned ?? null, projects: facts.projects, extraContext: Boolean(files.length || context.references.length || brief) })}</span>
             {allowsOverride && settingsReady && <> <span>Nesta mensagem · {effectiveModel}</span></>}
@@ -641,7 +643,7 @@ function ChatMessage({ message, facts, busy, permissions, area, client, reloadAr
   onKeepChatting(): void;
   onRedirect(): void;
   imageUrl?: ((id: string) => string) | undefined;
-  onExecute(proposal: TaskProposal, options?: ImageDelivery): void;
+  onExecute(proposal: TaskProposal, options?: ProposalDelivery): void;
   onAdjust(proposal: TaskProposal): void;
   onDismiss(proposal: TaskProposal): void;
   onPermission(executionId: string, permissionId: string, optionId: string): void;
@@ -701,16 +703,23 @@ export function ProposalCard({ proposal, facts, busy, permissions, area, client,
   area?: ProjectArea | undefined;
   client?: ControlRoomClient;
   reloadArea?(): void;
-  onExecute(options?: ImageDelivery): void;
+  onExecute(options?: ProposalDelivery): void;
   onAdjust(): void;
   onDismiss(): void;
   onPermission(executionId: string, permissionId: string, optionId: string): void;
 }) {
   const [imageIds, setImageIds] = useState<string[]>([]);
   const [recipient, setRecipient] = useState("");
+  const [areaProvider, setAreaProvider] = useState("");
   const recipients = facts.providers.filter((provider) => provider.transport === "acp" && provider.roles.implementer && provider.preferences.enabled && provider.available);
   const project = facts.projects.find((item) => item.id === proposal.projectId);
   const areaProposal = proposal.areaId !== undefined;
+  const autonomy = useAutonomy(areaProposal ? client : undefined, proposal.projectId, proposal.areaId);
+  const policy = autonomy?.data?.effective;
+  const policyLoading = areaProposal && Boolean(client?.getAutonomy) && !autonomy;
+  const areaChoices = facts.providers.filter((provider) => !policyLoading && provider.areaExecution && (!policy || provider.supportsAutonomy)
+    && provider.transport === "acp" && provider.roles.implementer && provider.preferences.enabled && provider.available && provider.authenticated !== false);
+  const chosenAreaProvider = areaProvider || (areaChoices.some((item) => item.provider === proposal.agent) ? proposal.agent : "");
   const boundArea = area?.id === proposal.areaId && area?.projectId === proposal.projectId ? area : undefined;
   const folders = areaProposal ? [boundArea?.path ?? "Área indisponível"] : proposal.directoryIds.map((id) => project?.directories.find((directory) => directory.id === id)?.name ?? "pasta removida");
   const agent = proposal.agent === "auto" ? "Automático" : facts.providers.find((item) => item.provider === proposal.agent)?.label ?? (proposal.agent === "claude" ? "Claude Code" : proposal.agent);
@@ -734,6 +743,15 @@ export function ProposalCard({ proposal, facts, busy, permissions, area, client,
         {proposal.references.map((item, index) => <li className="chat-tag" key={index}>{chatReferenceLabel(item)}</li>)}
       </ul> : null}
       <details className="proposal-prompt"><summary>Instruções para o agente</summary><p className="task-request-text">{proposal.prompt}</p></details>
+      {areaProposal && <>
+        <p className="chat-composer-hint">A execução pode criar e editar arquivos apenas na Área. A consulta anterior não usou ferramentas.</p>
+        <AutonomySummary policy={policy} error={autonomy?.error} />
+        {proposal.status === "proposed" && <label>Provedor da execução<Select aria-label="Provedor da execução na Área" value={chosenAreaProvider}
+          onChange={setAreaProvider} disabled={busy} options={[{ value: "", label: "Escolha um provedor" },
+            ...areaChoices.map((item) => ({ value: item.provider, label: item.label }))]} /></label>}
+        {proposal.status === "proposed" && (policyLoading ? <p role="status">Consultando permissões da Área…</p>
+          : !areaChoices.length && <p role="alert">Nenhum provedor disponível garante as permissões desta Área.</p>)}
+      </>}
       {proposal.status === "proposed" && Boolean(proposal.attachments?.length) && <fieldset className="chat-proposal-images" disabled={busy}>
         <legend>Enviar imagens à tarefa (opcional)</legend>
         <p>Por padrão, o agente recebe só as instruções. Marque as imagens que você quer enviar, inclusive se a tarefa for retomada depois.</p>
@@ -749,8 +767,8 @@ export function ProposalCard({ proposal, facts, busy, permissions, area, client,
           <button type="button" className="text-button" disabled={busy} onClick={onDismiss}><X size={14} aria-hidden="true" /> Descartar</button>
           {!areaProposal && <button type="button" className="secondary" disabled={busy || imageIds.length > 0 || Boolean(proposal.references?.length)}
             title={proposal.references?.length ? "Para preservar o contexto, peça os ajustes no chat e revise a nova proposta." : undefined} onClick={onAdjust}>Ajustar</button>}
-          <button type="button" className="primary" disabled={busy || !project || (areaProposal && !boundArea) || (imageIds.length > 0 && !recipients.some((item) => item.provider === recipient))}
-            onClick={() => imageIds.length ? onExecute({ imageIds, provider: recipient }) : onExecute()}>Executar</button>
+          <button type="button" className="primary" disabled={busy || !project || (areaProposal && (!boundArea || !chosenAreaProvider)) || (imageIds.length > 0 && !recipients.some((item) => item.provider === recipient))}
+            onClick={() => areaProposal ? onExecute({ provider: chosenAreaProvider }) : imageIds.length ? onExecute({ imageIds, provider: recipient }) : onExecute()}>Executar</button>
         </div>
       )}
       {proposal.status === "executed" && (!areaProposal || !task) && (
@@ -760,7 +778,7 @@ export function ProposalCard({ proposal, facts, busy, permissions, area, client,
         </div>
       )}
       {boundArea && client && reloadArea && task?.areaId === boundArea.id &&
-        <ChatAreaTask client={client} area={boundArea} task={task} run={facts.runs.find((run) => run.taskId === task.id)} reload={reloadArea} />}
+        <ChatAreaTask client={client} area={boundArea} task={task} run={facts.runs.find((run) => run.taskId === task.id)} providers={facts.providers} reload={reloadArea} />}
       {permissions?.permissions.map((permission) => (
         <PermissionCard key={permission.id} permission={permission} busy={busy} onChoose={(optionId) => onPermission(permissions.run.id, permission.id, optionId)} />
       ))}

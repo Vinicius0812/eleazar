@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -7,6 +7,7 @@ import { createControlRoomServer } from "../src/control-room/local-api.js";
 import { ProjectAreas } from "../src/control-room/project-areas.js";
 import { ControlRoomTaskExecutor } from "../src/control-room/task-executor.js";
 import { autonomySettings, parseAutonomy, type AutonomyPolicy } from "../src/core/autonomy.js";
+import { previewAreaPolicy, previewPolicy } from "../src/core/autonomy-rules.js";
 import type { AgentRunRequest } from "../src/core/contracts.js";
 import { Orchestrator } from "../src/core/orchestrator.js";
 import { SqliteControlRoomStore } from "../src/persistence/sqlite-control-room-store.js";
@@ -55,6 +56,19 @@ async function fixture() {
 }
 
 describe("Autonomia das tarefas", () => {
+  it("mantém bloqueios ancestrais e grafias distintas ao combinar Área e projeto", () => {
+    const parent = previewPolicy({ profile: "automatic", rules: {}, paths: [
+      { path: "src", access: "read-only" }, { path: "src/Secret", access: "deny" }, { path: "src/secret", access: "review" }
+    ] })!;
+    expect(previewAreaPolicy(automatic, parent, "src")).toEqual({ profile: "automatic",
+      rules: { read: "allow", create: "deny", edit: "deny" }, paths: [
+        { path: "Secret", access: "deny" }, { path: "secret", access: "review" }
+      ] });
+    expect(previewAreaPolicy(automatic, previewPolicy({ profile: "advanced", rules: {}, paths: [
+      { path: "src", access: "deny" }
+    ] }), "src/nested")?.rules).toEqual({ read: "deny", create: "deny", edit: "deny" });
+  });
+
   it("salva perfis independentes, herda regras e restrições no avançado e restaura com null", async () => {
     const f = await fixture();
     const empty = { global: null, project: null, effective: null };
@@ -129,15 +143,66 @@ describe("Autonomia das tarefas", () => {
     expect(f.store.listExecutions(waiting.id)[0]?.summary).toContain("autonomia");
   });
 
-  it("impede recortes de Área e raízes sobrepostas de contornar caminhos restritos", async () => {
+  it("aplica a política em Área e impede raízes sobrepostas de contornar caminhos restritos", async () => {
     const f = await fixture();
     f.store.saveAutonomy(null, supervised);
     const area = new ProjectAreas(f.service).create(f.project.id, f.project.directories[0]!.id, "src", "Fonte");
     const task = f.service.createTask({ projectId: f.project.id, areaId: area.id, title: "Área", prompt: "Veja" });
-    await expect(f.executor.start(task.id, "claude")).rejects.toThrow(/Área/);
+    await f.executor.start(task.id, "claude");
+    await f.settled();
+    expect(f.calls[0]?.autonomy?.paths).toEqual([{ path: "locked", access: "deny" }]);
     const nested = f.service.updateProject(f.project.id, { name: "Teste", directories: [{ id: area.directoryId }, { path: join(f.root, "src") }] });
     const both = f.service.createTask({ projectId: nested.id, directoryIds: nested.directories.map((dir) => dir.id), scopeConfirmed: true, title: "Duas", prompt: "Veja" });
     await expect(f.executor.start(both.id)).rejects.toThrow(/sobreposição/);
-    expect(f.run).not.toHaveBeenCalled();
+    expect(f.run).toHaveBeenCalledOnce();
+  });
+
+  it("rebaseia restrições herdadas na Área, persiste limites locais e omite caminhos negados", async () => {
+    const f = await fixture();
+    const areaHost = new ProjectAreas(f.service);
+    const area = areaHost.create(f.project.id, f.project.directories[0]!.id, "src", "Fonte");
+    await writeFile(join(f.root, "src", "visible.ts"), "visible");
+    await writeFile(join(f.root, "src", "hidden.ts"), "hidden");
+    const parent: AutonomyPolicy = { profile: "automatic", rules: {}, paths: [
+      { path: "src", access: "review" }, { path: "src/hidden.ts", access: "deny" }
+    ] };
+    const local: AutonomyPolicy = { profile: "advanced", rules: { edit: "allow" }, paths: [
+      { path: "visible.ts", access: "read-only" }
+    ] };
+    expect((await f.save(f.global, parent)).status).toBe(200);
+    const url = f.local + "&areaId=" + area.id;
+    expect((await f.save(url, local)).status).toBe(200);
+    const settings = await (await fetch(url)).json();
+    expect(settings).toEqual({ global: parent, project: null, area: local, effective: {
+      profile: "advanced", rules: { read: "allow", create: "ask", edit: "ask" },
+      paths: [{ path: "hidden.ts", access: "deny" }, { path: "visible.ts", access: "read-only" }]
+    } });
+    const reopened = new SqliteControlRoomStore(f.db);
+    try { expect(autonomySettings(reopened, f.project.id, area.id)).toEqual(settings); } finally { reopened.close(); }
+    expect(await areaHost.executionFiles(join(f.root, "src"), settings.effective)).toEqual(["visible.ts"]);
+    const ask = await (await f.save(url, { ...local, rules: { read: "ask", edit: "allow" } })).json();
+    expect(ask.effective.rules.read).toBe("ask");
+    expect(await areaHost.executionFiles(join(f.root, "src"), ask.effective)).toEqual([]);
+    expect(() => areaHost.references(f.project.id, area.id, [{ areaId: area.id, projectId: f.project.id,
+      directoryId: area.directoryId, path: "visible.ts", kind: "file" }], false)).toThrow(/bloqueada/);
+    expect((await f.save(url, local)).status).toBe(200);
+    expect(() => areaHost.references(f.project.id, area.id, [{ areaId: area.id, projectId: f.project.id,
+      directoryId: area.directoryId, path: "hidden.ts", kind: "file" }], false)).toThrow(/bloqueada/);
+    const task = f.service.createTask({ projectId: f.project.id, areaId: area.id, title: "Área", prompt: "Leia a Área" });
+    await f.executor.start(task.id, "claude");
+    await f.settled();
+    expect(f.calls[0]?.autonomy).toEqual(settings.effective);
+    expect(f.calls[0]?.prompt).toContain("visible.ts");
+    expect(f.calls[0]?.prompt).not.toContain("hidden.ts");
+    const events = f.store.listExecutionEvents(f.store.listExecutions(task.id)[0]!.id);
+    expect(events.find(event => event.kind === "edit_policy")?.payload.autonomy).toEqual(settings.effective);
+    const referenced = f.service.createTask({ projectId: f.project.id, areaId: area.id, title: "Referência antiga",
+      prompt: "Leia\n\nArquivos e pastas de referência (caminhos relativos à Área):\n" + JSON.stringify([{ kind: "file", path: "visible.ts" }]) });
+    expect((await f.save(url, { ...local, paths: [{ path: "visible.ts", access: "deny" }] })).status).toBe(200);
+    await f.executor.start(referenced.id, "claude");
+    await f.settled();
+    expect(f.store.getTask(referenced.id)?.status).toBe("failed");
+    expect(f.calls).toHaveLength(1);
+    expect((await f.save(f.local + "&areaId=missing", local)).status).toBe(404);
   });
 });

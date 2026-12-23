@@ -59,7 +59,7 @@ function readDecision(tool: EditTool, roots: readonly string[], area: boolean): 
 
 /** The identity is checked after a human decision, never sent to the audit log. */
 export function claudeAutonomyDecision(tool: EditTool, roots: readonly string[], policy: EditPolicy,
-  autonomy: EffectiveAutonomy, managedRoots: readonly string[] = []): ScopedEditDecision & { identity?: string } {
+  autonomy: EffectiveAutonomy, managedRoots: readonly string[] = [], area = false): ScopedEditDecision & { identity?: string } {
   const deny = (reason: string): ScopedEditDecision => ({ decision: "deny", reason, locations: [] });
   try {
     if (policy !== "scope" && policy !== "review" || !["supervised", "automatic", "advanced"].includes(autonomy.profile) ||
@@ -67,7 +67,7 @@ export function claudeAutonomyDecision(tool: EditTool, roots: readonly string[],
       return deny("Perfil ou metadados incompatíveis.");
     }
     const allowed = checkedRoots(roots, managedRoots);
-    const verified = tool.name === "Read" ? readDecision(tool, allowed, false) : claudeEditDecision(tool, roots, policy, managedRoots);
+    const verified = tool.name === "Read" ? readDecision(tool, allowed, area) : claudeEditDecision(tool, roots, policy, managedRoots, area);
     const path = verified.locations[0];
     if (!path || verified.decision === "deny") return verified;
     const info = lstatSync(path, { bigint: true, throwIfNoEntry: false });

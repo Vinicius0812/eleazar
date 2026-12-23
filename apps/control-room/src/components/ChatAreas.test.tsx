@@ -2,9 +2,9 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useEffect, useState } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
-import { ChatPage, chatRoute, type ChatFacts } from "./ChatPage.js";
+import { ChatPage, ProposalCard, chatRoute, type ChatFacts } from "./ChatPage.js";
 import { chooseOption } from "../test-utils/chooseOption.js";
-import type { ControlRoomClient, Conversation, ConversationMessage, Project, ProjectArea, Run, Task } from "../services/contracts.js";
+import type { ControlRoomClient, Conversation, ConversationMessage, Project, ProjectArea, ProviderStatus, Run, Task } from "../services/contracts.js";
 
 const at = "2026-12-10T23:30:00.000Z";
 const project: Project = { id: "p1", name: "Eleazar", path: "C:/dev/eleazar", isolation: "worktree", autoDelegate: true, createdAt: at,
@@ -49,7 +49,7 @@ it("selects an Area in Code, keeps a separate draft, and sends only scoped refer
   await chooseOption(user, "Área da conversa", /Interface/);
   await waitFor(() => expect(message).toHaveValue(""));
   expect(window.location.hash).toContain("area=a1");
-  expect(await screen.findByText("O Claude trabalha só nesta pasta. Você confirma cada proposta.")).toBeInTheDocument();
+  expect(await screen.findByText(/O coordenador prepara uma proposta; a execução com edição/)).toBeInTheDocument();
   expect(screen.queryByRole("link", { name: /Tarefa detalhada/ })).not.toBeInTheDocument();
   await chooseOption(user, "Modo da mensagem", "Perguntar sobre o projeto");
   await user.click(screen.getByRole("button", { name: "Adicionar referência" }));
@@ -128,4 +128,25 @@ it("keeps a finished Area task's files, result and continuation in the chat card
   await user.type(screen.getByRole("textbox", { name: "Instrução para continuar a tarefa" }), "Faça mais um ajuste");
   await user.click(screen.getByRole("button", { name: "Continuar nesta Área" }));
   expect(sendTaskMessage).toHaveBeenCalledWith(task.id, "Faça mais um ajuste");
+});
+
+it("offers only Area-capable providers for execution after a tool-free consultation", async () => {
+  const user = userEvent.setup();
+  const eligible = { provider: "claude", label: "Claude", areaExecution: true, supportsAutonomy: true, transport: "acp",
+    roles: { implementer: true, reviewer: false }, preferences: { enabled: true, automatic: true }, available: true, authenticated: true } as unknown as ProviderStatus;
+  const other = { ...eligible, provider: "other", label: "Outro", areaExecution: undefined } as unknown as ProviderStatus;
+  const client = mockClient({ getAutonomy: vi.fn(async () => ({ global: { profile: "supervised" as const, rules: {}, paths: [] }, project: null, area: null,
+    effective: { profile: "supervised" as const, rules: { read: "allow" as const, create: "ask" as const, edit: "ask" as const }, paths: [] } })) });
+  const onExecute = vi.fn();
+  render(<ProposalCard proposal={{ id: "proposal-1", areaId: area.id, projectId: project.id, targetDirectoryId: area.directoryId,
+    directoryIds: [area.directoryId], title: "Ajustar", prompt: "Ajustar arquivos", agent: "auto", status: "proposed", taskId: null }}
+    facts={{ ...facts, providers: [eligible, other] }} busy={false} area={area} client={client}
+    onExecute={onExecute} onAdjust={vi.fn()} onDismiss={vi.fn()} onPermission={vi.fn()} />);
+  expect(await screen.findByText("Autonomia · Supervisionado")).toBeInTheDocument();
+  expect(screen.getByText(/A consulta anterior não usou ferramentas/)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Executar" })).toBeDisabled();
+  await chooseOption(user, "Provedor da execução na Área", "claude");
+  expect(screen.getByRole("button", { name: "Executar" })).toBeEnabled();
+  await user.click(screen.getByRole("button", { name: "Executar" }));
+  expect(onExecute).toHaveBeenCalledWith({ provider: "claude" });
 });

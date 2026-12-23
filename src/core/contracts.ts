@@ -197,6 +197,7 @@ export interface ProviderConfig extends ProviderCatalog {
 }
 
 export interface RouteRequest {
+  requireAreaExecution?: boolean;
   requireAutonomy?: boolean;
   requireToolDenial?: boolean;
   prompt: string;

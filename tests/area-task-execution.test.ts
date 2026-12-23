@@ -127,7 +127,7 @@ it("executes an approved proposal and resumes in the same Area after a backend r
     service = createLocalControlRoomService(store, { worktreeRoot });
     const restarted = new ControlRoomTaskExecutor(service, orchestrator, registry);
     expect(store.getTask(task.id)?.areaId).toBe(a.id);
-    await expect(restarted.continueTask(task.id, "Continue", "codex")).rejects.toThrow("Claude ACP");
+    await expect(restarted.continueTask(task.id, "Continue", "codex")).rejects.toThrow("provedor ACP compatível");
     failNext = true;
     await restarted.continueTask(task.id, "Continue");
     await vi.waitFor(() => expect(store.getTask(task.id)?.status).toBe("failed"), { timeout: 5_000 });

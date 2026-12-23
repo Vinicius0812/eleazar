@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
-import { isValidAutonomyPath, previewPolicy } from "../../../../src/core/autonomy-rules.js";
+import { isValidAutonomyPath, previewAreaPolicy, previewPolicy } from "../../../../src/core/autonomy-rules.js";
 import type { AutonomyAction, AutonomyDecision, AutonomyPath, AutonomyScopes, ControlRoomClient, EffectiveAutonomy, ProviderStatus } from "./contracts.js";
 
-export { previewPolicy };
+export { previewAreaPolicy, previewPolicy };
 
 export const profileNames = { supervised: "Supervisionado", automatic: "Automático", advanced: "Avançado" };
 export const actionNames = { read: "Leitura", create: "Criação", edit: "Edição" };
@@ -25,23 +25,24 @@ export function ruleText(rules: EffectiveAutonomy["rules"], review = false) {
   }).join("  /  ");
 }
 
-export function useAutonomy(client?: ControlRoomClient, projectId?: string) {
+export function useAutonomy(client?: ControlRoomClient, projectId?: string, areaId?: string) {
   const [state, setState] = useState<{ id: string; data?: AutonomyScopes; error?: string }>();
+  const id = JSON.stringify([projectId, areaId]);
   useEffect(() => {
     if (!projectId || !client?.getAutonomy) { setState(undefined); return; }
     let active = true;
-    void client.getAutonomy(projectId).then((data) => { if (active) setState({ id: projectId, data }); },
-      () => { if (active) setState({ id: projectId, error: "Não foi possível consultar a autonomia. O servidor verificará as permissões ao iniciar." }); });
+    void client.getAutonomy(projectId, areaId).then((data) => { if (active) setState({ id, data }); },
+      () => { if (active) setState({ id, error: "Não foi possível consultar a autonomia. O servidor verificará as permissões ao iniciar." }); });
     return () => { active = false; };
-  }, [client, projectId]);
-  return state?.id === projectId ? state : undefined;
+  }, [client, projectId, areaId]);
+  return state?.id === id ? state : undefined;
 }
 
-export function autonomyConflict(providers: ProviderStatus[], provider: string | undefined) {
+export function autonomyConflict(providers: ProviderStatus[], provider: string | undefined, area = false, requireAutonomy = true) {
   if (provider && provider !== "auto") {
     const chosen = providers.find((item) => item.provider === provider);
-    if (chosen && !chosen.supportsAutonomy) return chosen.label + " não oferece o controle exigido pelo perfil. Escolha um provedor compatível.";
-  } else if (providers.length && !providers.some((item) => item.supportsAutonomy && item.preferences.enabled && item.preferences.automatic && item.available && item.authenticated !== false)) {
+    if (chosen && ((requireAutonomy && !chosen.supportsAutonomy) || (area && !chosen.areaExecution))) return chosen.label + " não oferece o controle exigido " + (requireAutonomy ? "pelo perfil" : "pela Área") + ". Escolha um provedor compatível.";
+  } else if (providers.length && !providers.some((item) => (!requireAutonomy || item.supportsAutonomy) && (!area || item.areaExecution) && item.preferences.enabled && item.preferences.automatic && item.available && item.authenticated !== false)) {
     return "Não há provedor automático compatível disponível. Verifique os provedores em Configurações.";
   }
   return "";

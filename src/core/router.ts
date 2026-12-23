@@ -50,6 +50,7 @@ export class Router {
     const explicit = request.preferredProvider !== undefined;
     const pool = this.registry.list().filter(({ descriptor }) => {
       if (request.requireToolDenial && !descriptor.supportsToolDenial) return false;
+      if (request.requireAreaExecution && (!descriptor.areaExecution || descriptor.transport !== "acp")) return false;
       if (request.requireAutonomy && (!descriptor.supportsAutonomy || descriptor.transport !== "acp")) return false;
       if (explicit) return descriptor.id === request.preferredProvider;
       const preferences = this.registry.preferences(descriptor.id);

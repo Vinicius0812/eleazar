@@ -57,7 +57,7 @@ export function createHttpControlRoomClient(baseUrl = apiBase): ControlRoomClien
     } catch { return false; }
   };
   const conversation = (id: string) => `/conversations/${encodeURIComponent(id)}`;
-  const scopeQuery = (projectId?: string) => projectId ? "?projectId=" + encodeURIComponent(projectId) : "";
+  const scopeQuery = (projectId?: string, areaId?: string) => projectId ? "?projectId=" + encodeURIComponent(projectId) + (areaId ? "&areaId=" + encodeURIComponent(areaId) : "") : "";
   const purposeDefaults = (projectId?: string) => "/purpose-defaults" + scopeQuery(projectId);
   const areas = (id: string) => `/projects/${encodeURIComponent(id)}/areas`;
   const git = <T>(id: string, operation: "suggest" | "preview" | "confirm", input: object) =>
@@ -134,9 +134,9 @@ export function createHttpControlRoomClient(baseUrl = apiBase): ControlRoomClien
     suggestCommit(taskId: string, choice = {}) {
       return request<import("./contracts.js").CommitSuggestion>(`/tasks/${encodeURIComponent(taskId)}/commit-suggestion`, { method: "POST", body: JSON.stringify(choice) });
     },
-    getAutonomy(projectId) { return request<import("./contracts.js").AutonomyScopes>("/autonomy" + scopeQuery(projectId)); },
-    saveAutonomy(policy, projectId) {
-      return request<import("./contracts.js").AutonomyScopes>("/autonomy" + scopeQuery(projectId), { method: "POST", body: JSON.stringify({ policy }) });
+    getAutonomy(projectId, areaId) { return request<import("./contracts.js").AutonomyScopes>("/autonomy" + scopeQuery(projectId, areaId)); },
+    saveAutonomy(policy, projectId, areaId) {
+      return request<import("./contracts.js").AutonomyScopes>("/autonomy" + scopeQuery(projectId, areaId), { method: "POST", body: JSON.stringify({ policy }) });
     },
     getPurposeDefaults(projectId) { return request<import("./contracts.js").PurposeScopes>(purposeDefaults(projectId)); },
     savePurposeDefaults(defaults, projectId) {

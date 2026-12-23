@@ -119,11 +119,26 @@ it("rechecks the actual target after waiting for review, even if both operations
   expect(JSON.parse(result.response)).toEqual([denied, once]);
 });
 
+it("combines an Area's file restrictions and rebased autonomy paths, including after manual review", async () => {
+  const { cwd, file } = await fixture();
+  const hidden = join(cwd, ".hidden");
+  await writeFile(hidden, "secret");
+  let valid = true;
+  const result = await client().run({ cwd, editPolicy: "scope",
+    assertAreaScope() { if (!valid) throw Error("Área alterada"); },
+    autonomy: { ...automatic, paths: [{ path: "sample.ts", access: "read-only" }, { path: "manual", access: "review" }] },
+    prompt: prompt([{ tool: read(file) }, { tool: write(file) }, { tool: read(hidden) }, { tool: write(join(cwd, "dist", "file")) },
+      { tool: write(join(cwd, "new.ts")) }, { tool: write(join(cwd, "manual")) }]),
+    onPermission: () => { valid = false; return "once"; } });
+  expect(valid).toBe(false);
+  expect(JSON.parse(result.response)).toEqual([once, denied, denied, denied, once, denied]);
+});
+
 it("rejects an incompatible or resumed session before launching a provider", async () => {
   const resolveRuntime = vi.fn(async () => { throw Error("unexpected launch"); });
   const claude = new ClaudeAcpClient({ entryPath: "unused", resolveRuntime });
   const request = { cwd: process.cwd(), prompt: "fixture", autonomy: automatic, editPolicy: "scope" as const };
-  for (const extra of [{ sessionId: "prior" }, { tools: "read" as const }, { assertAreaScope() {} }]) {
+  for (const extra of [{ sessionId: "prior" }, { tools: "read" as const }, { assertAreaScope() {}, additionalDirectories: [process.cwd()] }]) {
     expect(await claude.run({ ...request, ...extra })).toMatchObject({ status: "error" });
   }
   expect(await new CodexAcpClient({ entryPath: "unused", resolveRuntime }).run(request)).toMatchObject({ status: "error" });

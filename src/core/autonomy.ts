@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { EditPolicy } from "./contracts.js";
-import { isDuplicateAutonomyPath, isValidAutonomyPath, previewPolicy, type AutonomyPolicy, type EffectiveAutonomy } from "./autonomy-rules.js";
+import { isDuplicateAutonomyPath, isValidAutonomyPath, previewAreaPolicy, previewPolicy, type AutonomyPolicy, type EffectiveAutonomy } from "./autonomy-rules.js";
 export type { AutonomyPolicy, EffectiveAutonomy } from "./autonomy-rules.js";
 
 const action = z.enum(["allow", "ask", "deny"]);
@@ -14,7 +14,7 @@ const policySchema = z.strictObject({
   rules: rules.partial(),
   paths: z.array(pathRule).max(100)
 });
-const effectiveSchema = policySchema.extend({ rules, paths: z.array(pathRule).max(200) });
+const effectiveSchema = policySchema.extend({ rules, paths: z.array(pathRule).max(300) });
 
 export function parseAutonomy(input: unknown): AutonomyPolicy {
   const result = policySchema.safeParse(input);
@@ -32,16 +32,25 @@ export function recordedAutonomy(input: unknown): EffectiveAutonomy | undefined 
   return effectiveSchema.safeParse(input).data;
 }
 
-interface PolicyReader { getAutonomy(projectId: string | null): AutonomyPolicy | null; }
-
-export function autonomySettings(store: PolicyReader, projectId: string | null) {
-  const global = store.getAutonomy(null);
-  const project = projectId ? store.getAutonomy(projectId) : null;
-  return { global, project, effective: previewPolicy(project, global) };
+interface PolicyReader {
+  getAutonomy(projectId: string | null): AutonomyPolicy | null;
+  getAreaAutonomy(areaId: string): AutonomyPolicy | null;
+  getArea(areaId: string): { projectId: string; path: string } | null;
 }
 
-export function turnAutonomy(store: PolicyReader, projectId: string, mode: EditPolicy): EffectiveAutonomy | undefined {
-  const { effective } = autonomySettings(store, projectId);
+export function autonomySettings(store: PolicyReader, projectId: string | null, areaId?: string) {
+  const global = store.getAutonomy(null);
+  const project = projectId ? store.getAutonomy(projectId) : null;
+  const parent = previewPolicy(project, global);
+  if (areaId === undefined) return { global, project, effective: parent };
+  const areaScope = store.getArea(areaId);
+  if (!areaScope || areaScope.projectId !== projectId) throw new Error("Área não encontrada neste projeto.");
+  const area = store.getAreaAutonomy(areaId);
+  return { global, project, area, effective: previewAreaPolicy(area, parent, areaScope.path) };
+}
+
+export function turnAutonomy(store: PolicyReader, projectId: string, mode: EditPolicy, areaId?: string): EffectiveAutonomy | undefined {
+  const { effective } = autonomySettings(store, projectId, areaId);
   if (!effective) return undefined;
   if (mode === "review") {
     for (const key of ["create", "edit"] as const) {

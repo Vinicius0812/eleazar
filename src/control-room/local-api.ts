@@ -110,7 +110,8 @@ async function route(service: ControlRoomService, executor: ControlRoomTaskExecu
         typeof body.path === "string" ? body.path : "", stringField(body, "name")));
     }
   }
-  if (url.searchParams.has("areaId") && !(method === "GET" && url.pathname === "/api/control-room/tasks")) {
+  if (url.searchParams.has("areaId") && !(method === "GET" && url.pathname === "/api/control-room/tasks") &&
+    url.pathname !== "/api/control-room/autonomy") {
     throw new Error("Use a rota de arquivos ou conversas da Área.");
   }
   const areaTaskRoute = /^\/api\/control-room\/tasks\/([^/]+)\/(?:files(?:\/.*)?|changes|actions|direct-publishing|commit-files|commit-suggestion|edit-suggestion|pull-requests\/refresh|dispatch)$/.exec(url.pathname);
@@ -120,14 +121,19 @@ async function route(service: ControlRoomService, executor: ControlRoomTaskExecu
   if (method === "GET" && url.pathname === "/api/control-room/snapshot") return json(response, 200, service.snapshot(true));
   if (url.pathname === "/api/control-room/autonomy" && (method === "GET" || method === "POST")) {
     const projectId = url.searchParams.get("projectId");
+    const areaId = url.searchParams.get("areaId");
     if (url.searchParams.getAll("projectId").length > 1) throw new Error("Informe somente um projeto.");
+    if (url.searchParams.getAll("areaId").length > 1 || areaId !== null && projectId === null) throw new Error("Informe uma Área e seu projeto.");
     if (projectId !== null && !service.getProject(projectId)) throw Object.assign(new Error("Projeto não encontrado."), { statusCode: 404 });
+    if (areaId !== null) new ProjectAreas(service).require(projectId!, areaId);
     if (method === "POST") {
       const body = await readBody(request);
       if (Object.keys(body).length !== 1 || !Object.hasOwn(body, "policy")) throw new Error("Informe somente o campo policy.");
-      service.store.saveAutonomy(projectId, body.policy === null ? null : parseAutonomy(body.policy));
+      const policy = body.policy === null ? null : parseAutonomy(body.policy);
+      if (areaId !== null) service.store.saveAreaAutonomy(areaId, policy);
+      else service.store.saveAutonomy(projectId, policy);
     }
-    return json(response, 200, autonomySettings(service.store, projectId));
+    return json(response, 200, autonomySettings(service.store, projectId, areaId ?? undefined));
   }
   if (url.pathname === "/api/control-room/purpose-defaults" && (method === "GET" || method === "POST")) {
     const projectId = url.searchParams.get("projectId");
@@ -685,8 +691,9 @@ async function routeConversations(conversations: ConversationService | undefined
   if (proposal.status !== "proposed") throw Object.assign(new Error("Esta proposta nao esta mais disponivel."), { statusCode: 409 });
   const provider = optionalString(body, "provider") ?? proposal.agent;
   if (provider !== "auto" && !isProviderName(provider)) throw new Error("Provedor invalido.");
-  if (proposal.areaId !== undefined && (provider !== "claude" || Object.hasOwn(body, "imageIds"))) {
-    throw Object.assign(new Error("Propostas de Área só podem ser executadas por Claude ACP, sem anexos."), { statusCode: 409 });
+  if (proposal.areaId !== undefined && (Object.hasOwn(body, "imageIds") || provider !== "auto" &&
+    (executor.registry.get(provider)?.descriptor.areaExecution !== true || executor.registry.get(provider)?.descriptor.transport !== "acp"))) {
+    throw Object.assign(new Error("Propostas de Área exigem um provedor ACP compatível, sem anexos."), { statusCode: 409 });
   }
   const images = conversations.proposalImages(id, proposal, body.imageIds);
   if (images.length && (!optionalString(body, "provider") || provider === "auto")) {

@@ -22,12 +22,12 @@ const sameScope = (a: Task, b: Task) => a.projectId === b.projectId && a.targetD
 export function useExecutionLaunch(client: ControlRoomClient, runs: Run[], tasks: Task[], task: Task | null, providers: ProviderStatus[], profiles: AgentProfile[] = []) {
   const [provider, setProvider] = useState<ExecutionProvider>("");
   const defaults = usePurposeDefaults(task ? client : undefined, task?.projectId);
-  const autonomy = useAutonomy(client, task?.projectId);
+  const autonomy = useAutonomy(client, task?.projectId, task?.areaId);
   const policy = autonomy?.data?.effective;
   const profile = task?.profileGuidanceOnly ? undefined : profiles.find((item) => item.id === task?.agentProfileId);
   const purpose = task?.kind;
   const inheritedProvider = profile?.provider ?? (isTaskPurpose(purpose) ? (defaults?.data?.project[purpose] ?? defaults?.data?.global[purpose])?.provider : undefined);
-  const conflict = !policy ? "" : task?.areaId ? "Tarefas de Área não podem iniciar com um perfil ativo." : autonomyConflict(providers, provider || inheritedProvider);
+  const conflict = policy || task?.areaId ? autonomyConflict(providers, provider || inheritedProvider, Boolean(task?.areaId), Boolean(policy)) : "";
   const [editPolicy, setEditPolicy] = useState<EditPolicy>("scope");
   const [loaded, setLoaded] = useState<LoadedCatalog | null>(null);
   const [choice, setChoice] = useState<Choice>({ key: "", model: "", resume: false });
@@ -59,7 +59,7 @@ export function useExecutionLaunch(client: ControlRoomClient, runs: Run[], tasks
     return previous && run.sessionId && run.provider === acp && run.transport === "acp"
       && (run.status === "completed" || run.status === "failed") && sameScope(previous, task);
   }) : undefined;
-  const canOfferResume = !policy && Boolean(resumableRun) && status === "ready" && config?.capabilities?.loadSession === true;
+  const canOfferResume = !policy && !task?.areaId && Boolean(resumableRun) && status === "ready" && config?.capabilities?.loadSession === true;
   const resume = canOfferResume && selected.resume;
 
   const reset = useCallback(() => { setProvider(""); setEditPolicy("scope"); setChoice({ key: "", model: "", resume: false }); }, []);
@@ -68,7 +68,7 @@ export function useExecutionLaunch(client: ControlRoomClient, runs: Run[], tasks
   return {
     /** Providers the operator can pick: enabled and able to implement. */
     inherited: taskDefaultLabel(task?.kind, providers, profile, defaults),
-    policy, conflict, policyError: autonomy?.error,
+    policy, conflict, area: Boolean(task?.areaId), policyError: autonomy?.error,
     choices: providers.filter((item) => isTaskPurpose(task?.kind) ? supportsPurpose(item, task.kind) : item.preferences.enabled && item.roles.implementer),
     chosen,
     editPolicy, setEditPolicy,
