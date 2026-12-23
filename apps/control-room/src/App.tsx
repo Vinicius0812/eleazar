@@ -418,7 +418,7 @@ export function App({ client }: { client: ControlRoomClient }) {
     client.listTemplates().then((items) => { if (alive) setTemplates(items); }).catch(() => undefined);
     return () => { alive = false; };
   }, [client, composing]);
-  const launch = useExecutionLaunch(client, data?.runs ?? [], data?.tasks ?? [], dialog?.kind === "execute" ? dialog.task : null, providers);
+  const launch = useExecutionLaunch(client, data?.runs ?? [], data?.tasks ?? [], dialog?.kind === "execute" ? dialog.task : null, providers, agentProfiles);
   const refreshSession = useCallback(() => {
     void client.getSnapshot().then(setData).catch(() => undefined);
     if (executionRoute) void client.getExecutionDetail(executionRoute).then((detail) => setExecutionDetail((current) => current?.execution.id === detail.execution.id ? detail : current)).catch(() => undefined);
@@ -548,7 +548,7 @@ export function App({ client }: { client: ControlRoomClient }) {
    * when it can), or, when the last round never reached an agent, run it again with Automático.
    */
   function tryAgain(task: Task, run: Run | undefined) {
-    void mutate(() => untilPreparing(task.id, run?.provider ? client.resumeTask(task.id) : client.retryTask(task.id).then(() => client.executeTask(task.id, "auto"))),
+    void mutate(() => untilPreparing(task.id, run?.provider ? client.resumeTask(task.id) : client.retryTask(task.id).then(() => client.executeTask(task.id))),
       "Nova rodada solicitada. Acompanhe o andamento da tarefa.");
   }
   /** What a confirmed delivery step did, in the operator's words. */
@@ -1037,7 +1037,7 @@ export function App({ client }: { client: ControlRoomClient }) {
                {!data ? (
                  !error && <div className="loading-area page"><LoadingOverlay label="Carregando tarefas…" /></div>
                ) : taskRoute === "new" ? (
-                 <TaskComposer key={composerDraft?.proposal.id ?? "blank"} draft={composerDraft?.proposal} projects={projects} initialProjectId={projectFilter} busy={busy} error={formError} onSubmit={submitTask} onRegisterProject={() => open({ kind: "project" })}
+                 <TaskComposer client={client} key={composerDraft?.proposal.id ?? "blank"} draft={composerDraft?.proposal} projects={projects} initialProjectId={projectFilter} busy={busy} error={formError} onSubmit={submitTask} onRegisterProject={() => open({ kind: "project" })}
                    providers={providers} loadModels={(provider, directoryId) => client.getProviderConfig(provider, directoryId).then((config) => config.models)}
                    agents={providers.filter((provider) => provider.preferences.enabled && provider.available && provider.authenticated !== false && provider.roles.implementer).map((provider) => ({ id: provider.provider, label: provider.label }))}
                    onCompare={submitComparison} templates={templates} agentProfiles={agentProfiles} skills={skills}
@@ -1067,7 +1067,7 @@ export function App({ client }: { client: ControlRoomClient }) {
                      primary={selectedTask.status !== "failed"}
                      onSend={(prompt, editPolicy) => void mutate(() => editPolicy ? client.sendTaskMessage(selectedTask.id, prompt, editPolicy) : client.sendTaskMessage(selectedTask.id, prompt), "Nova rodada solicitada.")} /> : undefined}
                     publishing={selectedTask.usesWorktree && selectedTask.branch ? <TaskPublishing key={selectedTask.id} task={selectedTask} actions={selectedActions} busy={busy} pullRequests={selectedPullRequests}
-                     onSuggest={() => client.suggestCommit(selectedTask.id)}
+                     suggestionClient={client} onSuggest={(choice) => client.suggestCommit(selectedTask.id, choice)}
                      onRefreshPullRequests={() => void mutate(async () => { const result = await client.refreshPullRequests(selectedTask.id); if (result.warnings[0]) throw new Error(result.warnings[0]); return result; }, "Pull request atualizado.")} locked={!selectedTaskFinished}
                      onRequest={(input) => void mutate(() => client.requestTaskAction(selectedTask.id, { ...input, confirmed: true }), (done) => deliveryNotice(done))}
                      onDeliver={(input) => void deliverAll(selectedTask.id, input)}
@@ -1132,7 +1132,7 @@ export function App({ client }: { client: ControlRoomClient }) {
               {active === "overview" ? <HomePage client={client} snapshot={data} inbox={inbox} providers={providers} providersLoading={providersLoading} providersError={providersError} newChat={newConversationHash()} />
               : active === "git" ? <GitPage client={client} projects={projects} revision={gitRevision} />
               : inSettings ? <SettingsNavigation current={setting.id}>
-              {active === "settings" ? <SettingsPage current={setting.id} client={client} providers={providers} notificationsOn={notificationsOn} theme={theme} onToggleNotifications={() => void toggleNotifications()} onShortcuts={() => setShortcutsOpen(true)}
+              {active === "settings" ? <SettingsPage projects={projects} current={setting.id} client={client} providers={providers} notificationsOn={notificationsOn} theme={theme} onToggleNotifications={() => void toggleNotifications()} onShortcuts={() => setShortcutsOpen(true)}
                 diagnostics={setting.id === "diagnostics" || setting.id === "data" ? <HostDiagnostics host={host} detailed section={setting.id} /> : undefined}
                 interfacePreference={interfacePreference} onInterfacePreference={setInterfacePreference}
                 onToggleTheme={() => setTheme((value) => value === "dark" ? "light" : "dark")}
@@ -1547,7 +1547,7 @@ export function App({ client }: { client: ControlRoomClient }) {
                 <button type="button" className="secondary" disabled={busy} onClick={() => setDialog(null)}>Cancelar</button>
                 <button className="primary" disabled={busy} onClick={() => void mutate(() => {
                   const options = launch.options();
-                  return untilPreparing(dialog.task.id, Object.keys(options).length ? client.executeTask(dialog.task.id, launch.provider, options) : client.executeTask(dialog.task.id, launch.provider));
+                  return untilPreparing(dialog.task.id, Object.keys(options).length ? client.executeTask(dialog.task.id, launch.provider || undefined, options) : client.executeTask(dialog.task.id, launch.provider || undefined));
                 }, "Execução solicitada. Acompanhe o andamento da tarefa.")}>
                   <Play size={16} /> {busy ? "Iniciando…" : "Executar agora"}
                 </button>

@@ -13,6 +13,7 @@ import { ControlRoomService } from "../src/core/control-room-service.js";
 const draft = { type: "fix", scope: "PHP 8.5", summary: "remove funções descontinuadas", details: ["Ajusta compatibilidade", "Atualiza testes"] };
 function fixture(response = JSON.stringify(draft)) {
   const store = { getTask: vi.fn(() => ({ title: `Corrige PHP https://user:${"s".repeat(210)}@host/repo token=private`, prompt: "PROMPT_SECRETO", dispatchLease: null, usesWorktree: true, projectId: "p", directoryIds: ["d"] })),
+    getPurposeDefaults: vi.fn(() => ({})),
     getProject: vi.fn(() => ({ directories: [{ id: "d", path: "PRIVATE_PATH" }] })),
     listTaskWorktrees: vi.fn(() => [{ directoryId: "d", path: "PRIVATE_PATH" }]) } as unknown as ControlRoomStore;
   const publisher = { inspect: vi.fn(async () => ({ changedFiles: 3, files: ["PRIVATE_FILE", "b", "c"], remote: "PRIVATE_REMOTE" })),

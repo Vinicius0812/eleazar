@@ -85,7 +85,8 @@ export function GitActions({ client, projectId, directoryId, history, files, onL
     {(mode === "commit" || mode === "both") && <fieldset disabled={busy} hidden={Boolean(preview)}>
       {mode === "both" && <p>Após o commit, você poderá revisar e confirmar o push separadamente.</p>}
       <CommitAssistant branch={history?.branch ?? ""} disabled={busy} explicitSuggestion
-        onSuggest={(context) => client.suggestProjectCommit(projectId, { directoryId, files, ...(context ? { context } : {}) })}
+        scope={{ client, projectId, directoryId }}
+        onSuggest={(context, choice) => client.suggestProjectCommit(projectId, { directoryId, files, ...choice, ...(context ? { context } : {}) })}
         submitLabel="Revisar commit" onReview={(message) => void review({ ...message, files })} onCancel={close} />
     </fieldset>}
     {preview && <div className="git-review">

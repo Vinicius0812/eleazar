@@ -1,6 +1,7 @@
+import { isTaskPurpose, supportsPurpose, taskDefaultLabel, usePurposeDefaults } from "../services/purpose-defaults.js";
 import { useCallback, useEffect, useState } from "react";
 
-import type { AcpProvider, ControlRoomClient, EditPolicy, ExecuteOptions, ExecutionProvider, ProviderConfig, ProviderStatus, Run, Task } from "../services/contracts.js";
+import type { AgentProfile, AcpProvider, ControlRoomClient, EditPolicy, ExecuteOptions, ExecutionProvider, ProviderConfig, ProviderStatus, Run, Task } from "../services/contracts.js";
 
 type LoadedCatalog = { key: string; config: ProviderConfig | null; error: string };
 type Choice = { key: string; model: string; resume: boolean };
@@ -17,8 +18,9 @@ const sameScope = (a: Task, b: Task) => a.projectId === b.projectId && a.targetD
  * previous provider/task can never leak into the current one. `auto` has no catalog and never
  * sends a model or session.
  */
-export function useExecutionLaunch(client: ControlRoomClient, runs: Run[], tasks: Task[], task: Task | null, providers: ProviderStatus[]) {
-  const [provider, setProvider] = useState<ExecutionProvider>("auto");
+export function useExecutionLaunch(client: ControlRoomClient, runs: Run[], tasks: Task[], task: Task | null, providers: ProviderStatus[], profiles: AgentProfile[] = []) {
+  const [provider, setProvider] = useState<ExecutionProvider>("");
+  const defaults = usePurposeDefaults(task ? client : undefined, task?.projectId);
   const [editPolicy, setEditPolicy] = useState<EditPolicy>("scope");
   const [loaded, setLoaded] = useState<LoadedCatalog | null>(null);
   const [choice, setChoice] = useState<Choice>({ key: "", model: "", resume: false });
@@ -53,12 +55,13 @@ export function useExecutionLaunch(client: ControlRoomClient, runs: Run[], tasks
   const canOfferResume = Boolean(resumableRun) && status === "ready" && config?.capabilities?.loadSession === true;
   const resume = canOfferResume && selected.resume;
 
-  const reset = useCallback(() => { setProvider("auto"); setEditPolicy("scope"); setChoice({ key: "", model: "", resume: false }); }, []);
+  const reset = useCallback(() => { setProvider(""); setEditPolicy("scope"); setChoice({ key: "", model: "", resume: false }); }, []);
   /** Changing the provider always discards the model and resume choice made for the previous one. */
   const changeProvider = (next: ExecutionProvider) => { setProvider(next); setChoice({ key: "", model: "", resume: false }); };
   return {
     /** Providers the operator can pick: enabled and able to implement. */
-    choices: providers.filter((item) => item.preferences.enabled && item.roles.implementer),
+    inherited: taskDefaultLabel(task?.kind, providers, task?.profileGuidanceOnly ? undefined : profiles.find((item) => item.id === task?.agentProfileId), defaults),
+    choices: providers.filter((item) => isTaskPurpose(task?.kind) ? supportsPurpose(item, task.kind) : item.preferences.enabled && item.roles.implementer),
     chosen,
     editPolicy, setEditPolicy,
     provider, setProvider: changeProvider, acp, status, config, error: catalog?.error ?? "", reset,

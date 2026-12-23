@@ -16,7 +16,13 @@ export interface ProjectBriefContent { objective: string; decisions: string; nex
 export interface ProjectBrief extends ProjectBriefContent { projectId: string; revision: string; updatedAt: string; }
 export interface ProjectBriefInput extends ProjectBriefContent { expectedRevision: string | null; }
 export interface ExecutionLimits { global: number; providers: Record<string, number>; }
-export interface Task { areaId?: string; waitingForSlot?: true; id: string; projectId: string; targetDirectoryId: string | null; directoryIds: string[]; usesWorktree: boolean; title: string; prompt: string; priority: Priority; status: TaskStatus; kind: string; worktreePath: string | null; branch?: string | null; dispatchLease?: string | null; comparisonId?: string | null; pinnedAt?: string | null; agentProfileId?: string | null; skillIds?: string[]; createdAt: string; updatedAt: string; }
+export type TaskPurpose = "implementation" | "review" | "planning" | "research" | "testing" | "documentation";
+export type Purpose = TaskPurpose | "conversation" | "editor" | "commit";
+export interface PurposeChoice { provider: string; model: string | null; }
+export type PurposeDefaults = Partial<Record<Purpose, PurposeChoice>>;
+export interface PurposeScopes { global: PurposeDefaults; project: PurposeDefaults; }
+export interface OperationChoice { provider?: string; model?: string; }
+export interface Task { profileGuidanceOnly?: true; areaId?: string; waitingForSlot?: true; id: string; projectId: string; targetDirectoryId: string | null; directoryIds: string[]; usesWorktree: boolean; title: string; prompt: string; priority: Priority; status: TaskStatus; kind: string; worktreePath: string | null; branch?: string | null; dispatchLease?: string | null; comparisonId?: string | null; pinnedAt?: string | null; agentProfileId?: string | null; skillIds?: string[]; createdAt: string; updatedAt: string; }
 export type SkillSource = "eleazar" | "claude" | "codex";
 /** Instructions in the SKILL.md format; they travel in the prompt, so any provider can follow them. */
 export interface Skill { id: string; slug: string; name: string; description: string; content: string; source: SkillSource; sourcePath: string | null; supportFiles: string[]; importedHash: string | null; createdAt: string; updatedAt: string; }
@@ -92,7 +98,7 @@ export interface ProviderVerification { connected: boolean; authenticated: boole
 export type ProviderLoginState = "idle" | "waiting" | "cancelling" | "checking" | "confirmed" | "unconfirmed" | "cancelled" | "expired" | "failed";
 /** One copy of a provider's CLI found on this computer; `active` is the one the Eleazar runs. */
 export interface ProviderInstallation { path: string; method: "npm" | "native" | "winget" | "scoop" | "homebrew" | "desktop" | "bundled" | "other"; version: string | null; active: boolean; }
-export interface ProviderStatus { supportsToolDenial?: boolean; installations?: ProviderInstallation[]; editPolicies?: readonly EditPolicy[]; provider: string; label: string; available: boolean; authenticated: boolean | null; version: string | null; detail: string; executable: { path: string; source: string } | null; transport: "acp" | "legacy"; roles: { implementer: boolean; reviewer: boolean }; login: { command: string; hint: string }; preferences: ProviderPreferences; verification: ProviderVerification | null; fetchedAt: string; updateCommand?: string; updateAvailability?: { state: "available" | "current"; version: string } | { state: "unavailable" }; interactiveLogin?: boolean; usage: ProviderUsageStatus; }
+export interface ProviderStatus { supportedTasks?: string[]; supportsToolDenial?: boolean; installations?: ProviderInstallation[]; editPolicies?: readonly EditPolicy[]; provider: string; label: string; available: boolean; authenticated: boolean | null; version: string | null; detail: string; executable: { path: string; source: string } | null; transport: "acp" | "legacy"; roles: { implementer: boolean; reviewer: boolean }; login: { command: string; hint: string }; preferences: ProviderPreferences; verification: ProviderVerification | null; fetchedAt: string; updateCommand?: string; updateAvailability?: { state: "available" | "current"; version: string } | { state: "unavailable" }; interactiveLogin?: boolean; usage: ProviderUsageStatus; }
 export interface ControlRoomSnapshot { projects: Project[]; tasks: Task[]; runs: Run[]; logs: LogEntry[]; approvals: Approval[]; alerts: Alert[]; actions?: TaskOutboundAction[]; pullRequests?: TaskPullRequest[]; }
 /** New state of a project: directories with an `id` are kept (path fixed), the others are added, missing ones removed. */
 export interface UpdateProjectInput { name: string; isolation?: ProjectIsolation; directories: Array<{ id?: string; name?: string; path?: string }>; }
@@ -103,7 +109,7 @@ export interface ComparisonStart { comparisonId: string; tasks: Task[]; errors: 
 export interface TaskTemplate { id: string; name: string; title: string; prompt: string; kind: string | null; priority: Priority; projectId: string | null; createdAt: string; }
 export interface TaskTemplateInput { name: string; title?: string; prompt: string; kind?: string; priority?: Priority; projectId?: string; }
 /** "Criar e executar": who runs the new task right away (`auto` or a provider id) and how edits are approved. */
-export interface TaskExecuteRequest { provider: ExecutionProvider; model?: string; editPolicy?: EditPolicy; }
+export interface TaskExecuteRequest extends OperationChoice { editPolicy?: EditPolicy; }
 /** A task just created; `executionError` says why it was created but not started. */
 export type CreatedTask = Task & { executionError?: string };
 /** `scopeConfirmed`: the operator picked the folders in the form, so several folders need no second approval. */
@@ -151,7 +157,7 @@ export interface AreaFileDiff { path: string; diff: string; truncated: boolean; 
 export interface Conversation { areaId?: string; id: string; title: string; space: ConversationSpace; projectId: string | null; createdAt: string; updatedAt: string; }
 export type ConversationImageType = "image/png" | "image/jpeg" | "image/webp";
 export interface ConversationAttachment { id: string; name: string; mimeType: ConversationImageType; size: number }
-export interface ConversationSendContext {
+export interface ConversationSendContext extends OperationChoice {
   images?: { name: string; mimeType: ConversationImageType; data: string }[];
   references?: import("./chat-reference-types.js").ChatReference[];
   projectBriefRevision?: string;
@@ -207,7 +213,9 @@ export interface ControlRoomClient {
   dismissProposal(conversationId: string, proposalId: string): Promise<ConversationMessage>;
   /** Ajustar: ties the card to the task the operator created from the detailed form. */
   linkProposal(conversationId: string, proposalId: string, taskId: string): Promise<ConversationMessage>;
-  suggestCommit(taskId: string): Promise<import("../../../../src/core/commit-message.js").CommitSuggestion>;
+  suggestCommit(taskId: string, choice?: OperationChoice): Promise<import("../../../../src/core/commit-message.js").CommitSuggestion>;
+  getPurposeDefaults(projectId?: string): Promise<PurposeScopes>;
+  savePurposeDefaults(defaults: PurposeDefaults, projectId?: string): Promise<PurposeScopes>;
   getWorktreeCommitFiles?(taskId: string): Promise<import("../../../../src/core/control-room.js").CommitFileGroup[]>;
   getSnapshot(): Promise<ControlRoomSnapshot>;
   getExecutionDetail(executionId: string): Promise<ExecutionDetail>;
@@ -231,7 +239,7 @@ export interface ControlRoomClient {
   createTask(input: CreateTaskInput, execute?: TaskExecuteRequest | null): Promise<CreatedTask>;
   getProviderConfig(provider: AcpProvider, directoryId: string): Promise<ProviderConfig>;
   getCodexConfig(directoryId: string): Promise<CodexConfig>;
-  executeTask(taskId: string, provider: ExecutionProvider, options?: ExecuteOptions): Promise<Task>;
+  executeTask(taskId: string, provider?: ExecutionProvider, options?: ExecuteOptions): Promise<Task>;
   /** Resolves true when the stream ended after a terminal event, false on any other end. Rejects on network/HTTP failure or abort. */
   streamExecutionEvents(executionId: string, options: EventStreamOptions): Promise<boolean>;
   cancelExecution(executionId: string): Promise<void>;
@@ -290,7 +298,7 @@ export interface ControlRoomClient {
   streamTerminalEvents(sessionId: string, options: TerminalStreamOptions): Promise<boolean>;
   /** The same explorer over the project's own folders, compared with their HEAD. */
   getProjectGitHistory(projectId: string, directoryId: string): Promise<ProjectGitHistory>;
-  suggestProjectCommit(projectId: string, input: { directoryId: string; files: string[]; context?: string }): Promise<import("../../../../src/core/commit-message.js").CommitSuggestion>;
+  suggestProjectCommit(projectId: string, input: OperationChoice & { directoryId: string; files: string[]; context?: string }): Promise<import("../../../../src/core/commit-message.js").CommitSuggestion>;
   previewProjectGit(projectId: string, input: GitPreviewInput & { directoryId: string }): Promise<GitPreview>;
   confirmProjectGit(projectId: string, input: { directoryId: string; id: string }): Promise<{ result: string }>;
   getProjectFileRoots(projectId: string): Promise<ExplorerRoot[]>;

@@ -104,6 +104,18 @@ A CLI (`plan`, `run`, `doctor`) lê as mesmas preferências e o mesmo `.eleazar/
 
 Campos de `.eleazar/providers.json`: `id`, `label`, `executable` (comando do PATH ou caminho absoluto), `requiredMode`, `loginCommand` e `loginHint` são obrigatórios. Opcionais: `args`, `versionArgs` (padrão `["--version"]`), `minimumVersion`, `affinity` (0 a 100 por tipo de tarefa), `roles` e `sessionConfirmsLogin`. Use `sessionConfirmsLogin: true` somente para agentes que recusam `session/new` sem login; sem ele o login fica não confirmado e o agente só roda por escolha explícita. Entradas inválidas são ignoradas com aviso no terminal do host.
 
+### Provedor e modelo por finalidade
+
+`GET /api/control-room/purpose-defaults` devolve `{ global, project }` com o segundo objeto vazio. Acrescente `?projectId=…` para consultar também as escolhas daquele projeto. Na mesma URL, `POST` com `{ "defaults": { "review": { "provider": "claude", "model": null } } }` substitui **todas** as escolhas de um único escopo e devolve os dois objetos atualizados. Sem parâmetro, substitui o global. Com o parâmetro, substitui somente o projeto indicado. Os valores ficam no SQLite local. Para limpar um escopo, envie `{ "defaults": {} }`.
+
+As finalidades aceitas são `conversation`, `implementation`, `review`, `planning`, `research`, `testing`, `documentation`, `editor` e `commit`. Cada escolha combina um provedor e um modelo. A ausência da chave herda o próximo nível. Para ignorar uma escolha global, defina `{ "provider": "auto", "model": null }` no projeto. Com provedor específico, `model: null` usa o padrão desse provedor. Um modelo fixo exige um provedor específico e a sessão ACP precisa anunciar o modelo.
+
+Em uma operação, omita `provider` e `model` para herdar. A escolha explícita tem prioridade sobre o projeto, depois vêm a configuração global e o comportamento original da operação. Enviar `provider: "auto"` sem modelo ignora as escolhas salvas daquela finalidade.
+
+- **Tarefas** usam o tipo informado ou classificado a partir do pedido, inclusive na execução de um item da fila. O tipo `unknown` mantém o roteamento original. Um perfil de agente escolhido para executar tem precedência sobre as escolhas herdadas. Uma menção de perfil na conversa só fornece instruções. A retomada preserva o provedor da sessão. As autorizações de imagens e o escopo das Áreas continuam obrigatórios.
+- **Conversa** vale para cada turno no Code fora de Áreas, incluindo o coordenador. Em `POST /conversations/:id/messages` e `/messages/context`, a escolha vale apenas para o turno enviado. O Code usa Claude. O Automático conserva o modelo do espaço e, na falta dele, o padrão do provedor. O Chat geral mantém a configuração econômica Haiku separada. Grupos e Áreas não recebem essas escolhas.
+- **Edição e commit** aceitam a escolha explícita nas rotas de sugestão do editor, da Central Git e de tarefas. Somente provedores com sessões sem ferramentas podem fazer sugestões. A escolha do provedor não altera as permissões nem confirma uma publicação.
+
 ### Central Git
 
 Em `#/git`, escolha o projeto e a pasta para consultar alterações e os últimos 30 commits alcançáveis a partir de `HEAD`. A leitura de histórico e alterações usa apenas a pasta cadastrada. Commit e push são ações independentes e cada uma exige confirmação. A publicação por tarefa mantém as regras próprias.
@@ -112,7 +124,7 @@ Em `#/git`, escolha o projeto e a pasta para consultar alterações e os último
 
 Os três endpoints abaixo recebem JSON por `POST` em `/api/control-room/projects/:id/git/`.
 
-- `suggest` recebe `{ directoryId, files, context? }`. O Automático recebe contagens por tipo de alteração, totais de linhas disponíveis e o contexto opcional de até 280 caracteres. A sugestão não inclui caminhos da seleção, conteúdo de arquivos ou diffs. Evite dados privados no contexto, mesmo com a filtragem de credenciais. A resposta contém `draft` e `provider`.
+- `suggest` recebe `{ directoryId, files, context?, provider?, model? }`. O provedor recebe contagens por tipo de alteração, totais de linhas disponíveis e o contexto opcional de até 280 caracteres. A sugestão não inclui caminhos da seleção, conteúdo de arquivos ou diffs. Evite dados privados no contexto, mesmo com a filtragem de credenciais. A resposta contém `draft` e `provider`.
 - `preview` recebe `{ directoryId, kind: "commit", files, title, body? }` ou `{ directoryId, kind: "push" }`. A prévia contém `id`, `kind`, `branch`, `head`, `remote`, `files`, `title`, `body` e `commits`. A seleção usa caminhos literais relativos e inclui os dois nomes em uma renomeação. O commit usa a versão atual dos arquivos selecionados e preserva as outras entradas do índice.
 - `confirm` recebe `{ directoryId, id }` e retorna `{ result }`. A prévia vale por cinco minutos no servidor atual, é substituída pela próxima da mesma pasta e se esgota na primeira tentativa de confirmação. A aplicação revalida a pasta, a branch, o HEAD, o destino e a árvore selecionada. Tarefas diretas ou publicações simultâneas em pastas sobrepostas bloqueiam a operação.
 
@@ -124,7 +136,7 @@ No explorador do projeto ou da tarefa, selecione um trecho já salvo e descreva 
 
 `POST /api/control-room/projects/:id/edit-suggestion` e `POST /api/control-room/tasks/:id/edit-suggestion` recebem `{ directoryId, path, revision, selection, instruction, provider?, model? }`. A seleção aceita até 16.000 caracteres, o pedido até 2.000 e o identificador de modelo até 160. O servidor verifica o escopo do explorador, a possibilidade de editar o arquivo e a presença do trecho na revisão antes e depois da consulta. A comparação aceita seleções com LF em arquivos CRLF. Conflitos de revisão ou seleção retornam 409, assim como solicitações para tarefas de Área.
 
-Com `provider` ausente ou igual a `auto`, o roteador considera somente provedores compatíveis com sessões sem ferramentas. A escolha explícita também exige `supportsToolDenial: true` em `GET /api/control-room/providers/status`. A consulta usa uma pasta temporária vazia e uma sessão nova, com permissões negadas. O Eleazar não grava o pedido ou a resposta no histórico da tarefa. A API retorna `{ replacement, provider }`. A substituição aceita até 32.000 caracteres e uma string vazia representa remoção. Respostas sem esse campo são recusadas.
+Com `provider` ausente, a sugestão herda a finalidade `editor`. Tanto o Automático quanto a escolha explícita exigem `supportsToolDenial: true` em `GET /api/control-room/providers/status`. A consulta usa uma pasta temporária vazia e uma sessão nova, com permissões negadas. O Eleazar não grava o pedido ou a resposta no histórico da tarefa. A API retorna `{ replacement, provider }`. A substituição aceita até 32.000 caracteres e uma string vazia representa remoção. Respostas sem esse campo são recusadas.
 
 ### Explorador de arquivos
 

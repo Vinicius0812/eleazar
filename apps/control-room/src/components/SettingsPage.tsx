@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
-import type { ControlRoomClient, ExecutionLimits, ProviderStatus } from "../services/contracts.js";
+import { PurposeSettings } from "./PurposeSettings.js";
+import type { ControlRoomClient, ExecutionLimits, Project, ProviderStatus } from "../services/contracts.js";
 import { Activity, Bell, BellOff, BookOpen, Bot, Database, Gauge, Keyboard, Monitor, Moon, PlugZap, Sun } from "lucide-react";
 import { InterfaceQuestionnaire, type InterfacePreference } from "./InterfaceProfile.js";
 import { Select } from "./Select.js";
@@ -12,6 +13,7 @@ const settingsGroups = [
     { id: "notifications", label: "Notificações", href: "#/settings/notifications", icon: Bell },
   ] },
   { label: "Inteligência artificial", entries: [
+    { id: "ai", label: "Padrões por finalidade", href: "#/settings/ai", icon: Bot },
     { id: "providers", label: "Provedores", href: "#/providers", icon: PlugZap },
     { id: "agents", label: "Agentes", href: "#/agents", icon: Bot },
     { id: "skills", label: "Skills", href: "#/skills", icon: BookOpen },
@@ -42,10 +44,11 @@ export function SettingsNavigation({ current, children }: { current: SettingsSec
   </section>;
 }
 
-export function SettingsPage({ current, client, providers, notificationsOn, theme, onToggleNotifications, onShortcuts, onToggleTheme, startup, onStartup, interfacePreference, onInterfacePreference, diagnostics }: {
+export function SettingsPage({ current, client, projects, providers, notificationsOn, theme, onToggleNotifications, onShortcuts, onToggleTheme, startup, onStartup, interfacePreference, onInterfacePreference, diagnostics }: {
   current: SettingsSection;
   client: ControlRoomClient;
   providers: ProviderStatus[];
+  projects: Project[];
   notificationsOn: boolean;
   theme: "light" | "dark";
   onToggleNotifications(): void;
@@ -58,6 +61,7 @@ export function SettingsPage({ current, client, providers, notificationsOn, them
   diagnostics?: ReactNode;
 }) {
   switch (current) {
+    case "ai": return <PurposeSettings client={client} projects={projects} providers={providers} />;
     case "limits": return <ExecutionLimitSettings client={client} providers={providers} />;
     case "diagnostics":
     case "data": return diagnostics;

@@ -4,6 +4,7 @@ import { realpath } from "node:fs/promises";
 import { DirectGitPublisher } from "../adapters/direct-git-publisher.js";
 import type { ControlRoomStore, OutboundActionTarget, ProjectGitPreview } from "../core/control-room.js";
 import type { CommitSuggestionService } from "./commit-suggestion.js";
+import type { PurposeChoice } from "../core/purpose-defaults.js";
 import type { TaskFileExplorer } from "./file-explorer.js";
 
 interface Pending {
@@ -47,11 +48,11 @@ export class ProjectGit {
     return entries;
   }
 
-  async suggest(projectId: string, directoryId: string, files: string[], context?: string) {
+  async suggest(projectId: string, directoryId: string, files: string[], context?: string, explicit?: PurposeChoice) {
     if (!this.suggestions) throw new Error("Sugestões não configuradas neste host. Continue manualmente.");
     this.root(projectId, directoryId);
     const changes = await this.selection(projectId, directoryId, files);
-    return this.suggestions.suggestSelection(changes, context);
+    return this.suggestions.suggestSelection(projectId, changes, context, explicit);
   }
 
   async preview(projectId: string, directoryId: string, kind: "commit" | "push", files: string[], title = "", body = "") {

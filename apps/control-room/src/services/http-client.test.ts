@@ -17,6 +17,28 @@ function stubApi(fetch: typeof globalThis.fetch) {
 }
 
 describe("HTTP Control Room client", () => {
+  it("addresses only the target scope for purpose defaults and preserves omitted overrides", async () => {
+    const defaults = { review: { provider: "auto", model: null } };
+    const fetch = vi.fn(async () => Response.json({ global: {}, project: defaults }));
+    stubApi(fetch);
+    const api = createHttpControlRoomClient("/api/control-room");
+    await api.getPurposeDefaults();
+    await api.getPurposeDefaults("p/a&x");
+    await api.savePurposeDefaults(defaults, "p/a&x");
+    await api.savePurposeDefaults({});
+    await api.executeTask("t");
+    await api.executeTask("t", "auto");
+    await api.suggestCommit("t", { provider: "claude", model: "sonnet" });
+    const base = "/api/control-room/purpose-defaults";
+    const scoped = base + "?projectId=p%2Fa%26x";
+    expect(fetch).toHaveBeenNthCalledWith(1, base, expect.anything());
+    expect(fetch).toHaveBeenNthCalledWith(2, scoped, expect.anything());
+    expect(fetch).toHaveBeenNthCalledWith(3, scoped, expect.objectContaining({ method: "POST", body: JSON.stringify({ defaults }) }));
+    expect(fetch).toHaveBeenNthCalledWith(4, base, expect.objectContaining({ body: '{"defaults":{}}' }));
+    expect(fetch).toHaveBeenNthCalledWith(5, "/api/control-room/tasks/t/execute", expect.objectContaining({ body: "{}" }));
+    expect(fetch).toHaveBeenNthCalledWith(6, "/api/control-room/tasks/t/execute", expect.objectContaining({ body: '{"provider":"auto"}' }));
+    expect(fetch).toHaveBeenNthCalledWith(7, "/api/control-room/tasks/t/commit-suggestion", expect.objectContaining({ body: '{"provider":"claude","model":"sonnet"}' }));
+  });
   it.each(["tasks", "projects"] as const)("requests an edit for a selection in %s", async (scope) => {
     const result = { replacement: "Olá", provider: "fake" };
     const fetch = vi.fn().mockResolvedValue(Response.json(result));

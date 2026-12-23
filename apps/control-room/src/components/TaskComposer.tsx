@@ -1,14 +1,16 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { BookmarkPlus, FolderGit2, Play, Trash2, X } from "lucide-react";
 
-import type { AgentProfile, CreateTaskInput, Priority, Project, ProviderStatus, Skill, TaskExecuteRequest, TaskTemplate, TaskTemplateInput } from "../services/contracts.js";
+import { isTaskPurpose, operationChoice, supportsPurpose, taskDefaultLabel, taskPurposes, usePurposeDefaults } from "../services/purpose-defaults.js";
+import type { ControlRoomClient, AgentProfile, CreateTaskInput, Priority, Project, ProviderStatus, Skill, TaskExecuteRequest, TaskTemplate, TaskTemplateInput } from "../services/contracts.js";
 import { Select } from "./Select.js";
 
-export function TaskComposer({ projects, initialProjectId, busy, error, onSubmit, onRegisterProject, agents = [], onCompare, templates = [], onSaveTemplate, onDeleteTemplate, agentProfiles = [], skills = [], providers = [], loadModels, draft }: {
+export function TaskComposer({ client, projects, initialProjectId, busy, error, onSubmit, onRegisterProject, agents = [], onCompare, templates = [], onSaveTemplate, onDeleteTemplate, agentProfiles = [], skills = [], providers = [], loadModels, draft }: {
   projects: Project[];
   /** A coordinator proposal opened with Ajustar: the form starts from it. */
   draft?: { projectId: string; targetDirectoryId: string; directoryIds: string[]; title: string; prompt: string; agent: string } | undefined;
   /** Agents the operator can pick for "Criar e executar"; Automático is always offered. */
+  client?: ControlRoomClient;
   providers?: ProviderStatus[];
   /** Models one agent announces for a folder; omitted, the agent's default model is used. */
   loadModels?(provider: string, directoryId: string): Promise<Array<{ id: string; name: string }>>;
@@ -40,6 +42,8 @@ export function TaskComposer({ projects, initialProjectId, busy, error, onSubmit
   const target = project?.directories.find((directory) => directory.id === targetDirectoryId) ?? project?.directories[0];
   const additional = project?.directories.filter((directory) => directory.id !== target?.id) ?? [];
   const [compare, setCompare] = useState(false);
+  const defaults = usePurposeDefaults(client, project?.id);
+  const [taskKind, setTaskKind] = useState("auto");
   const [templateId, setTemplateId] = useState("");
   const [agentProfileId, setAgentProfileId] = useState("");
   const [skillIds, setSkillIds] = useState<string[]>([]);
@@ -68,6 +72,8 @@ export function TaskComposer({ projects, initialProjectId, busy, error, onSubmit
   function chooseTemplate(id: string) {
     setTemplateId(id);
     const chosen = templates.find((item) => item.id === id);
+    setRunProvider(""); setRunModel("");
+    setTaskKind(isTaskPurpose(chosen?.kind) ? chosen.kind : "auto");
     if (chosen?.projectId && chosen.projectId !== project?.id && projects.some((item) => item.id === chosen.projectId)) chooseProject(chosen.projectId);
   }
   function removeSkill(id: string) {
@@ -100,7 +106,7 @@ export function TaskComposer({ projects, initialProjectId, busy, error, onSubmit
     const title = String(fields.get("title") ?? "").trim();
     const kind = fields.get("kind");
     onSaveTemplate({ name: templateName.trim(), prompt, priority: String(fields.get("priority")) as Priority,
-      ...(title ? { title } : {}), ...(kind === "review" || kind === "planning" ? { kind } : {}), ...(project ? { projectId: project.id } : {}) });
+      ...(title ? { title } : {}), ...(isTaskPurpose(kind) ? { kind } : {}), ...(project ? { projectId: project.id } : {}) });
     setNaming(false); setTemplateName("");
   }
   const [picked, setRivals] = useState<[string, string]>(["", ""]);
@@ -108,12 +114,13 @@ export function TaskComposer({ projects, initialProjectId, busy, error, onSubmit
   const rivals: [string, string] = [picked[0] || agents[0]?.id || "", picked[1] || agents[1]?.id || ""];
   const comparable = Boolean(onCompare) && agents.length >= 2 && project?.isolation !== "direct" && Boolean(target?.isGitRepository);
   const comparing = compare && comparable;
-  const runnable = providers.filter((item) => item.preferences.enabled && item.roles.implementer);
-  const [runProvider, setRunProvider] = useState(draft?.agent && draft.agent !== "auto" ? draft.agent : "auto");
+  const inherited = taskDefaultLabel(taskKind, providers, chosenAgent, defaults);
+  const runnable = providers.filter((item) => isTaskPurpose(taskKind) ? supportsPurpose(item, taskKind) : item.preferences.enabled && item.roles.implementer);
+  const [runProvider, setRunProvider] = useState(draft?.agent && draft.agent !== "auto" ? draft.agent : "");
   const [runModel, setRunModel] = useState("");
   const [models, setModels] = useState<{ key: string; items: Array<{ id: string; name: string }> } | null>(null);
   const chosenProvider = runnable.find((item) => item.provider === runProvider);
-  const exhausted = providers.filter((item) => item.usage?.quota?.state === "exhausted" && (comparing ? rivals.includes(item.provider) : item.provider === (runProvider === "auto" ? chosenAgent?.provider : runProvider)));
+  const exhausted = providers.filter((item) => item.usage?.quota?.state === "exhausted" && (comparing ? rivals.includes(item.provider) : item.provider === (!runProvider ? chosenAgent?.provider : runProvider)));
   const modelKey = chosenProvider?.transport === "acp" && target ? `${chosenProvider.provider}:${target.id}` : "";
   useEffect(() => {
     if (!modelKey || !loadModels || !chosenProvider || !target) return;
@@ -139,7 +146,7 @@ export function TaskComposer({ projects, initialProjectId, busy, error, onSubmit
       title: String(fields.get("title") ?? "").trim() || titleFrom(String(fields.get("prompt") ?? "")),
       prompt: String(fields.get("prompt")),
       priority: String(fields.get("priority")) as Priority,
-      ...(kind === "review" || kind === "planning" ? { kind } : {}),
+      ...(isTaskPurpose(kind) ? { kind } : {}),
       ...(chosenAgent ? { agentProfileId: chosenAgent.id } : {}),
       ...(skillIds.length ? { skillIds } : {}),
     };
@@ -148,7 +155,7 @@ export function TaskComposer({ projects, initialProjectId, busy, error, onSubmit
     const saveOnly = queueOnly.current;
     queueOnly.current = false;
     if (comparing && onCompare) onCompare({ ...input, directoryIds: [target.id] }, rivals);
-    else onSubmit(input, saveOnly ? null : { provider: runProvider, ...(runModel && modelChoices.some((item) => item.id === runModel) ? { model: runModel } : {}) });
+    else onSubmit(input, saveOnly ? null : { ...operationChoice(runProvider), ...(runModel && modelChoices.some((item) => item.id === runModel) ? { model: runModel } : {}) });
   }
 
   if (!project) return (
@@ -201,7 +208,7 @@ export function TaskComposer({ projects, initialProjectId, busy, error, onSubmit
             Agente
             <Select value={agentProfileId} onChange={setAgentProfileId} searchable={agentProfiles.length > 8}
               options={[{ value: "", label: "Nenhum (só o pedido)" }, ...agentProfiles.map((agent) => ({ value: agent.id, label: agent.name, description: agent.role || undefined }))]} />
-            <small>{chosenAgent ? `Envia a função, as instruções e ${chosenAgent.skillIds.length} skill(s) do agente${chosenAgent.provider ? `; prefere ${chosenAgent.provider}${chosenAgent.model ? ` (${chosenAgent.model})` : ""} quando você deixar no Automático` : ""}.` : "A função, as instruções e as skills do agente acompanham o pedido em qualquer provedor."}</small>
+            <small>{chosenAgent ? `Envia a função, as instruções e ${chosenAgent.skillIds.length} skill(s) do agente${chosenAgent.provider ? `. Prefere ${chosenAgent.provider}${chosenAgent.model ? ` (${chosenAgent.model})` : ""} quando você usar o padrão` : ""}.` : "A função, as instruções e as skills do agente acompanham o pedido em qualquer provedor."}</small>
           </label>}
           {skills.length > 0 && <fieldset className="task-scope catalog-skills" onKeyDown={handleSkillKey}>
             <legend>Skills desta tarefa ({selectedSkillIds.size})</legend>
@@ -240,8 +247,8 @@ export function TaskComposer({ projects, initialProjectId, busy, error, onSubmit
         <summary>Tipo, prioridade e pastas</summary>
         <label>
           Tipo de tarefa
-          <Select name="kind" defaultValue={template?.kind === "review" || template?.kind === "planning" ? template.kind : "auto"}
-            options={[{ value: "auto", label: "Classificar pela solicitação" }, { value: "review", label: "Revisão" }, { value: "planning", label: "Planejamento" }]} />
+          <Select name="kind" value={taskKind} onChange={(kind) => { setTaskKind(kind); setRunProvider(""); setRunModel(""); }}
+            options={[{ value: "auto", label: "Classificar pela solicitação" }, ...Object.entries(taskPurposes).map(([value, label]) => ({ value, label }))]} />
           <small>Revisão e planejamento usam só o texto do pedido.</small>
         </label>
         {additional.length > 0 && (
@@ -306,7 +313,8 @@ export function TaskComposer({ projects, initialProjectId, busy, error, onSubmit
         <small><kbd>Ctrl</kbd> + <kbd>Enter</kbd> {comparing ? "cria" : "cria e executa"}.</small>
         {!comparing && <div className="composer-run" role="group" aria-label="Quem executa">
           <Select aria-label="Provedor que executa" size="compact" value={runProvider} disabled={busy} onChange={(value) => { setRunProvider(value); setRunModel(""); }}
-            options={[{ value: "auto", label: "Automático" }, ...runnable.map((item) => ({ value: item.provider, label: `${item.label}${!item.available ? " (não encontrado)" : item.authenticated === false ? " (falta entrar)" : ""}`, disabled: !item.available || item.authenticated === false }))]} />
+            options={[{ value: "", label: "Usar padrão", description: inherited }, { value: "auto", label: "Automático" }, ...runnable.map((item) => ({ value: item.provider, label: `${item.label}${!item.available ? " (não encontrado)" : item.authenticated === false ? " (falta entrar)" : ""}`, disabled: !item.available || item.authenticated === false }))]} />
+          {!runProvider && <small>{inherited}</small>}
           {modelChoices.length > 0 && <Select aria-label="Modelo" size="compact" value={runModel} disabled={busy} onChange={setRunModel} searchable={modelChoices.length > 8}
             options={[{ value: "", label: "Modelo padrão" }, ...modelChoices.map((model) => ({ value: model.id, label: model.name }))]} />}
         </div>}

@@ -388,7 +388,7 @@ export function FileExplorerPage({ client, task, project, initial, onBack, tabs,
                   </div>
                 </div>
                 <ExplorerFileEditor key={`${file.root.path}\0${file.path}`} file={file} locked={Boolean(task?.dispatchLease)}
-                  suggest={source.suggest} providers={client.getProviderStatuses} onDirty={() => updateTabs((n) => n + 1)}
+                  suggest={source.suggest} scope={{ client, projectId: project?.id ?? task?.projectId, directoryId }} onDirty={() => updateTabs((n) => n + 1)}
                   save={(input) => source.save(directoryId!, file.path, input)} onSaved={(saved) => {
                     if (selection.current.directoryId !== directoryId) return;
                     void loadChanges();

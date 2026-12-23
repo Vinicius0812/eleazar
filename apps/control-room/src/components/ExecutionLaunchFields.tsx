@@ -23,9 +23,10 @@ export function ExecutionLaunchFields({ launch, busy, roots = [], worktree = fal
       <label>
         Provedor
         <Select value={launch.provider} onChange={launch.setProvider} disabled={busy}
-          options={[{ value: "auto", label: "Automático (recomendado)" }, ...choices.map((item) => ({ value: item.provider, label: choiceLabel(item), disabled: !item.available || item.authenticated === false }))]} />
+          options={[{ value: "", label: "Usar padrão" }, { value: "auto", label: "Automático" }, ...choices.map((item) => ({ value: item.provider, label: choiceLabel(item), disabled: !item.available || item.authenticated === false }))]} />
       </label>
-      {launch.provider === "auto" && choices.length > 0 && (
+      {!launch.provider && <small>{launch.inherited}</small>}
+      {(launch.provider === "auto" || (!launch.provider && launch.inherited.endsWith("Automático"))) && choices.length > 0 && (
         <small>{automatic.length
           ? `Escolhe entre ${automatic.map((item) => item.label).join(", ")} conforme o tipo da tarefa e a cota disponível, e só usa quem já entrou na conta.`
           : exhausted.length ? "Todos os provedores do Automático estão com a cota esgotada hoje. Escolha um acima ou ajuste o orçamento em Provedores."
@@ -49,7 +50,7 @@ export function ExecutionLaunchFields({ launch, busy, roots = [], worktree = fal
       )}
       <details className="advanced-options">
         <summary>Opções avançadas</summary>
-        <EditPolicyFields value={launch.editPolicy} onChange={launch.setEditPolicy} busy={busy} supportsScope={launch.provider === "auto" ? "auto" : Boolean(chosen?.editPolicies?.includes("scope"))} roots={roots} worktree={worktree} />
+        <EditPolicyFields value={launch.editPolicy} onChange={launch.setEditPolicy} busy={busy} supportsScope={!launch.provider || launch.provider === "auto" ? "auto" : Boolean(chosen?.editPolicies?.includes("scope"))} roots={roots} worktree={worktree} />
         {launch.resumableRun && (
           <div className="advanced-resume">
             <label className="scope-option">

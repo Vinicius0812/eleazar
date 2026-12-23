@@ -5,6 +5,7 @@ import { ProjectAreas } from "./project-areas.js";
 import { resolve } from "node:path";
 import type { Orchestrator, OrchestratorRun } from "../core/orchestrator.js";
 import type { ProviderRegistry } from "../core/provider-registry.js";
+import { resolvePurpose, validatePurposeChoice } from "../core/purpose-defaults.js";
 import { ControlRoomService } from "../core/control-room-service.js";
 import { defaultProviderExecutionLimit, type ControlRoomTask, type DelegationCandidate, type ExecutionLimits, type LocalProjectDirectory, type NewTask, type TaskImageInput } from "../core/control-room.js";
 import type { AgentImage } from "../core/conversation-attachments.js";
@@ -16,7 +17,7 @@ export interface ComparisonStart {
   errors: Array<{ taskId: string; provider: ProviderName; error: string }>;
 }
 
-/** Agent, model and edit approval of a task created and started in one step; no provider means Automático. */
+/** An omitted provider inherits the purpose choice. An explicit "auto" requests normal routing. */
 export interface CreateAndStartOptions {
   provider?: ProviderName;
   model?: string;
@@ -59,7 +60,7 @@ export class ControlRoomTaskExecutor {
   constructor(
     private readonly service: ControlRoomService,
     private readonly runner: ControlRoomTaskRunner,
-    private readonly registry: ProviderRegistry,
+    readonly registry: ProviderRegistry,
     private readonly changes = new GitChangeCollector()
   ) { this.catalog = new SkillCatalog(service.store); }
 
@@ -262,6 +263,9 @@ export class ControlRoomTaskExecutor {
   async start(taskId: string, preferredProvider?: ProviderName, model?: string, sessionId?: string, followUp?: string, editPolicy: EditPolicy = "scope"): Promise<ControlRoomTask> {
     if (editPolicy !== "scope" && editPolicy !== "review") throw new Error("Política de edição inválida.");
     const task = this.requireStartableTask(taskId, followUp !== undefined);
+    const automatic = preferredProvider === "auto";
+    if (automatic) preferredProvider = undefined;
+    if (model && !preferredProvider) throw new Error("Selecione o provedor do modelo antes de executar.");
     const directory = this.requireTargetDirectory(task);
     const area = task.areaId === undefined ? undefined : new ProjectAreas(this.service).executionScope(task.projectId, task.areaId);
     if (area) {
@@ -288,9 +292,17 @@ export class ControlRoomTaskExecutor {
     }
     // A normal task's profile supplies defaults; a chat mention controls guidance only, never routing.
     const profile = this.catalog.agentFor(task);
-    if (!preferredProvider && !task.profileGuidanceOnly && profile?.provider && this.registry.get(profile.provider)) {
+    if (!automatic && !preferredProvider && !task.profileGuidanceOnly && profile?.provider && this.registry.get(profile.provider)) {
       preferredProvider = profile.provider;
       if (!model && !sessionId && profile.model) model = profile.model;
+    }
+    if (!automatic && !preferredProvider && !sessionId && task.kind !== "unknown") {
+      const choice = resolvePurpose(this.service.store, task.projectId, task.kind);
+      if (choice && choice.provider !== "auto") {
+        validatePurposeChoice(task.kind, choice, this.registry);
+        preferredProvider = choice.provider;
+        model = choice.model ?? undefined;
+      }
     }
     const briefing = area ? "" : this.catalog.briefing(task);
     const request = makeRunRequest(task, area ? { ...directory, path: area.path } : directory, null, followUp, Boolean(sessionId), briefing);
@@ -300,6 +312,7 @@ export class ControlRoomTaskExecutor {
       ...(preferredProvider ? { preferredProvider } : {})
     });
     if (!route.selected) throw new Error(this.unavailableReason(route, preferredProvider));
+    if (model && route.selected !== preferredProvider) throw conflict("O modelo selecionado pertence a outro provedor.");
     if (imageInput && route.selected !== imageInput.provider) throw conflict("O roteador não selecionou o provedor autorizado para as imagens.");
     if (area && route.selected !== "claude") throw conflict("Nenhum outro provedor pode executar esta Área.");
     const isAcp = this.usesAcp(route.selected);

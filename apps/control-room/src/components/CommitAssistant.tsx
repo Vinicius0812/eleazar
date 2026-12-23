@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { commitTypes, formatCommitMessage, validateCommitDraft, type CommitDraft, type CommitSuggestion } from "../../../../src/core/commit-message.js";
+import type { OperationChoice } from "../services/contracts.js";
+import { operationChoice } from "../services/purpose-defaults.js";
+import { SuggestionChoice, type SuggestionScope } from "./PurposeFields.js";
 import { Select } from "./Select.js";
 
 const empty: CommitDraft = { type: "feat", scope: "", summary: "", details: [] };
@@ -10,8 +13,9 @@ const steps = ["Tipo", "Escopo", "Resumo", "Detalhes", "Revisão"];
  * is available), and the step-by-step builder stays one click away. The screen around it is the
  * review: what is shown here is exactly what runs when the operator confirms.
  */
-export function CommitAssistant({ branch, disabled, onSuggest, explicitSuggestion = false, onReview, onCancel, submitLabel = "Fazer commit", children }: {
-  branch: string; disabled: boolean; onSuggest?: ((context?: string) => Promise<CommitSuggestion>) | undefined;
+export function CommitAssistant({ branch, disabled, onSuggest, scope, explicitSuggestion = false, onReview, onCancel, submitLabel = "Fazer commit", children }: {
+  branch: string; disabled: boolean; onSuggest?: ((context?: string, choice?: OperationChoice) => Promise<CommitSuggestion>) | undefined;
+  scope?: SuggestionScope | undefined;
   explicitSuggestion?: boolean;
   onReview(input: { kind: "commit"; title: string; body: string }): void; onCancel(): void;
   /** Label of the confirming button: this screen is the approval. */
@@ -23,6 +27,7 @@ export function CommitAssistant({ branch, disabled, onSuggest, explicitSuggestio
   const [body, setBody] = useState("");
   const [draft, setDraft] = useState<CommitDraft>(empty);
   const [step, setStep] = useState<number | null>(null);
+  const [choice, setChoice] = useState<OperationChoice>({});
   const [context, setContext] = useState("");
   const [loading, setLoading] = useState(Boolean(onSuggest) && !explicitSuggestion);
   const [error, setError] = useState("");
@@ -43,7 +48,7 @@ export function CommitAssistant({ branch, disabled, onSuggest, explicitSuggestio
     const hasManualText = !provider && Boolean(title || body);
     setLoading(true); setError("");
     try {
-      const suggestion = await (explicitSuggestion ? onSuggest(context.trim()) : onSuggest());
+      const suggestion = await onSuggest(explicitSuggestion ? context.trim() : undefined, operationChoice(choice.provider ?? "", choice.model));
       const valid = validateCommitDraft(suggestion.draft);
       const formatted = formatCommitMessage({ ...valid, details: valid.details.filter((detail) => detail.trim()) }, branch, new Date());
       if (!mounted.current || edits.current !== version) return;
@@ -66,6 +71,7 @@ export function CommitAssistant({ branch, disabled, onSuggest, explicitSuggestio
       {loading && <p role="status">Gerando a sugestão da mensagem…</p>}
       <label>Título<input value={title} maxLength={200} onChange={(event) => { edits.current++; setProvider(""); setTitle(event.target.value); }} placeholder="Ex.: ✨ feat(login): aceita e-mail com maiúsculas" /></label>
       <label>Descrição (opcional)<textarea value={body} rows={4} onChange={(event) => { edits.current++; setProvider(""); setBody(event.target.value); }} /></label>
+      {onSuggest && scope && <SuggestionChoice scope={scope} purpose="commit" value={choice} onChange={setChoice} disabled={loading || disabled} />}
       {onSuggest && (explicitSuggestion ? <>
         <label>Contexto para a IA (opcional)<textarea value={context} rows={2} maxLength={280} disabled={loading}
           aria-describedby="commit-context" onChange={(event) => setContext(event.target.value)} /></label>

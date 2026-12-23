@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { GitBranch, GitPullRequest, RefreshCw, ShieldQuestion } from "lucide-react";
 
-import type { CommitFileGroup, OutboundActionInput, OutboundActionKind, Task, TaskOutboundAction, TaskPullRequest } from "../services/contracts.js";
+import type { ControlRoomClient, OperationChoice, CommitFileGroup, OutboundActionInput, OutboundActionKind, Task, TaskOutboundAction, TaskPullRequest } from "../services/contracts.js";
 import type { CommitSuggestion } from "../../../../src/core/commit-message.js";
 import { CommitAssistant } from "./CommitAssistant.js";
 
@@ -16,7 +16,7 @@ const statusLabel: Record<TaskOutboundAction["status"], string> = { pending: "Ag
  * branch and remote) is the approval: its button runs the action, and the host still records it.
  * The same layout serves a separate copy and the project's own folder; only the warnings differ.
  */
-export function TaskPublishing({ task, actions, pullRequests = [], busy, locked, onRequest, onDecide, onRemoveWorktree, onRefreshPullRequests, onSuggest, onDeliver, loadChangedFiles, files, direct = false, pushDisabled = false, pushRemote = "origin" }: {
+export function TaskPublishing({ task, actions, pullRequests = [], busy, locked, onRequest, onDecide, onRemoveWorktree, onRefreshPullRequests, onSuggest, suggestionClient, onDeliver, loadChangedFiles, files, direct = false, pushDisabled = false, pushRemote = "origin" }: {
   task: Task;
   actions: TaskOutboundAction[];
   pullRequests?: TaskPullRequest[];
@@ -34,7 +34,8 @@ export function TaskPublishing({ task, actions, pullRequests = [], busy, locked,
   onDecide(actionId: string, decision: "approve" | "reject"): void;
   onRemoveWorktree(): void;
   onRefreshPullRequests?(): void;
-  onSuggest?(): Promise<CommitSuggestion>;
+  suggestionClient?: ControlRoomClient;
+  onSuggest?(choice?: OperationChoice): Promise<CommitSuggestion>;
   direct?: boolean;
   pushDisabled?: boolean;
   pushRemote?: string | null;
@@ -156,7 +157,8 @@ export function TaskPublishing({ task, actions, pullRequests = [], busy, locked,
             <button className="secondary" disabled={busy} onClick={() => onDecide(pending.id, "reject")}>Rejeitar</button>
           </div>
         </div>
-      ) : draft === "commit" || draft === "all" ? <CommitAssistant key={task.id} branch={task.branch ?? ""} disabled={cannotCommit || (draft === "all" && !prTitle.trim())} onSuggest={onSuggest}
+      ) : draft === "commit" || draft === "all" ? <CommitAssistant key={task.id} branch={task.branch ?? ""} disabled={cannotCommit || (draft === "all" && !prTitle.trim())} scope={suggestionClient ? { client: suggestionClient, projectId: task.projectId, directoryId: task.targetDirectoryId ?? undefined } : undefined}
+        onSuggest={onSuggest ? (_, choice) => onSuggest(choice) : undefined}
         submitLabel={draft === "all" ? "Commit, enviar e abrir PR" : "Fazer commit"}
         onCancel={() => setDraft(null)} onReview={(input) => {
           if (draft === "all" && onDeliver) onDeliver({ commit: { title: input.title, body: input.body, filesByDirectory: selection }, pullRequest: { title: prTitle.trim(), ...(prBody.trim() ? { body: prBody.trim() } : {}) } });

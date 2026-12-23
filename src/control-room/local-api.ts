@@ -23,6 +23,7 @@ import { getProjectBrief, saveProjectBrief } from "../core/project-brief.js";
 import { conversationModes, type ConversationEvent, type ConversationMode, type ConversationSpace } from "../core/conversations.js";
 import { ProjectAreas } from "./project-areas.js";
 import { ProjectGit } from "./project-git.js";
+import { parsePurposeDefaults, purposeChoice } from "../core/purpose-defaults.js";
 import { areaTaskDiff } from "./area-task-review.js";
 import { controlRoomInstanceHeader, controlRoomProtocolHeader } from "../core/control-room-host.js";
 import { HostMaintenance } from "./host-maintenance.js";
@@ -116,6 +117,15 @@ async function route(service: ControlRoomService, executor: ControlRoomTaskExecu
     throw Object.assign(new Error("Esta operação ainda não está disponível para tarefas de Área."), { statusCode: 409 });
   }
   if (method === "GET" && url.pathname === "/api/control-room/snapshot") return json(response, 200, service.snapshot(true));
+  if (url.pathname === "/api/control-room/purpose-defaults" && (method === "GET" || method === "POST")) {
+    const projectId = url.searchParams.get("projectId");
+    if (projectId !== null && !service.getProject(projectId)) throw Object.assign(new Error("Projeto não encontrado."), { statusCode: 404 });
+    if (method === "POST") {
+      const body = await readBody(request, 16_384);
+      service.store.savePurposeDefaults(projectId, parsePurposeDefaults(body.defaults, executor?.registry));
+    }
+    return json(response, 200, { global: service.store.getPurposeDefaults(null), project: projectId ? service.store.getPurposeDefaults(projectId) : {} });
+  }
   if (url.pathname === "/api/control-room/execution-limits" && (method === "GET" || method === "POST")) {
     if (!executor) throw new Error("Executor nao configurado.");
     if (method === "GET") return json(response, 200, executor.executionLimits());
@@ -209,9 +219,10 @@ async function route(service: ControlRoomService, executor: ControlRoomTaskExecu
     }
     const verify = () => explorer.assertEditableSelection(scope, directoryId, path, revision, selection);
     verify();
+    const choice = purposeChoice(body.provider, body.model);
     const result = await suggestions.suggestEdit({ selection, instruction,
-      ...(body.provider !== undefined ? { provider: stringField(body, "provider") } : {}),
-      ...(body.model !== undefined ? { model: stringField(body, "model") } : {}) });
+      ...(choice ? { provider: choice.provider } : {}), ...(choice?.model ? { model: choice.model } : {}) },
+      typeof scope === "string" ? service.getTask(scope)!.projectId : scope.projectId);
     verify();
     response.setHeader("cache-control", "no-store");
     return json(response, 200, result);
@@ -332,7 +343,7 @@ async function route(service: ControlRoomService, executor: ControlRoomTaskExecu
     const directoryId = stringField(body, "directoryId");
     if (projectGitMatch[2] === "confirm") return json(response, 200, await projectGit.confirm(projectId, directoryId, stringField(body, "id")));
     const files = arrayOfStrings(body.files ?? [], "files");
-    if (projectGitMatch[2] === "suggest") return json(response, 200, await projectGit.suggest(projectId, directoryId, files, optionalString(body, "context")));
+    if (projectGitMatch[2] === "suggest") return json(response, 200, await projectGit.suggest(projectId, directoryId, files, optionalString(body, "context"), purposeChoice(body.provider, body.model)));
     if (body.kind !== "commit" && body.kind !== "push") throw new Error("Escolha commit ou push.");
     return json(response, 200, await projectGit.preview(projectId, directoryId, body.kind, files, optionalString(body, "title"), optionalString(body, "body")));
   }
@@ -444,11 +455,9 @@ async function route(service: ControlRoomService, executor: ControlRoomTaskExecu
   if (method === "POST" && executeMatch?.[1]) {
     if (!executor) throw new Error("Executor de provedores nao configurado neste host local.");
     const body = await readBody(request);
-    const provider = optionalString(body, "provider") ?? "auto";
-    if (provider !== "auto" && !isProviderName(provider)) throw new Error("Provedor invalido.");
-    const model = optionalString(body, "model");
+    const choice = purposeChoice(body.provider, body.model);
     const sessionId = optionalString(body, "sessionId");
-    return json(response, 202, await executor.start(executeMatch[1], provider === "auto" ? undefined : provider, model, sessionId, undefined, turnEditPolicy(body)));
+    return json(response, 202, await executor.start(executeMatch[1], choice?.provider, choice?.model ?? undefined, sessionId, undefined, turnEditPolicy(body)));
   }
   const messageMatch = /^\/api\/control-room\/tasks\/([^/]+)\/messages$/.exec(url.pathname);
   if (method === "POST" && messageMatch?.[1]) {
@@ -510,9 +519,9 @@ async function route(service: ControlRoomService, executor: ControlRoomTaskExecu
     return json(response, 200, await actions.worktreeCommitFiles(decodeURIComponent(commitFilesMatch[1])));
   }
   if (method === "POST" && suggestionMatch?.[1]) {
-    await readBody(request, 1_024);
+    const body = await readBody(request, 1_024);
     if (!suggestions) throw new Error("Sugestões não configuradas neste host. Continue manualmente.");
-    return json(response, 200, await suggestions.suggest(decodeURIComponent(suggestionMatch[1])));
+    return json(response, 200, await suggestions.suggest(decodeURIComponent(suggestionMatch[1]), purposeChoice(body.provider, body.model)));
   }
   const taskActionsMatch = /^\/api\/control-room\/tasks\/([^/]+)\/actions$/.exec(url.pathname);
   const directPublishingMatch = /^\/api\/control-room\/tasks\/([^/]+)\/direct-publishing$/.exec(url.pathname);
@@ -683,7 +692,7 @@ async function routeConversations(conversations: ConversationService | undefined
       title: proposal.title, prompt: proposal.prompt + (areaContext ?? pathPrompt), scopeConfirmed: true,
       ...(refs?.agentProfileId ? { agentProfileId: refs.agentProfileId, profileGuidanceOnly: true as const } : {}),
       ...(refs?.skillIds?.length ? { skillIds: refs.skillIds } : {}) },
-      { ...(provider === "auto" ? {} : { provider }), ...(model ? { model } : {}), ...(images.length ? { images } : {}), editPolicy: turnEditPolicy(body) });
+      { ...(provider === "auto" && body.provider === undefined ? {} : { provider }), ...(model ? { model } : {}), ...(images.length ? { images } : {}), editPolicy: turnEditPolicy(body) });
     const message = conversations.updateProposal(id, proposalId, { status: "executed", taskId: result.task.id });
     json(response, 201, { message, task: result.task, ...(result.executionError ? { executionError: result.executionError } : {}) });
   } finally {
@@ -831,11 +840,9 @@ function executeOptions(value: unknown): CreateAndStartOptions | null {
   if (value === true) return {};
   if (typeof value !== "object" || Array.isArray(value)) throw new Error("Campo invalido: execute");
   const body = value as Record<string, unknown>;
-  const provider = optionalString(body, "provider") ?? "auto";
-  if (provider !== "auto" && !isProviderName(provider)) throw new Error("Provedor invalido.");
-  const model = optionalString(body, "model");
+  const choice = purposeChoice(body.provider, body.model);
   const editPolicy = turnEditPolicy(body);
-  return { ...(provider === "auto" ? {} : { provider }), ...(model ? { model } : {}), editPolicy };
+  return { ...(choice ? { provider: choice.provider } : {}), ...(choice?.model ? { model: choice.model } : {}), editPolicy };
 }
 function stringField(body: Record<string, unknown>, name: string): string { const value = optionalString(body, name); if (!value) throw new Error(`Campo obrigatorio: ${name}`); return value; }
 function optionalString(body: Record<string, unknown>, name: string): string | undefined { const value = body[name]; return typeof value === "string" ? value.trim() : undefined; }

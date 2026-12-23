@@ -24,6 +24,7 @@ import type {
   TaskTransition
 } from "../core/control-room.js";
 import type { ProviderPreferences } from "../core/contracts.js";
+import type { PurposeDefaults } from "../core/purpose-defaults.js";
 import type { ProjectBrief } from "../core/project-brief.js";
 import type { StoredProjectArea } from "../core/project-area.js";
 import type { Conversation, ConversationEvent, ConversationEventKind, ConversationMessage, ConversationSpace, ConversationSpaceSettings, ConversationStore, TaskProposal } from "../core/conversations.js";
@@ -500,6 +501,16 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
       mergeable: stringValue(item, "mergeable") as TaskPullRequest["mergeable"], checks: JSON.parse(stringValue(item, "checks_json")) as TaskPullRequest["checks"],
       fetchedAt: stringValue(item, "fetched_at") }));
   }
+  getPurposeDefaults(projectId: string | null): PurposeDefaults {
+    const row = this.#db.prepare("SELECT defaults_json FROM purpose_defaults WHERE scope = ?").get(projectId ?? "") as { defaults_json: string } | undefined;
+    return row ? JSON.parse(row.defaults_json) as PurposeDefaults : {};
+  }
+
+  savePurposeDefaults(projectId: string | null, defaults: PurposeDefaults): void {
+    this.#db.prepare(`INSERT INTO purpose_defaults (scope, project_id, defaults_json) VALUES (?, ?, ?)
+      ON CONFLICT(scope) DO UPDATE SET defaults_json = excluded.defaults_json`).run(projectId ?? "", projectId, JSON.stringify(defaults));
+  }
+
   getProviderPreferences(providerId: string): ProviderPreferences | null {
     const row = this.#db.prepare("SELECT * FROM provider_settings WHERE provider_id = ?").get(providerId) as Row | undefined;
     return row ? mapPreferences(row) : null;
@@ -657,6 +668,8 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
       CREATE TABLE IF NOT EXISTS task_templates (id TEXT PRIMARY KEY, name TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', prompt TEXT NOT NULL,
         kind TEXT, priority TEXT NOT NULL, project_id TEXT REFERENCES projects(id), created_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS execution_settings (id INTEGER PRIMARY KEY CHECK (id = 1), limits_json TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS purpose_defaults (scope TEXT PRIMARY KEY, project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,
+        defaults_json TEXT NOT NULL, CHECK (scope = COALESCE(project_id, '')));
       CREATE TABLE IF NOT EXISTS provider_settings (provider_id TEXT PRIMARY KEY, enabled INTEGER NOT NULL, automatic INTEGER NOT NULL,
         executable_path TEXT, default_model TEXT, updated_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS conversations (id TEXT PRIMARY KEY, title TEXT NOT NULL, project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,

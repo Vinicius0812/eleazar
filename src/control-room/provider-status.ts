@@ -81,7 +81,7 @@ export class ProviderStatusService {
         version: item.version ?? null, detail: item.detail,
         executable,
         installations: installations.get(item.provider) ?? [],
-        transport: descriptor.transport, roles: descriptor.roles,
+        transport: descriptor.transport, roles: descriptor.roles, supportedTasks: [...adapter.supportedTasks],
         ...(descriptor.supportsToolDenial ? { supportsToolDenial: true as const } : {}),
         ...(descriptor.editPolicies ? { editPolicies: descriptor.editPolicies } : {}),
         login: { command: descriptor.loginCommand, hint: descriptor.loginHint },

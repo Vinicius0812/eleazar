@@ -273,6 +273,7 @@ export interface ProviderQuotaStatus {
   state: "ok" | "low" | "exhausted";
 }
 export interface ProviderStatus {
+  supportedTasks: TaskKind[];
   supportsToolDenial?: true;
   editPolicies?: readonly import("./contracts.js").EditPolicy[];
   provider: ProviderName;
@@ -555,6 +556,8 @@ export interface ControlRoomStore {
   deleteTaskWorktrees(taskId: string): void;
   upsertTaskPullRequest(pullRequest: TaskPullRequest): void;
   listTaskPullRequests(taskId?: string): TaskPullRequest[];
+  getPurposeDefaults(projectId: string | null): import("./purpose-defaults.js").PurposeDefaults;
+  savePurposeDefaults(projectId: string | null, defaults: import("./purpose-defaults.js").PurposeDefaults): void;
   getProviderPreferences(providerId: ProviderName): ProviderPreferences | null;
   saveProviderPreferences(providerId: ProviderName, preferences: ProviderPreferences, updatedAt: string): void;
   createOutboundAction(action: TaskOutboundAction): void;

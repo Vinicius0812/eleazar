@@ -21,6 +21,7 @@ import { placeTask } from "../services/board.js";
 import { taskStatusLabel } from "../services/labels.js";
 import { lastChatKey } from "../services/startup.js";
 import type { ControlRoomClient, Conversation, ConversationMessage, ConversationMode, ConversationSendContext, ConversationSpace, ConversationSpaceSettings, GroupChatMode, GroupChatOptions, GroupProvider, Project, ProjectArea, ProviderStatus, Run, Task, TaskOutboundAction, TaskProposal, TaskPullRequest } from "../services/contracts.js";
+import { effectiveLabel, usePurposeDefaults } from "../services/purpose-defaults.js";
 
 /** `#/chat` (new conversation) or `#/chat/:id`; the start page `#/` is the chat too. */
 export function chatRoute(hash: string): { conversationId: string | null; space?: ConversationSpace } | null {
@@ -191,6 +192,14 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
   }, [compactList, listId, listOpen, setCompactListOpen]);
 
   const selectedProjectId = general ? null : projectId ?? (conversationId ? current?.projectId ?? null : draftProject ?? context.projectId);
+  const allowsOverride = knownSpace && !general && !areaId;
+  const defaults = usePurposeDefaults(allowsOverride ? client : undefined, selectedProjectId ?? undefined);
+  const messageKey = JSON.stringify([key, selectedProjectId, areaId]);
+  const [override, setOverride] = useState({ key: "", value: "" });
+  const overrideValue = allowsOverride && override.key === messageKey ? override.value : "";
+  const codeDefault = activeSettings?.activeModel ?? "padrão do provedor";
+  const effectiveModel = overrideValue === "auto" ? codeDefault : overrideValue === "claude" ? "Claude · padrão do provedor"
+    : overrideValue ? overrideValue.slice(6) : defaults?.error ?? effectiveLabel(defaults?.data, "conversation", facts.providers, codeDefault);
   const scoped = useChatArea(client, selectedProjectId, areaId, chat.messages.some((message) => message.proposals.some((proposal) => proposal.taskId)));
   const area = scoped.area;
   const areaBlocked = areaId !== null && (!area || Boolean(conversationId && current?.projectId !== selectedProjectId));
@@ -289,6 +298,10 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
         } else await client.sendGroupMessage(id, message, tasks);
       } else {
         const extra: ConversationSendContext = {};
+        if (overrideValue) {
+          extra.provider = overrideValue === "auto" ? "auto" : "claude";
+          if (overrideValue.startsWith("model:")) extra.model = overrideValue.slice(6);
+        }
         if (!areaId && files.length) extra.images = await Promise.all(files.map(readChatImage));
         if (!general && context.references.length) extra.references = context.references.filter((reference) =>
           areaId ? "areaId" in reference && reference.areaId === areaId : !("areaId" in reference && reference.areaId));
@@ -301,6 +314,7 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
         else await client.sendConversationMessage(id, message, mode);
       }
       setAssignments(emptyAssignments);
+      setOverride({ key: "", value: "" });
       updateText("");
       setDraftContext({ key, files: [], references: [], projectId: context.projectId });
       setAttachmentError("");
@@ -525,6 +539,15 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
               options={[{ value: "coordinator", label: "Propor tarefas" }, { value: "chat", label: "Perguntar sobre o projeto" }]} />}
             {!groupMode && <ComposerPopover label="Mais opções" className="composer-options" open={toolbarPanel === "options"}
               onOpen={(open) => setToolbarPanel(open ? "options" : null)} trigger={<Ellipsis size={18} aria-hidden="true" />}>
+            {allowsOverride && <>
+              <small>Somente nesta mensagem</small>
+              <Select aria-label="Modelo desta mensagem" className="chat-model-picker" size="compact"
+                disabled={sending || savingSettings || loadingModels || !settingsReady} value={overrideValue}
+                onChange={(value) => setOverride({ key: messageKey, value })}
+                options={[{ value: "", label: "Usar padrão" }, { value: "auto", label: "Automático · padrão do Code" },
+                  { value: "claude", label: "Padrão do Claude" }, ...modelOptions.map((item) => ({ ...item, value: "model:" + item.value }))]} />
+              <small>Padrão do espaço Code</small>
+            </>}
             <Select key={space} aria-label={general ? "Modelo do Chat" : "Modelo do Code"} className="chat-model-picker"
               size="compact" variant="chip" value={(general ? activeSettings?.activeModel : activeSettings?.model) ?? ""}
               disabled={sending || savingSettings || loadingModels || !settingsReady || (general && !modelOptions.length)}
@@ -550,7 +573,10 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
           {!areaBlocked && scoped.error && <p role="status" className="chat-composer-hint">{scoped.error}</p>}
           {scoped.taskError && areaId && <p role="status" className="chat-composer-hint">{scoped.taskError}</p>}
           {area && <p className="chat-composer-hint">{mode === "chat" ? "Consulta sem ferramentas. Se quiser incluir um arquivo, selecione-o pelo +." : "O Claude trabalha só nesta pasta. Você confirma cada proposta."}</p>}
-          {!general && !areaId && <p className="chat-composer-hint">{composerHint({ mode, pinned: pinned ?? null, projects: facts.projects, extraContext: Boolean(files.length || context.references.length || brief) })}</p>}
+          {!general && !areaId && <p className="chat-composer-hint">
+            <span>{composerHint({ mode, pinned: pinned ?? null, projects: facts.projects, extraContext: Boolean(files.length || context.references.length || brief) })}</span>
+            {allowsOverride && settingsReady && <> <span>Nesta mensagem · {effectiveModel}</span></>}
+          </p>}
         </form>
       </div>
     </section>

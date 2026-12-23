@@ -17,6 +17,76 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe("Padrões por finalidade", () => {
+  it("navigates to settings, checks capabilities, saves a catalog model and resets only the project", async () => {
+    window.location.hash = "#/settings";
+    const user = userEvent.setup();
+    const api = client();
+    const global = { review: { provider: "claude", model: "opus" } };
+    api.getPurposeDefaults = async () => ({ global, project: {} });
+    api.getProviderStatuses = async () => [providerStatus("claude", { supportsToolDenial: true }), providerStatus("codex")];
+    api.getProviderConfig = async () => catalog("codex", "1", ["m1", "m2"], null);
+    const save = vi.spyOn(api, "savePurposeDefaults").mockImplementation(async (project) => ({ global, project }));
+    render(<App client={api} />);
+    await user.click(await screen.findByRole("link", { name: "Padrões por finalidade" }));
+    expect(window.location.hash).toBe("#/settings/ai");
+    await chooseOption(user, "Escopo dos padrões", "project-1");
+    expect(await screen.findByText("Global · Claude Code · opus")).toBeInTheDocument();
+    const editor = screen.getByRole("combobox", { name: "Provedor · Edição com IA" });
+    expect((await openOptions(user, editor)).map((item) => item.dataset.value)).toEqual(["", "auto", "claude"]);
+    await user.keyboard("{Escape}");
+    await chooseOption(user, "Provedor · Revisão", "codex");
+    await chooseOption(user, "Modelo · Revisão", "m2");
+    vi.spyOn(window, "confirm").mockReturnValueOnce(false);
+    await chooseOption(user, "Escopo dos padrões", "Global");
+    expect(selectValue(screen.getByRole("combobox", { name: "Escopo dos padrões" }))).toBe("project-1");
+    await user.click(screen.getByRole("button", { name: "Salvar padrões" }));
+    expect(save).toHaveBeenCalledWith({ review: { provider: "codex", model: "m2" } }, "project-1");
+    expect(await screen.findByText("Padrões do projeto salvos.")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Herdar todos do global" }));
+    await user.click(screen.getByRole("button", { name: "Salvar padrões" }));
+    expect(save).toHaveBeenLastCalledWith({}, "project-1");
+  });
+
+  it("ignores late global answers and keeps the draft after a save error", async () => {
+    window.location.hash = "#/settings/ai";
+    const user = userEvent.setup();
+    const api = client();
+    let finish!: () => void;
+    api.getPurposeDefaults = async (id) => id ? { global: {}, project: { testing: { provider: "auto", model: null } } }
+      : new Promise((resolve) => { finish = () => resolve({ global: {}, project: {} }); });
+    api.savePurposeDefaults = vi.fn().mockRejectedValue(new Error("Falha local"));
+    render(<App client={api} />);
+    await chooseOption(user, "Escopo dos padrões", "project-1");
+    const picker = await screen.findByRole("combobox", { name: "Provedor · Testes" });
+    await act(async () => finish());
+    expect(selectValue(picker)).toBe("auto");
+    await chooseOption(user, picker, "Herdar do global");
+    await user.click(screen.getByRole("button", { name: "Salvar padrões" }));
+    expect(await screen.findByText("Falha local")).toBeInTheDocument();
+    expect(screen.getByText("Alterações não salvas")).toBeInTheDocument();
+  });
+
+  it("uses a Code model for one turn without changing the space", async () => {
+    window.location.hash = "#/chat";
+    const api = client();
+    const user = userEvent.setup();
+    api.getPurposeDefaults = async () => ({ global: { conversation: { provider: "claude", model: "opus" } }, project: {} });
+    api.getConversationSpaceSettings = async () => ({ space: "code", defaultMode: "chat", model: null, activeModel: null, models: [{ id: "sonnet", name: "Sonnet" }] });
+    const send = vi.spyOn(api, "sendConversationMessage");
+    const save = vi.spyOn(api, "saveConversationSpaceSettings");
+    render(<App client={api} />);
+    await screen.findByText(/Nesta mensagem · Global · Claude Code · opus/);
+    await user.click(screen.getByRole("button", { name: "Mais opções" }));
+    await chooseOption(user, "Modelo desta mensagem", "Sonnet");
+    await user.type(screen.getByRole("textbox", { name: "Mensagem" }), "Primeira");
+    await user.click(screen.getByRole("button", { name: "Enviar" }));
+    await waitFor(() => expect(send).toHaveBeenCalledWith("c1", "Primeira", "chat", { provider: "claude", model: "sonnet" }));
+    expect(save).not.toHaveBeenCalled();
+    await screen.findByText(/Nesta mensagem · Global · Claude Code · opus/);
+  });
+});
+
 describe("Central Git", () => {
   it("opens from navigation without a task, fetches diffs on demand and refreshes", async () => {
     window.location.hash = "#/projects";
@@ -533,7 +603,7 @@ describe("One main action per state", () => {
     const user = userEvent.setup();
     render(<App client={controlled} />);
     await user.click(await screen.findByRole("button", { name: "Tentar de novo" }));
-    await waitFor(() => expect(execute).toHaveBeenCalledWith("task-1", "auto"));
+    await waitFor(() => expect(execute).toHaveBeenCalledWith("task-1"));
     expect(retry).toHaveBeenCalledWith("task-1");
     expect(resume).not.toHaveBeenCalled();
   });
@@ -572,7 +642,7 @@ describe("Task templates", () => {
     await user.click(screen.getByRole("button", { name: "Salvar modelo" }));
     expect(createTemplate).toHaveBeenCalledWith({ name: "Outro modelo", prompt: "Revise o PR aberto.", title: "Revisão do PR", kind: "review", priority: "high", projectId: "project-1" });
     await user.click(screen.getByRole("button", { name: /Criar e executar/ }));
-    expect(createTask).toHaveBeenCalledWith(expect.objectContaining({ prompt: "Revise o PR aberto.", title: "Revisão do PR", kind: "review", priority: "high" }), { provider: "auto" });
+    expect(createTask).toHaveBeenCalledWith(expect.objectContaining({ prompt: "Revise o PR aberto.", title: "Revisão do PR", kind: "review", priority: "high" }), {});
   });
 });
 
@@ -793,7 +863,7 @@ describe("Task workspace", () => {
 
     await user.click(await screen.findByRole("button", { name: "Executar tarefa" }));
     const provider = screen.getByLabelText("Provedor");
-    expect(selectValue(provider)).toBe("auto");
+    expect(selectValue(provider)).toBe("");
     await chooseOption(user, provider, "claude");
     expect(screen.getByText(/já entrou e trabalha só nas pastas desta tarefa/i)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Executar agora" }));
@@ -816,7 +886,7 @@ describe("Task workspace", () => {
     render(<App client={controlled} />);
     await user.click(await screen.findByRole("button", { name: "Executar tarefa" }));
     const provider = screen.getByLabelText("Provedor");
-    await waitFor(async () => expect((await openOptions(user, provider)).map((option) => option.textContent)).toEqual(["Automático (recomendado)", "Codex (falta entrar na conta)", "Quarto agente", "Antigravity"]));
+    await waitFor(async () => expect((await openOptions(user, provider)).map((option) => option.textContent)).toEqual(["Usar padrão", "Automático", "Codex (falta entrar na conta)", "Quarto agente", "Antigravity"]));
     expect(screen.getByRole("option", { name: /Codex/ })).toHaveAttribute("aria-disabled", "true");
     expect(screen.getByText(/Escolhe entre Codex, Quarto agente conforme/)).toBeInTheDocument();
     await chooseOption(user, provider, "antigravity");
@@ -1047,7 +1117,7 @@ describe("Task workspace", () => {
     await user.click(screen.getByRole("button", { name: "Executar agora" }));
     expect(executeTask).toHaveBeenCalledWith(queued.id, "claude", { sessionId: "s-claude" });
     await user.click(await screen.findByRole("button", { name: "Executar tarefa" }));
-    expect(selectValue(screen.getByLabelText("Provedor"))).toBe("auto");
+    expect(selectValue(screen.getByLabelText("Provedor"))).toBe("");
     expect(screen.queryByLabelText(/conversa anterior/)).not.toBeInTheDocument();
     // Declared false, undeclared and a failed catalog must never offer resuming.
     config.mockImplementation(async (provider) => catalog(provider, "1", [], null, false));
@@ -1158,7 +1228,7 @@ describe("Task workspace", () => {
 
     await user.click(screen.getByRole("button", { name: "Executar tarefa" }));
     await user.click(screen.getByRole("button", { name: "Executar agora" }));
-    expect(executeTask).toHaveBeenCalledWith(queued.id, "auto");
+    expect(executeTask).toHaveBeenCalledWith(queued.id, undefined);
     await waitFor(() => expect(status).toHaveTextContent("Trabalhando"));
     expect(screen.getByText("Provedor iniciado no diretório-alvo.")).toBeInTheDocument();
 
@@ -1653,6 +1723,8 @@ function client(): ControlRoomClient {
     getProjectGitHistory: async () => ({ branch: "main", commits: [] }),
     suggestProjectCommit: async () => { throw new Error("unused"); },
     suggestFileEdit: async () => { throw new Error("unused"); },
+    getPurposeDefaults: async () => ({ global: {}, project: {} }),
+    savePurposeDefaults: async (defaults, id) => id ? { global: {}, project: defaults } : { global: defaults, project: {} },
     previewProjectGit: async () => { throw new Error("unused"); },
     confirmProjectGit: async () => { throw new Error("unused"); },
     getProjectFileRoots: async () => [explorerRoot], listProjectFiles: async (_project, _directory, path = "") => ({ root: explorerRoot, path, entries: [{ name: "package.json", path: "package.json", type: "file", size: 6, change: null, changedBelow: 0 }], truncated: false }),

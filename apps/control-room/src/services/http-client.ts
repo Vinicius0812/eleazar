@@ -57,6 +57,7 @@ export function createHttpControlRoomClient(baseUrl = apiBase): ControlRoomClien
     } catch { return false; }
   };
   const conversation = (id: string) => `/conversations/${encodeURIComponent(id)}`;
+  const purposeDefaults = (projectId?: string) => "/purpose-defaults" + (projectId ? "?projectId=" + encodeURIComponent(projectId) : "");
   const areas = (id: string) => `/projects/${encodeURIComponent(id)}/areas`;
   const git = <T>(id: string, operation: "suggest" | "preview" | "confirm", input: object) =>
     request<T>(`/projects/${encodeURIComponent(id)}/git/${operation}`, { method: "POST", body: JSON.stringify(input) });
@@ -129,8 +130,12 @@ export function createHttpControlRoomClient(baseUrl = apiBase): ControlRoomClien
         await reader.cancel().catch(() => undefined);
       }
     },
-    suggestCommit(taskId: string) {
-      return request<import("./contracts.js").CommitSuggestion>(`/tasks/${encodeURIComponent(taskId)}/commit-suggestion`, { method: "POST", body: "{}" });
+    suggestCommit(taskId: string, choice = {}) {
+      return request<import("./contracts.js").CommitSuggestion>(`/tasks/${encodeURIComponent(taskId)}/commit-suggestion`, { method: "POST", body: JSON.stringify(choice) });
+    },
+    getPurposeDefaults(projectId) { return request<import("./contracts.js").PurposeScopes>(purposeDefaults(projectId)); },
+    savePurposeDefaults(defaults, projectId) {
+      return request<import("./contracts.js").PurposeScopes>(purposeDefaults(projectId), { method: "POST", body: JSON.stringify({ defaults }) });
     },
     getWorktreeCommitFiles(taskId) {
       return request<import("./contracts.js").CommitFileGroup[]>(`/tasks/${encodeURIComponent(taskId)}/commit-files`);
@@ -260,8 +265,8 @@ export function createHttpControlRoomClient(baseUrl = apiBase): ControlRoomClien
     },
     getProviderConfig(provider: AcpProvider, directoryId: string) { return request<ProviderConfig>(`/providers/${provider}/config?directoryId=${encodeURIComponent(directoryId)}`); },
     getCodexConfig(directoryId: string) { return request<CodexConfig>(`/providers/codex/config?directoryId=${encodeURIComponent(directoryId)}`); },
-    executeTask(taskId: string, provider: ExecutionProvider, options?: ExecuteOptions) {
-      const body: Record<string, string> = { provider };
+    executeTask(taskId: string, provider?: ExecutionProvider, options?: ExecuteOptions) {
+      const body: Record<string, string> = provider ? { provider } : {};
       if (options?.model) body.model = options.model;
       if (options?.sessionId) body.sessionId = options.sessionId;
       if (options?.editPolicy) body.editPolicy = options.editPolicy;

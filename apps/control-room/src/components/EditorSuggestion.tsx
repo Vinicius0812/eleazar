@@ -1,18 +1,17 @@
 import { useEffect, useRef, useState } from "react";
-import type { ControlRoomClient, EditSuggestion, EditSuggestionInput } from "../services/contracts.js";
-import { Select } from "./Select.js";
+import type { OperationChoice, EditSuggestion, EditSuggestionInput } from "../services/contracts.js";
+import { operationChoice } from "../services/purpose-defaults.js";
+import { SuggestionChoice, type SuggestionScope } from "./PurposeFields.js";
 
-export function EditorSuggestion({ input, providers, suggest, accept, close }: {
+export function EditorSuggestion({ input, scope, suggest, accept, close }: {
   input: Omit<EditSuggestionInput, "instruction" | "provider" | "model">;
-  providers: ControlRoomClient["getProviderStatuses"];
+  scope: SuggestionScope;
   suggest(input: EditSuggestionInput): Promise<EditSuggestion>;
   accept(text: string): void;
   close(): void;
 }) {
   const [instruction, setInstruction] = useState("");
-  const [provider, setProvider] = useState("");
-  const [model, setModel] = useState("");
-  const [options, setOptions] = useState([{ value: "", label: "Automático" }]);
+  const [choice, setChoice] = useState<OperationChoice>({});
   const [loading, setLoading] = useState(false);
   const [answer, setAnswer] = useState<EditSuggestion>();
   const [error, setError] = useState("");
@@ -20,20 +19,14 @@ export function EditorSuggestion({ input, providers, suggest, accept, close }: {
   const active = useRef(false);
   useEffect(() => {
     active.current = true;
-    let current = true;
-    void providers().then((items) => {
-      if (!current) return;
-      const eligible = items.filter((item) => item.supportsToolDenial && item.preferences.enabled && item.available && item.authenticated !== false);
-      setOptions([{ value: "", label: "Automático" }, ...eligible.map((item) => ({ value: item.provider, label: item.label }))]);
-    }).catch(() => { if (current) setError("Lista de provedores indisponível. Use o modo automático."); });
-    return () => { active.current = false; current = false; };
-  }, [providers]);
+    return () => { active.current = false; };
+  }, []);
 
   async function submit() {
     if (!instruction.trim() || loading) return;
     setLoading(true); setError("");
     try {
-      const result = await suggest({ ...input, instruction: instruction.trim(), ...(provider ? { provider } : {}), ...(model.trim() ? { model: model.trim() } : {}) });
+      const result = await suggest({ ...input, instruction: instruction.trim(), ...operationChoice(choice.provider ?? "", choice.model) });
       if (typeof result.replacement !== "string" || result.replacement.length > 32000) throw new Error("Resposta inválida ou muito longa.");
       if (active.current) setAnswer(result);
     } catch (cause) {
@@ -55,10 +48,7 @@ export function EditorSuggestion({ input, providers, suggest, accept, close }: {
       <p>O provedor recebe apenas o trecho selecionado e a instrução. Revise a sugestão antes de aplicá-la ao rascunho.</p>
       <details><summary>Trecho selecionado ({input.selection.length} caracteres)</summary><pre>{input.selection}</pre></details>
       <label>Instrução<textarea required autoFocus rows={2} maxLength={2000} disabled={loading} value={instruction} onChange={(event) => setInstruction(event.target.value)} /></label>
-      <div className="edit-options">
-        <label>Provedor<Select aria-label="Provedor" disabled={loading} value={provider} options={options} onChange={(value) => { setProvider(value); setModel(""); }} /></label>
-        <label>Modelo (opcional)<input maxLength={160} placeholder="Padrão do provedor" disabled={loading} value={model} onChange={(event) => setModel(event.target.value)} /></label>
-      </div>
+      <SuggestionChoice scope={scope} purpose="editor" value={choice} onChange={setChoice} disabled={loading} />
       <div className="edit-buttons">
         <button className="primary" disabled={loading || !instruction.trim()}>{loading ? "Gerando sugestão…" : "Gerar sugestão"}</button>
         <button className="secondary" type="button" onClick={close}>Cancelar</button>

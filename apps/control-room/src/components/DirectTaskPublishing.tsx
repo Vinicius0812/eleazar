@@ -51,7 +51,7 @@ export function DirectTaskPublishing({ task, actions, client, busy, locked, onRe
     </section>
     {publishingDirectory && <TaskPublishing key={`${publishingDirectory.directoryId}:${publishingDirectory.branch}`} task={{ ...task, branch: publishingDirectory.branch }} actions={visibleActions} busy={busy || loading} locked={locked || Boolean(error)} direct
       files={directory ? [directory] : []} pushDisabled={!visibleActions.some((action) => action.kind === "commit" && action.status === "completed")} pushRemote={publishingDirectory.remote}
-      {...(client.suggestCommit ? { onSuggest: () => client.suggestCommit(task.id) } : {})}
+      {...(client.suggestCommit ? { suggestionClient: client, onSuggest: (choice) => client.suggestCommit(task.id, choice) } : {})}
       onRequest={(input) => onRequest({ ...input, expectedBranch: publishingDirectory.branch })} onDecide={onDecide} onRemoveWorktree={() => {}} />}
   </>;
 }

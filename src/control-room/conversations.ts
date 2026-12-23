@@ -2,6 +2,7 @@ import type { ControlRoomService } from "../core/control-room-service.js";
 import { ConversationService, type ConversationServiceDeps } from "../core/conversation-service.js";
 import type { ConversationAgent, ConversationStore, CoordinatorCatalog, ConversationWorkspace } from "../core/conversations.js";
 import type { ProviderRegistry } from "../core/provider-registry.js";
+import { resolvePurpose, validatePurposeChoice } from "../core/purpose-defaults.js";
 import type { ControlRoomTaskExecutor } from "./task-executor.js";
 import { projectBriefContext, readProjectBriefSelection } from "../core/project-brief.js";
 import { SkillCatalog } from "../core/skill-catalog.js";
@@ -19,6 +20,12 @@ export function createConversationService(store: ConversationStore, service: Con
     ...(groupDemo ? { groupDemo } : {}),
     ...(groupLive ? { groupLive } : {}),
     codeModel: () => registry.preferences("claude").defaultModel,
+    codeChoice: (projectId, explicit) => {
+      const choice = resolvePurpose(service.store, projectId, "conversation", explicit);
+      // The Code host has one conversation adapter, including when its model is automatic.
+      validatePurposeChoice("conversation", choice && choice.provider !== "auto" ? choice : { provider: "claude", model: null }, registry);
+      return choice;
+    },
     workspace: (projectId) => conversationWorkspace(service, projectId),
     areas: new ProjectAreas(service),
     briefContext: (projectId, revision) => {

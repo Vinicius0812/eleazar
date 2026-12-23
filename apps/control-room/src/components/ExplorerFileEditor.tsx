@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import type { ControlRoomClient, EditSuggestion, EditSuggestionInput, ExplorerFile, ExplorerSaveInput } from "../services/contracts.js";
+import type { SuggestionScope } from "./PurposeFields.js";
+import type { EditSuggestion, EditSuggestionInput, ExplorerFile, ExplorerSaveInput } from "../services/contracts.js";
 import { EditorSuggestion } from "./EditorSuggestion.js";
 import "./explorer-editor.css";
 
@@ -13,11 +14,11 @@ if (typeof window !== "undefined") window.addEventListener("beforeunload", (even
   if (drafts.size) { event.preventDefault(); event.returnValue = ""; }
 });
 
-export function ExplorerFileEditor({ file, locked, save, onSaved, children, suggest, providers, onDirty }: {
+export function ExplorerFileEditor({ file, locked, save, onSaved, children, suggest, scope, onDirty }: {
   file: ExplorerFile; locked: boolean; save(input: ExplorerSaveInput): Promise<ExplorerFile>;
   onSaved(file: ExplorerFile): void; children: ReactNode;
   suggest(input: EditSuggestionInput): Promise<EditSuggestion>;
-  providers: ControlRoomClient["getProviderStatuses"]; onDirty(): void;
+  scope: SuggestionScope; onDirty(): void;
 }) {
   const key = file.root.path + "\0" + file.path;
   const [draft, setDraft] = useState<Draft | null>(() => drafts.get(key) ?? null);
@@ -128,7 +129,7 @@ export function ExplorerFileEditor({ file, locked, save, onSaved, children, sugg
       <label htmlFor="explorer-edit-content">Editando {file.path}</label>
       <p id="explorer-edit-hint">UTF-8 · Ctrl+S salvar · Ctrl+I editar seleção com IA{!plain && " · Ctrl+F buscar · Ctrl+H substituir"}. Rascunhos ficam em memória.</p>
       {selection && !locked && selection.revision === file.revision && <EditorSuggestion
-        providers={providers} suggest={suggest} close={() => setSelection(undefined)} accept={accept}
+        scope={scope} suggest={suggest} close={() => setSelection(undefined)} accept={accept}
         input={{ directoryId: file.root.directoryId, path: file.path, revision: draft.revision, selection: draft.content.slice(selection.start, selection.end) }} />}
       {plain ? <textarea ref={textarea} id="explorer-edit-content" aria-describedby="explorer-edit-hint" spellCheck={false} disabled={saving} value={draft.content}
         onChange={(event) => change(event.target.value)} onKeyDown={(event) => {
