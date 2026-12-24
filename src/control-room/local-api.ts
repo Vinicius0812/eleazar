@@ -36,7 +36,8 @@ const uiOrigins = new Set([
 
 /** A small, local JSON API intended for the future React Control Room UI. */
 export function createControlRoomServer(service: ControlRoomService, executor?: ControlRoomTaskExecutor, providers?: ProviderStatusService, actions?: OutboundActionService, pullRequests?: PullRequestService, explorer: TaskFileExplorer = new TaskFileExplorer(service), terminals?: ProjectTerminals, suggestions?: CommitSuggestionService, conversations?: ConversationService, host = new HostMaintenance()): Server {
-  const projectGit = new ProjectGit(service.store, explorer, suggestions);
+  const areas = new ProjectAreas(service);
+  const projectGit = new ProjectGit(service.store, explorer, suggestions, areas);
   return createServer(async (request, response) => {
     try {
       assertSafeLocalRequest(request);
@@ -85,6 +86,13 @@ export function createControlRoomServer(service: ControlRoomService, executor?: 
 async function route(service: ControlRoomService, executor: ControlRoomTaskExecutor | undefined, providers: ProviderStatusService | undefined, actions: OutboundActionService | undefined, pullRequests: PullRequestService | undefined, explorer: TaskFileExplorer, terminals: ProjectTerminals | undefined, request: IncomingMessage, response: ServerResponse, projectGit: ProjectGit, suggestions?: CommitSuggestionService): Promise<void> {
   const method = request.method ?? "GET";
   const url = new URL(request.url ?? "/", "http://127.0.0.1");
+  const areaFor = (projectId: string): string | undefined => {
+    const ids = url.searchParams.getAll("areaId");
+    if (ids.length > 1 || ids[0] === "") throw new Error("Informe somente uma Área válida.");
+    if (!ids[0]) return undefined;
+    new ProjectAreas(service).require(projectId, ids[0]);
+    return ids[0];
+  };
   const review = /^\/api\/control-room\/tasks\/([^/]+)\/area-review\/([^/]+)\/([^/]+)$/.exec(url.pathname);
   if (method === "GET" && review?.[1] && review[2] && review[3]) {
     return json(response, 200, await areaTaskDiff(service, decodeURIComponent(review[1]), decodeURIComponent(review[2]), decodeURIComponent(review[3])));
@@ -110,8 +118,9 @@ async function route(service: ControlRoomService, executor: ControlRoomTaskExecu
         typeof body.path === "string" ? body.path : "", stringField(body, "name")));
     }
   }
+  const areaProjectRoute = /^\/api\/control-room\/projects\/[^/]+\/(?:files(?:\/.*)?|changes|edit-suggestion|git-history|git\/(?:suggest|preview|confirm|pr))$/.test(url.pathname);
   if (url.searchParams.has("areaId") && !(method === "GET" && url.pathname === "/api/control-room/tasks") &&
-    url.pathname !== "/api/control-room/autonomy") {
+    url.pathname !== "/api/control-room/autonomy" && !areaProjectRoute) {
     throw new Error("Use a rota de arquivos ou conversas da Área.");
   }
   const areaTaskRoute = /^\/api\/control-room\/tasks\/([^/]+)\/(?:files(?:\/.*)?|changes|actions|direct-publishing|commit-files|commit-suggestion|edit-suggestion|pull-requests\/refresh|dispatch)$/.exec(url.pathname);
@@ -227,8 +236,9 @@ async function route(service: ControlRoomService, executor: ControlRoomTaskExecu
   if (method === "POST" && editMatch?.[2]) {
     if (!suggestions) throw new Error("Sugestões não configuradas neste host. Continue manualmente.");
     const id = decodeURIComponent(editMatch[2]);
-    const scope = editMatch[1] === "projects" ? { projectId: id } : id;
     const body = await readBody(request, 150_000);
+    const areaId = editMatch[1] === "projects" ? areaFor(id) : undefined;
+    const scope = editMatch[1] === "projects" ? { projectId: id, ...(areaId ? { areaId, reviewed: body.reviewed === true } : {}) } : id;
     const directoryId = stringField(body, "directoryId");
     const revision = stringField(body, "revision");
     const { selection, path, instruction } = body;
@@ -354,30 +364,39 @@ async function route(service: ControlRoomService, executor: ControlRoomTaskExecu
     response.end(icon.body);
     return;
   }
-  const projectGitMatch = /^\/api\/control-room\/projects\/([^/]+)\/git\/(suggest|preview|confirm)$/.exec(url.pathname);
+  const projectGitMatch = /^\/api\/control-room\/projects\/([^/]+)\/git\/(suggest|preview|confirm|pr)$/.exec(url.pathname);
   if (method === "POST" && projectGitMatch?.[1]) {
     const projectId = decodeURIComponent(projectGitMatch[1]);
+    const areaId = areaFor(projectId);
     const body = await readBody(request);
     const directoryId = stringField(body, "directoryId");
-    if (projectGitMatch[2] === "confirm") return json(response, 200, await projectGit.confirm(projectId, directoryId, stringField(body, "id")));
+    if (projectGitMatch[2] === "pr") return json(response, 200, await projectGit.pullRequest(projectId, directoryId, areaId));
+    if (projectGitMatch[2] === "confirm") return json(response, 200, await projectGit.confirm(projectId, directoryId, stringField(body, "id"), areaId));
     const files = arrayOfStrings(body.files ?? [], "files");
-    if (projectGitMatch[2] === "suggest") return json(response, 200, await projectGit.suggest(projectId, directoryId, files, optionalString(body, "context"), purposeChoice(body.provider, body.model)));
+    if (projectGitMatch[2] === "suggest") return json(response, 200, await projectGit.suggest(projectId, directoryId, files, optionalString(body, "context"), purposeChoice(body.provider, body.model), areaId));
     if (body.kind !== "commit" && body.kind !== "push") throw new Error("Escolha commit ou push.");
-    return json(response, 200, await projectGit.preview(projectId, directoryId, body.kind, files, optionalString(body, "title"), optionalString(body, "body")));
+    return json(response, 200, await projectGit.preview(projectId, directoryId, body.kind, files, optionalString(body, "title"), optionalString(body, "body"), areaId));
   }
   // The same read-only explorer over the project's own folders.
   const projectFilesMatch = /^\/api\/control-room\/projects\/([^/]+)\/(files\/roots|files\/content|files\/search|files|changes|git-history)$/.exec(url.pathname);
   if (method === "POST" && projectFilesMatch?.[1] && projectFilesMatch[2] === "files/content") {
     const body = await readBody(request, maxPreviewBytes * 6 + 1_024);
     if (typeof body.content !== "string" || typeof body.path !== "string") throw new Error("Informe o caminho e o conteúdo do arquivo.");
-    return json(response, 200, await explorer.save({ projectId: decodeURIComponent(projectFilesMatch[1]) }, stringField(body, "directoryId"), body.path, { content: body.content, revision: stringField(body, "revision") }));
+    const projectId = decodeURIComponent(projectFilesMatch[1]);
+    const areaId = areaFor(projectId);
+    const revision = areaId && body.revision === null ? null : stringField(body, "revision");
+    return json(response, 200, await explorer.save({ projectId, ...(areaId ? { areaId, reviewed: body.reviewed === true } : {}) },
+      stringField(body, "directoryId"), body.path, { content: body.content, revision }));
   }
   if (method === "GET" && projectFilesMatch?.[1] && projectFilesMatch[2]) {
-    const scope = { projectId: decodeURIComponent(projectFilesMatch[1]) };
-    if (projectFilesMatch[2] === "files/roots") return json(response, 200, explorer.projectRoots(scope.projectId));
+    const projectId = decodeURIComponent(projectFilesMatch[1]);
+    const areaId = areaFor(projectId);
+    const scope = { projectId, ...(areaId ? { areaId, reviewed: url.searchParams.get("reviewed") === "true" } : {}) };
+    if (projectFilesMatch[2] === "files/roots") return json(response, 200, areaId ? explorer.areaRoots(projectId, areaId) : explorer.projectRoots(projectId));
     const directoryId = url.searchParams.get("directoryId");
     if (!directoryId) throw new Error("Informe directoryId.");
-    if (projectFilesMatch[2] === "git-history") return json(response, 200, await explorer.gitHistory(scope.projectId, directoryId));
+    if (projectFilesMatch[2] === "git-history") return json(response, 200, areaId
+      ? await projectGit.history(projectId, directoryId, areaId) : await explorer.gitHistory(projectId, directoryId));
     const path = url.searchParams.get("path") ?? "";
     if (projectFilesMatch[2] === "files") return json(response, 200, await explorer.list(scope, directoryId, path));
     if (projectFilesMatch[2] === "changes") return json(response, 200, await explorer.changes(scope, directoryId));

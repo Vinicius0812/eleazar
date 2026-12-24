@@ -4,7 +4,7 @@ import type { EditSuggestion, EditSuggestionInput, ExplorerFile, ExplorerSaveInp
 import { EditorSuggestion } from "./EditorSuggestion.js";
 import "./explorer-editor.css";
 
-interface Draft { content: string; original: string; revision: string; }
+interface Draft { content: string; original: string; revision: string | null; }
 type CodeEditor = ReturnType<typeof import("./monaco.js").createCodeEditor>;
 interface Selection { start: number; end: number; content: string; revision: string; }
 // Drafts survive route/file changes in memory only; source code is never copied into browser storage.
@@ -14,8 +14,9 @@ if (typeof window !== "undefined") window.addEventListener("beforeunload", (even
   if (drafts.size) { event.preventDefault(); event.returnValue = ""; }
 });
 
-export function ExplorerFileEditor({ file, locked, save, onSaved, children, suggest, scope, onDirty }: {
+export function ExplorerFileEditor({ file, locked, allowCreate = false, reviewRequired = false, save, onSaved, children, suggest, scope, onDirty }: {
   file: ExplorerFile; locked: boolean; save(input: ExplorerSaveInput): Promise<ExplorerFile>;
+  allowCreate?: boolean; reviewRequired?: boolean;
   onSaved(file: ExplorerFile): void; children: ReactNode;
   suggest(input: EditSuggestionInput): Promise<EditSuggestion>;
   scope: SuggestionScope; onDirty(): void;
@@ -77,11 +78,11 @@ export function ExplorerFileEditor({ file, locked, save, onSaved, children, sugg
     if (!range || range.start === range.end) { setError("Selecione o trecho que deseja editar com IA."); return; }
     const text = draft.content.slice(range.start, range.end);
     if (text.length > 16000) { setError("Selecione até 16.000 caracteres."); return; }
-    if (file.revision !== draft.revision || !draft.original.includes(text)) {
+    if (!draft.revision || file.revision !== draft.revision || !draft.original.includes(text)) {
       setError("O trecho não corresponde à versão salva. Revise e salve suas alterações antes de enviar."); return;
     }
     setError(""); setNotice("");
-    setSelection({ ...range, content: draft.content, revision: draft.revision });
+    setSelection({ ...range, content: draft.content, revision: draft.revision! });
   }
 
   function accept(replacement: string) {
@@ -98,10 +99,11 @@ export function ExplorerFileEditor({ file, locked, save, onSaved, children, sugg
   }
 
   async function submit() {
-    if (!draft || saving || locked || selection || !file.revision || file.editUnavailable) return;
+    if (!draft || saving || locked || selection || (!file.revision && !allowCreate) || file.editUnavailable) return;
+    if (reviewRequired && !window.confirm(`${file.exists ? "Autorizar edição" : "Autorizar criação"} de ${file.path} nesta Área?`)) return;
     setSaving(true); setError(""); setNotice("");
     try {
-      const saved = await save({ content: draft.content, revision: draft.revision });
+      const saved = await save({ content: draft.content, revision: draft.revision, ...(reviewRequired ? { reviewed: true as const } : {}) });
       if (drafts.get(key) === draft) { drafts.delete(key); onDirty(); }
       finish(); setNotice("Arquivo salvo. Diferenças atualizadas."); onSaved(saved);
     } catch (reason) { setError(reason instanceof Error ? reason.message : "Não foi possível confirmar o salvamento. Seu rascunho foi mantido."); }
@@ -109,13 +111,13 @@ export function ExplorerFileEditor({ file, locked, save, onSaved, children, sugg
   }
   return <>
     <div className="explorer-edit-actions">
-      {!draft ? <button className="secondary" disabled={!file.revision || file.content === null || locked || Boolean(file.editUnavailable)} onClick={() => {
-        if (!file.revision || file.content === null) return;
+      {!draft ? <button className="secondary" disabled={(!file.revision && !allowCreate) || file.content === null || locked || Boolean(file.editUnavailable)} onClick={() => {
+        if ((!file.revision && !allowCreate) || file.content === null) return;
         const content = file.content.replaceAll("\r\n", "\n");
         setDraft({ content, original: content, revision: file.revision }); setError(""); setNotice("");
-      }}>Editar arquivo</button> : <>
-        <button className="primary" disabled={saving || locked || !!selection || !file.revision || !!file.editUnavailable} onClick={() => void submit()}>{saving ? "Salvando…" : "Salvar"}</button>
-        <button className="secondary" disabled={saving || locked || !!selection || (!plain && !ready)} onClick={request}>Editar com IA</button>
+      }}>{file.exists ? "Editar arquivo" : "Criar arquivo"}</button> : <>
+        <button className="primary" disabled={saving || locked || !!selection || (!file.revision && !allowCreate) || Boolean(file.editUnavailable)} onClick={() => void submit()}>{saving ? "Salvando…" : file.exists ? "Salvar" : "Criar arquivo"}</button>
+        <button className="secondary" disabled={saving || locked || !!selection || !file.revision || (!plain && !ready)} onClick={request}>Editar com IA</button>
         {ready && <button className="secondary" aria-pressed={split} onClick={() => setSplit(!split)}>{split ? "Unir editor" : "Dividir editor"}</button>}
         <button className="secondary" disabled={saving} onClick={() => { drafts.delete(key); onDirty(); finish(); setNotice("Edição cancelada."); }}>Cancelar edição</button>
         <button className="text-button" onClick={async () => { try { await navigator.clipboard.writeText(draft.content); setNotice("Rascunho copiado."); } catch { editor.current?.selectAll(); textarea.current?.focus(); textarea.current?.select(); setNotice("Rascunho selecionado. Use Ctrl+C para copiar."); } }}>Copiar rascunho</button>
@@ -130,7 +132,7 @@ export function ExplorerFileEditor({ file, locked, save, onSaved, children, sugg
       <p id="explorer-edit-hint">UTF-8 · Ctrl+S salvar · Ctrl+I editar seleção com IA{!plain && " · Ctrl+F buscar · Ctrl+H substituir"}. Rascunhos ficam em memória.</p>
       {selection && !locked && selection.revision === file.revision && <EditorSuggestion
         scope={scope} suggest={suggest} close={() => setSelection(undefined)} accept={accept}
-        input={{ directoryId: file.root.directoryId, path: file.path, revision: draft.revision, selection: draft.content.slice(selection.start, selection.end) }} />}
+        input={{ directoryId: file.root.directoryId, path: file.path, revision: selection.revision, selection: draft.content.slice(selection.start, selection.end) }} />}
       {plain ? <textarea ref={textarea} id="explorer-edit-content" aria-describedby="explorer-edit-hint" spellCheck={false} disabled={saving} value={draft.content}
         onChange={(event) => change(event.target.value)} onKeyDown={(event) => {
           if (!(event.ctrlKey || event.metaKey)) return;

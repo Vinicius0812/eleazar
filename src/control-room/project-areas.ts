@@ -1,12 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, type Stats } from "node:fs";
 import { readdir } from "node:fs/promises";
-import { isAbsolute, relative, sep } from "node:path";
+import { isAbsolute, join, relative, sep } from "node:path";
 import type { ChatReference } from "../core/chat-reference-types.js";
 import type { ControlRoomService } from "../core/control-room-service.js";
 import type { ProjectArea, StoredProjectArea } from "../core/project-area.js";
 import { turnAutonomy, type EffectiveAutonomy } from "../core/autonomy.js";
-import { autonomyAllowsRead } from "../core/autonomy-rules.js";
+import { areaPathDecision, autonomyAllowsRead } from "../core/autonomy-rules.js";
 import { checkedPath, readEditable, safeSegments } from "./file-explorer.js";
 
 const maxFiles = 2_000;
@@ -18,7 +18,7 @@ const fail = (message: string, statusCode = 400) => Object.assign(new Error(mess
 const view = ({ rootIdentity: _local, ...area }: StoredProjectArea): ProjectArea => area;
 const pathParts = (value: string) => {
   const parts = safeSegments(value);
-  if (parts.some((part) => !eligible(part))) throw fail("Caminho indisponível na Área.");
+  if (parts.some((part) => !eligible(part) || /~\d+(?:\.|$)/i.test(part))) throw fail("Caminho indisponível na Área.");
   return parts;
 };
 const inside = (root: string, target: string) => {
@@ -61,6 +61,37 @@ export class ProjectAreas {
     const { area, root } = this.#scope(projectId, areaId);
     const path = worktree ? this.#locate(worktree, area.path, "folder") : root;
     return { area: view(area), path, identity: checkedPath(path, []).rootIdentity };
+  }
+
+  /** Shared path gate for the Area editor and Git actions. Missing Git paths are lexical after the last verified ancestor. */
+  authorizePath(projectId: string, areaId: string, path: string, action: "read" | "create" | "edit",
+    reviewed = false, allowMissing = false): string {
+    const { root } = this.#scope(projectId, areaId);
+    const parts = pathParts(path);
+    if (!parts.length) throw fail("Informe um arquivo da Área.");
+    const policy = turnAutonomy(this.service.store, projectId, "scope", areaId);
+    const enforce = (relativePath: string) => {
+      const decision = areaPathDecision(policy, relativePath, action);
+      if (decision === "deny") throw fail("Arquivo bloqueado pela política da Área.", 409);
+      if (decision === "ask" && !reviewed) throw fail("Esta operação exige revisão explícita da política da Área.", 409);
+    };
+    enforce(parts.join("/"));
+    const canonicalRoot = checkedPath(root, []).absolute;
+    try {
+      const target = checkedPath(canonicalRoot, parts).absolute;
+      enforce(pathParts(relative(canonicalRoot, target)).join("/"));
+      if (lstatSync(target).isFile() && lstatSync(target).nlink !== 1) throw fail("Arquivo com múltiplos vínculos não está disponível na Área.", 409);
+      return target;
+    } catch (error) {
+      if (!allowMissing || (error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      for (let length = parts.length - 1; length >= 0; length -= 1) {
+        try { checkedPath(canonicalRoot, parts.slice(0, length)); break; }
+        catch (ancestorError) {
+          if ((ancestorError as NodeJS.ErrnoException).code !== "ENOENT") throw ancestorError;
+        }
+      }
+      return join(canonicalRoot, ...parts);
+    }
   }
 
   /** Small relative inventory replaces unrestricted provider search tools in Area turns. */

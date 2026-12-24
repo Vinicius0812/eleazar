@@ -5,6 +5,8 @@ import { AgentGlyph } from "./AgentGlyph.js";
 import { ProjectIcon } from "./ProjectIcon.js";
 import { ProjectBriefEditor } from "./ProjectBrief.js";
 import { FileExplorerPage, projectExplorerSource, type FileExplorerLocation } from "./FileExplorerPage.js";
+import { Select } from "./Select.js";
+import { useProjectAreas } from "../services/project-areas.js";
 import { pinnedFirst, relativeTime, type BoardCard } from "../services/board.js";
 import type { ControlRoomClient, Project } from "../services/contracts.js";
 
@@ -22,9 +24,9 @@ export function projectRoute(hash: string): ({ projectId: string; section: Proje
   if (rest.length > (section === "chat" ? 1 : 0)) return null;
   try {
     const params = new URLSearchParams(query);
-    const directoryId = params.get("directory"); const path = params.get("path");
+    const directoryId = params.get("directory"); const path = params.get("path"); const areaId = params.get("area");
     return { projectId: decodeURIComponent(id), section: section ?? "tasks", ...(rest[0] ? { conversationId: decodeURIComponent(rest[0]) } : {}),
-      ...(directoryId ? { directoryId } : {}), ...(path ? { path } : {}) };
+      ...(directoryId ? { directoryId } : {}), ...(path ? { path } : {}), ...(areaId ? { areaId } : {}) };
   } catch { return null; }
 }
 
@@ -33,6 +35,7 @@ export function projectHash(projectId: string, section: ProjectSection = "tasks"
   const params = new URLSearchParams();
   if (section === "files" && location.directoryId) params.set("directory", location.directoryId);
   if (section === "files" && location.path) params.set("path", location.path);
+  if ((section === "files" || section === "chat") && location.areaId) params.set("area", location.areaId);
   const query = params.toString();
   return query ? `${base}?${query}` : base;
 }
@@ -65,7 +68,9 @@ export function ProjectPage({ client, project, cards, section, location, statusL
   /** Pin and delete controls for one task row. */
   taskActions?(card: BoardCard): ReactNode;
 }) {
-  const source = useMemo(() => projectExplorerSource(client, project.id), [client, project.id]);
+  const areas = useProjectAreas(client, project.id);
+  const area = areas?.areas.find((item) => item.id === location.areaId);
+  const source = useMemo(() => projectExplorerSource(client, project.id, area?.id), [client, project.id, area?.id]);
   const active = pinnedFirst(cards.filter((card) => card.place !== "archive"));
   const archived = cards.filter((card) => card.place === "archive");
   return (
@@ -91,7 +96,7 @@ export function ProjectPage({ client, project, cards, section, location, statusL
       </header>
       <nav className="task-tabs" aria-label="Seções do projeto">
         {sections.map((item) => (
-          <a key={item.id} href={projectHash(project.id, item.id)} className={section === item.id ? "active" : ""} aria-current={section === item.id ? "page" : undefined}>
+          <a key={item.id} href={projectHash(project.id, item.id, location)} className={section === item.id ? "active" : ""} aria-current={section === item.id ? "page" : undefined}>
             <item.icon size={15} aria-hidden="true" /> <span>{item.label}</span>
             {item.id === "tasks" && active.length > 0 && <b className="task-tab-count">{active.length}</b>}
           </a>
@@ -114,10 +119,17 @@ export function ProjectPage({ client, project, cards, section, location, statusL
           ))}
         </div>
       )}
-      {section === "files" && (
-        <FileExplorerPage key={project.id} client={client} task={undefined} project={project} embedded source={source}
-          initial={{ taskId: project.id, ...location }} onBack={() => undefined} hashFor={(next) => projectHash(project.id, "files", next)} />
-      )}
+      {section === "files" && <>
+        <div className="git-filters"><label>Escopo dos arquivos<Select aria-label="Área dos arquivos" value={location.areaId ?? ""}
+          disabled={!areas} options={[{ value: "", label: "Projeto inteiro" }, ...(areas?.areas ?? []).map((item) => ({ value: item.id, label: item.name, description: item.path }))]}
+          onChange={(id) => { window.location.hash = projectHash(project.id, "files", id ? { areaId: id } : {}); }} /></label>
+          {area && <><span>Área · <code>{area.path}</code></span><a className="text-button" href={`#/git?project=${encodeURIComponent(project.id)}&area=${encodeURIComponent(area.id)}`}>Abrir Central Git desta Área</a></>}</div>
+        {areas?.error && <p role="alert">{areas.error}</p>}
+        {location.areaId && areas && !area ? <p role="alert">Área indisponível. Selecione outra Área para abrir os arquivos.</p>
+          : (!location.areaId || area) && <FileExplorerPage key={`${project.id}:${area?.id ?? "project"}`} client={client} task={undefined} project={project} embedded source={source}
+            initial={{ taskId: project.id, ...location, ...(area ? { directoryId: area.directoryId } : {}) }} onBack={() => undefined}
+            hashFor={(next) => projectHash(project.id, "files", { ...next, ...(area ? { areaId: area.id } : {}) })} />}
+      </>}
       {section === "terminal" && terminal}
       {section === "chat" && chat}
       {section === "brief" && <ProjectBriefEditor key={project.id} client={client} projectId={project.id} tasks={cards.map(({ task }) => task)} />}

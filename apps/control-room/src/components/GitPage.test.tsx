@@ -1,8 +1,8 @@
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ControlRoomClient, GitPreview, Project } from "../services/contracts.js";
-import { GitPage } from "./GitPage.js";
+import { GitPage, gitHash, gitRoute } from "./GitPage.js";
 
 afterEach(cleanup);
 const directory = { id: "d", name: "Pasta", path: "/p", createdAt: "", isGitRepository: true };
@@ -92,4 +92,29 @@ it("keeps the manual message when confirmation fails and requires another review
   expect(screen.getByLabelText("Título")).toHaveValue("Refatora");
   expect(api.suggestProjectCommit).not.toHaveBeenCalled();
   expect(screen.queryByRole("button", { name: "Confirmar commit" })).toBeNull();
+});
+
+it("opens an Area directly, scopes commit requests and reveals the branch PR on demand", async () => {
+  window.location.hash = gitHash("p", "d", "a1");
+  expect(gitRoute(window.location.hash)).toEqual({ projectId: "p", directoryId: "d", areaId: "a1" });
+  const user = userEvent.setup();
+  const api = {
+    listProjectAreas: vi.fn(async () => [{ id: "a1", projectId: "p", directoryId: "d", name: "Interface", path: "apps/ui" }]),
+    getProjectGitHistory: vi.fn(async () => ({ branch: "feature", commits: [{ hash: "abc", subject: "Base", author: "Ana", date: "2026-01-01T00:00:00Z" }] })),
+    getProjectChanges: vi.fn(async () => ({ root: { branch: "feature" }, warnings: [], changes: [{ path: "index.ts", previousPath: null, kind: "modified", additions: 1, deletions: 0 }] })),
+    previewProjectGit: vi.fn(async () => ({ ...commit, files: ["index.ts"] })),
+    confirmProjectGit: vi.fn(async () => ({ result: "Feito" })),
+    getProjectAreaPullRequest: vi.fn(async () => ({ branch: "feature", pullRequest: { number: 42, url: "https://example.com/pull/42", state: "open", isDraft: false } })),
+  } as unknown as ControlRoomClient;
+  render(<GitPage client={api} projects={[project]} revision={0} />);
+  expect(await screen.findByText(/caminhos relativos a/)).toHaveTextContent("apps/ui");
+  await waitFor(() => expect(api.getProjectChanges).toHaveBeenCalledWith("p", "d", "a1"));
+  await user.click(await screen.findByRole("checkbox", { name: "Selecionar index.ts" }));
+  await user.click(screen.getByRole("button", { name: "Commit" }));
+  await user.type(screen.getByLabelText("Título"), "Atualiza interface");
+  await user.click(screen.getByRole("button", { name: "Revisar commit" }));
+  expect(api.previewProjectGit).toHaveBeenCalledWith("p", { directoryId: "d", kind: "commit", files: ["index.ts"], title: "Atualiza interface", body: "" }, "a1");
+  expect(api.getProjectAreaPullRequest).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "Consultar PR da branch" }));
+  expect(await screen.findByRole("link", { name: "Abrir no navegador" })).toHaveAttribute("href", "https://example.com/pull/42");
 });

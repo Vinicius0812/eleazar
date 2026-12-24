@@ -44,14 +44,16 @@ export class DirectGitPublisher {
     return { directoryId: "", directoryName: "", path: root, branch, remote: urls ? clean(urls) : null, files, snapshot };
   }
 
-  async commit(target: OutboundActionTarget, message: string): Promise<string> {
+  async commit(target: OutboundActionTarget, message: string, assertArea?: () => Promise<void>): Promise<string> {
     const approved = target.direct!;
     await this.validate(target, target.files);
     // --only preserves unrelated staged entries; intent-to-add makes new literal paths eligible.
     const untracked = (await this.git(approved.root, ["ls-files", "--others", "--exclude-standard", "-z"])).split("\0").filter((file) => file && target.files.includes(file));
     try {
       if (untracked.length) await this.git(approved.root, ["add", "--intent-to-add", "--pathspec-from-file=-", "--pathspec-file-nul"], untracked.join("\0") + "\0");
-      await this.git(approved.root, ["commit", "--only", "--message", message, "--pathspec-from-file=-", "--pathspec-file-nul"], target.files.join("\0") + "\0");
+      await assertArea?.();
+      const options = assertArea ? ["--no-replace-objects", "-c", "core.hooksPath=/dev/null"] : [];
+      await this.git(approved.root, [...options, "commit", "--only", "--message", message, "--pathspec-from-file=-", "--pathspec-file-nul"], target.files.join("\0") + "\0");
     } catch (error) {
       if (untracked.length) await this.git(approved.root, ["reset", "--quiet", "HEAD", "--pathspec-from-file=-", "--pathspec-file-nul"], untracked.join("\0") + "\0");
       throw error;
@@ -101,15 +103,18 @@ export class DirectGitPublisher {
     return { tip, commits };
   }
 
-  async pushProject(target: OutboundActionTarget, expectedTip: string | null): Promise<string> {
+  async pushProject(target: OutboundActionTarget, expectedTip: string | null, assertArea?: () => Promise<void>): Promise<string> {
     await this.validate(target);
     const { root, head, remoteFingerprint } = target.direct!;
     const url = await this.remote(root);
     if (!url || fingerprint(url) !== remoteFingerprint) throw new Error("O destino de push mudou. Revise novamente.");
     const { tip } = await this.inspectPushDestination(target, url);
     if (tip !== expectedTip) throw new Error("A branch remota mudou. Revise uma nova prévia.");
-    // Pin the source object and push just this branch. Normal fast-forward checks still apply.
-    await this.git(root, ["push", "--porcelain", "--no-follow-tags",
+    await assertArea?.();
+    // The Area already verified a linear fast-forward. Pin both ends against concurrent ref changes.
+    const options = assertArea ? ["--no-replace-objects", "-c", "core.hooksPath=/dev/null"] : [];
+    const lease = assertArea && tip ? [`--force-with-lease=refs/heads/${target.branch}:${tip}`] : [];
+    await this.git(root, [...options, "push", ...lease, "--porcelain", "--no-follow-tags",
       "--recurse-submodules=no", "--", url, `${head}:refs/heads/${target.branch}`]).catch(() => {
       throw new Error("Push recusado ou interrompido. Confira a branch remota antes de tentar novamente.");
     });

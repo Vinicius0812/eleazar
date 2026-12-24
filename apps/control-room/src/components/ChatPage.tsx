@@ -575,6 +575,7 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
           {!areaBlocked && scoped.error && <p role="status" className="chat-composer-hint">{scoped.error}</p>}
           {scoped.taskError && areaId && <p role="status" className="chat-composer-hint">{scoped.taskError}</p>}
           {area && <p className="chat-composer-hint">{mode === "chat" ? "Consulta sem ferramentas. Se quiser incluir um arquivo, selecione-o pelo +." : "O coordenador prepara uma proposta; a execução com edição usa um provedor compatível e fica limitada à pasta da Área."}</p>}
+          {area && <p className="chat-composer-hint">Área <code>{area.path}</code> · <a href={`#/projects/${encodeURIComponent(area.projectId)}/files?area=${encodeURIComponent(area.id)}`}>Arquivos e editor</a> · <a href={`#/git?project=${encodeURIComponent(area.projectId)}&area=${encodeURIComponent(area.id)}`}>Central Git</a></p>}
           {!general && !areaId && <p className="chat-composer-hint">
             <span>{composerHint({ mode, pinned: pinned ?? null, projects: facts.projects, extraContext: Boolean(files.length || context.references.length || brief) })}</span>
             {allowsOverride && settingsReady && <> <span>Nesta mensagem · {effectiveModel}</span></>}

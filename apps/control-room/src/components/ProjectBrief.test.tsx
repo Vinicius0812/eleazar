@@ -18,6 +18,9 @@ const ownedTask = { id: "task-1", title: "Implementar telas" } as Task;
 describe("Memória do projeto", () => {
   it("accepts the project memory route but not extra path segments", () => {
     expect(projectRoute(projectHash(projectId, "brief"))).toEqual({ projectId, section: "brief" });
+    expect(projectRoute(projectHash(projectId, "files", { areaId: "a1", directoryId: "d1", path: "src/index.ts" }))).toEqual({
+      projectId, section: "files", areaId: "a1", directoryId: "d1", path: "src/index.ts"
+    });
     expect(projectRoute("#/projects/project-1/brief/extra")).toBeNull();
   });
 

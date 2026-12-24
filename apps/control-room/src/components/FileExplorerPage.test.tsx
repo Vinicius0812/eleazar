@@ -173,6 +173,54 @@ describe("FileExplorerPage", () => {
     expect(client.saveTaskFile).not.toHaveBeenCalled();
   });
 
+  it("cria arquivo na Área com caminho relativo e revisão nula", async () => {
+    const user = userEvent.setup();
+    const root: ExplorerRoot = { ...worktree, path: "C:\\project\\apps\\ui", areaId: "a1", mode: "direct" };
+    const client = fakeClient();
+    client.getAutonomy = vi.fn(async () => ({ global: null, project: null, area: null, effective: null }));
+    client.getProjectFileRoots = vi.fn(async () => [root]);
+    client.getProjectChanges = vi.fn(async () => ({ root, changes: [], warnings: [] }));
+    client.listProjectFiles = vi.fn(async (_id, _directory, path = "") => ({ root, path, entries: [], truncated: false }));
+    client.getProjectFile = vi.fn(async (_id, _directory, path) => ({ ...file(path), root }));
+    client.saveProjectFile = vi.fn(async (_id, _directory, path, input) => ({ ...file(path, input.content), root }));
+    const project = { id: "p1", name: "Projeto", path: "C:/project", directories: [] } as unknown as import("../services/contracts.js").Project;
+    render(<FileExplorerPage client={client} source={projectExplorerSource(client, "p1", "a1")} task={undefined} project={project}
+      initial={{ taskId: "p1", directoryId: "d1", areaId: "a1" }} onBack={() => undefined} />);
+    await user.type(await screen.findByRole("textbox", { name: "Caminho do novo arquivo" }), "src/novo.ts");
+    await user.click(screen.getByRole("button", { name: "Criar no editor" }));
+    await user.click(screen.getByRole("button", { name: "Criar arquivo" }));
+    await user.type(screen.getByRole("textbox", { name: "Editando src/novo.ts" }), "conteúdo");
+    await user.click(screen.getByRole("button", { name: "Criar arquivo" }));
+    expect(client.saveProjectFile).toHaveBeenCalledWith("p1", "d1", "src/novo.ts", { content: "conteúdo", revision: null }, "a1");
+  });
+
+  it("pede revisão para ler e salvar um arquivo protegido da Área", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const root: ExplorerRoot = { ...worktree, path: "C:\\project\\apps\\ui", areaId: "a1", mode: "direct" };
+    const client = fakeClient();
+    client.getAutonomy = vi.fn(async () => ({ global: null, project: null, area: null,
+      effective: { profile: "advanced" as const, rules: { read: "ask" as const, create: "ask" as const, edit: "ask" as const }, paths: [] } }));
+    client.getProjectFileRoots = vi.fn(async () => [root]);
+    client.getProjectChanges = vi.fn(async () => ({ root, changes: [], warnings: [] }));
+    client.listProjectFiles = vi.fn(async (_id, _directory, path = "") => ({ root, path, entries: [], truncated: false }));
+    client.getProjectFile = vi.fn(async (_id, _directory, path) => ({ ...file(path), root }));
+    client.saveProjectFile = vi.fn(async (_id, _directory, path, input) => ({ ...file(path, input.content), root }));
+    const project = { id: "p1", name: "Projeto", path: "C:/project", directories: [] } as unknown as import("../services/contracts.js").Project;
+    render(<FileExplorerPage client={client} source={projectExplorerSource(client, "p1", "a1")} task={undefined} project={project}
+      initial={{ taskId: "p1", directoryId: "d1", areaId: "a1", path: "index.ts" }} onBack={() => undefined} />);
+    expect(await screen.findByText("Este arquivo exige revisão antes da leitura.")).toBeInTheDocument();
+    expect(client.getProjectFile).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Autorizar leitura" }));
+    expect(await screen.findByRole("button", { name: "Editar arquivo" })).toBeEnabled();
+    expect(client.getProjectFile).toHaveBeenCalledWith("p1", "d1", "index.ts", "a1", true);
+    await user.click(screen.getByRole("button", { name: "Editar arquivo" }));
+    await user.type(screen.getByRole("textbox", { name: "Editando index.ts" }), " mais");
+    await user.click(screen.getByRole("button", { name: "Salvar" }));
+    expect(client.saveProjectFile).toHaveBeenCalledWith("p1", "d1", "index.ts", { content: "oi\n mais", revision: "a".repeat(64), reviewed: true }, "a1");
+    vi.mocked(window.confirm).mockRestore();
+  });
+
   it("seleciona a linguagem pela extensão do nome e renderiza HTML como texto seguro", () => {
     for (const path of ["constructor", "x.constructor", "x.__proto__", "folder.ts/file", "semextensão"]) expect(syntaxLanguage(path)).toBe("Texto simples");
     for (const [ext, language] of [["ts", "TypeScript"], ["js", "JavaScript"], ["json", "JSON"], ["html", "HTML"], ["css", "CSS"], ["php", "PHP"], ["py", "Python"]]) expect(syntaxLanguage(`a.${ext}`)).toBe(language);

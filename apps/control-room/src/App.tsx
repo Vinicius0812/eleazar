@@ -973,7 +973,7 @@ export function App({ client }: { client: ControlRoomClient }) {
                {formError && !dialog && <div className="error" role="alert">{formError}</div>}
                {!data ? <div className="loading-area page"><LoadingOverlay label="Carregando projeto…" /></div>
                  : viewedProject ? <ProjectPage client={client} project={viewedProject} section={projectView.section}
-                     location={{ ...(projectView.directoryId ? { directoryId: projectView.directoryId } : {}), ...(projectView.path ? { path: projectView.path } : {}) }}
+                     location={{ ...(projectView.directoryId ? { directoryId: projectView.directoryId } : {}), ...(projectView.path ? { path: projectView.path } : {}), ...(projectView.areaId ? { areaId: projectView.areaId } : {}) }}
                      cards={tasks.filter((task) => task.projectId === viewedProject.id).map(placed)} statusLabel={(card) => card.task.waitingForSlot ? "Na fila" : statuses[card.task.status]}
                      actions={<>
                        <button type="button" className="secondary" disabled={busy} onClick={() => open({ kind: "edit-project", project: viewedProject })}><Pencil size={15} aria-hidden="true" /> Editar projeto</button>

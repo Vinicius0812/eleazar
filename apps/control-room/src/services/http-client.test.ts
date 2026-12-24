@@ -70,6 +70,24 @@ describe("HTTP Control Room client", () => {
     await expect(createHttpControlRoomClient("/api/control-room").getProjectGitHistory("a/b", "x&y")).resolves.toEqual(history);
     expect(fetch.mock.calls[0]?.[0]).toBe("/api/control-room/projects/a%2Fb/git-history?directoryId=x%26y");
   });
+  it("keeps Area scope on file, suggestion, Git and PR requests", async () => {
+    const fetch = vi.fn(async () => Response.json({}));
+    stubApi(fetch);
+    const api = createHttpControlRoomClient("/api/control-room");
+    await api.getProjectFileRoots("p", "a/b");
+    await api.getProjectFile("p", "d", "src/x.ts", "a/b", true);
+    await api.saveProjectFile("p", "d", "src/new.ts", { content: "x", revision: null, reviewed: true }, "a/b");
+    await api.suggestFileEdit("projects", "p", { directoryId: "d", path: "src/x.ts", revision: "hash", selection: "x", instruction: "Ajustar", reviewed: true }, "a/b");
+    await api.previewProjectGit("p", { directoryId: "d", kind: "push" }, "a/b");
+    await api.getProjectAreaPullRequest!("p", "d", "a/b");
+    expect(fetch).toHaveBeenCalledWith("/api/control-room/projects/p/files/roots?areaId=a%2Fb", expect.anything());
+    expect(fetch).toHaveBeenCalledWith("/api/control-room/projects/p/files/content?directoryId=d&path=src%2Fx.ts&areaId=a%2Fb&reviewed=true", expect.anything());
+    expect(fetch).toHaveBeenCalledWith("/api/control-room/projects/p/files/content?areaId=a%2Fb",
+      expect.objectContaining({ method: "POST", body: JSON.stringify({ directoryId: "d", path: "src/new.ts", content: "x", revision: null, reviewed: true }) }));
+    expect(fetch).toHaveBeenCalledWith("/api/control-room/projects/p/edit-suggestion?areaId=a%2Fb", expect.anything());
+    expect(fetch).toHaveBeenCalledWith("/api/control-room/projects/p/git/preview?areaId=a%2Fb", expect.anything());
+    expect(fetch).toHaveBeenCalledWith("/api/control-room/projects/p/git/pr?areaId=a%2Fb", expect.objectContaining({ body: '{"directoryId":"d"}' }));
+  });
   it("explains an outdated local host when the direct publication route is missing", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({ error: "Rota nao encontrada." }), { status: 404 })));
     await expect(createHttpControlRoomClient().getDirectPublishing!("task")).rejects.toThrow("API local do Eleazar está desatualizada");

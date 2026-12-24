@@ -2,8 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import type { ControlRoomClient, GitPreview, GitPreviewInput, ProjectGitHistory } from "../services/contracts.js";
 import { CommitAssistant } from "./CommitAssistant.js";
 
-export function GitActions({ client, projectId, directoryId, history, files, onLock, onRefresh }: {
-  client: ControlRoomClient; projectId: string; directoryId: string;
+export function GitActions({ client, projectId, directoryId, areaId, history, files, onLock, onRefresh }: {
+  client: ControlRoomClient; projectId: string; directoryId: string; areaId?: string | undefined;
   history: ProjectGitHistory | null | undefined; files: string[];
   onLock(locked: boolean): void; onRefresh(): void;
 }) {
@@ -34,7 +34,8 @@ export function GitActions({ client, projectId, directoryId, history, files, onL
     setBusy(true);
     setError("");
     try {
-      const next = await client.previewProjectGit(projectId, { directoryId, ...input });
+      const next = await (areaId ? client.previewProjectGit(projectId, { directoryId, ...input }, areaId)
+        : client.previewProjectGit(projectId, { directoryId, ...input }));
       if (!mounted.current) return;
       if (next.kind !== input.kind) throw new Error("A operação recebida não corresponde à solicitada.");
       setPreview(next);
@@ -52,7 +53,8 @@ export function GitActions({ client, projectId, directoryId, history, files, onL
     setBusy(true);
     setError("");
     try {
-      const response = await client.confirmProjectGit(projectId, { directoryId, id: preview.id });
+      const response = await (areaId ? client.confirmProjectGit(projectId, { directoryId, id: preview.id }, areaId)
+        : client.confirmProjectGit(projectId, { directoryId, id: preview.id }));
       if (!mounted.current) return;
       setResult(response.result);
       setPreview(undefined);
@@ -76,6 +78,7 @@ export function GitActions({ client, projectId, directoryId, history, files, onL
     {result && <p role="status">{result}</p>}
     {!mode && <>
       {history && !history.commits.length && <p>Crie o primeiro commit localmente e atualize a pasta para habilitar as ações.</p>}
+      {areaId && <p>Commit usa apenas os arquivos selecionados desta Área. Push envia commits inteiros da branch e pode incluir conteúdo externo à Área; a prévia verifica e bloqueia quando isso ocorrer. A consulta de PR mostra a branch inteira.</p>}
       <div className="permission-options">
         <button className="primary" disabled={unavailable || !files.length} onClick={() => start("commit")}>Commit</button>
         <button className="secondary" disabled={unavailable} onClick={() => start("push")}>Push</button>
@@ -86,7 +89,8 @@ export function GitActions({ client, projectId, directoryId, history, files, onL
       {mode === "both" && <p>Após o commit, você poderá revisar e confirmar o push separadamente.</p>}
       <CommitAssistant branch={history?.branch ?? ""} disabled={busy} explicitSuggestion
         scope={{ client, projectId, directoryId }}
-        onSuggest={(context, choice) => client.suggestProjectCommit(projectId, { directoryId, files, ...choice, ...(context ? { context } : {}) })}
+        onSuggest={(context, choice) => areaId ? client.suggestProjectCommit(projectId, { directoryId, files, ...choice, ...(context ? { context } : {}) }, areaId)
+          : client.suggestProjectCommit(projectId, { directoryId, files, ...choice, ...(context ? { context } : {}) })}
         submitLabel="Revisar commit" onReview={(message) => void review({ ...message, files })} onCancel={close} />
     </fieldset>}
     {preview && <div className="git-review">
@@ -101,7 +105,8 @@ export function GitActions({ client, projectId, directoryId, history, files, onL
       </> : <>
         <div>Remoto <code>{preview.remote}</code></div>
         <strong>{preview.commits} {preview.commits === 1 ? "commit será enviado" : "commits serão enviados"}</strong>
-        {preview.newBranch && <p>O push criará a branch <code>{preview.branch}</code> no remoto.</p>}
+        {preview.newBranch && !areaId && <p>O push criará a branch <code>{preview.branch}</code> no remoto.</p>}
+        {areaId && <p role="alert">Este push publica commits inteiros da branch. Confira o remoto e os commits acima; a prévia bloqueia commits com arquivos externos à Área. Um PR, se existir, também pertence à branch inteira.</p>}
       </>}
       <div className="permission-options">
         <button className="primary" disabled={busy} onClick={() => void confirm()}>Confirmar {preview.kind}</button>

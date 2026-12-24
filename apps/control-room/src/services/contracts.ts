@@ -128,7 +128,7 @@ export interface CreateTaskInput { projectId: string; targetDirectoryId: string;
 export type ExecutionProvider = string;
 export type ExplorerChangeKind = "added" | "modified" | "deleted" | "renamed" | "untracked";
 /** Folder a task works in: its worktree, or the project folder when it runs in place. */
-export interface ExplorerRoot { directoryId: string; name: string; path: string; mode: "worktree" | "direct"; branch: string | null; isGitRepository: boolean; base: string | null; }
+export interface ExplorerRoot { directoryId: string; areaId?: string; name: string; path: string; mode: "worktree" | "direct"; branch: string | null; isGitRepository: boolean; base: string | null; }
 export interface ExplorerEntry { name: string; path: string; type: "file" | "directory" | "symlink" | "other"; size: number | null; change: ExplorerChangeKind | null; changedBelow: number; }
 export interface ExplorerListing { root: ExplorerRoot; path: string; entries: ExplorerEntry[]; truncated: boolean; }
 export interface ExplorerChange { path: string; previousPath: string | null; kind: ExplorerChangeKind; additions: number | null; deletions: number | null; preexisting?: boolean; }
@@ -140,10 +140,10 @@ export interface GitPreview {
   files: string[]; title: string; body: string; commits: number; newBranch?: boolean;
 }
 export interface ExplorerChanges { root: ExplorerRoot; changes: ExplorerChange[]; warnings: string[]; }
-export interface ExplorerSaveInput { content: string; revision: string; }
+export interface ExplorerSaveInput { content: string; revision: string | null; reviewed?: true; }
 export interface EditSuggestionInput {
   directoryId: string; path: string; revision: string; selection: string; instruction: string;
-  provider?: string; model?: string;
+  provider?: string; model?: string; reviewed?: true;
 }
 export interface EditSuggestion { replacement: string; provider: string; }
 export interface ExplorerFile { root: ExplorerRoot; path: string; exists: boolean; size: number | null; binary: boolean; content: string | null; tooLarge: boolean; change: ExplorerChange | null; diff: string | null; diffTruncated: boolean; revision: string | null; editUnavailable: string | null; }
@@ -278,7 +278,7 @@ export interface ControlRoomClient {
   decideApproval(taskId: string, decision: "approve" | "reject"): Promise<void>;
   /** Read-only file explorer of a task. */
   getTaskFileRoots(taskId: string): Promise<ExplorerRoot[]>;
-  suggestFileEdit(scope: "projects" | "tasks", id: string, input: EditSuggestionInput): Promise<EditSuggestion>;
+  suggestFileEdit(scope: "projects" | "tasks", id: string, input: EditSuggestionInput, areaId?: string): Promise<EditSuggestion>;
   listTaskFiles(taskId: string, directoryId: string, path?: string): Promise<ExplorerListing>;
   getTaskChanges(taskId: string, directoryId: string): Promise<ExplorerChanges>;
   getTaskFile(taskId: string, directoryId: string, path: string): Promise<ExplorerFile>;
@@ -309,15 +309,16 @@ export interface ControlRoomClient {
   /** Resolves true when the shell exited, false when the stream ended for another reason. */
   streamTerminalEvents(sessionId: string, options: TerminalStreamOptions): Promise<boolean>;
   /** The same explorer over the project's own folders, compared with their HEAD. */
-  getProjectGitHistory(projectId: string, directoryId: string): Promise<ProjectGitHistory>;
-  suggestProjectCommit(projectId: string, input: OperationChoice & { directoryId: string; files: string[]; context?: string }): Promise<import("../../../../src/core/commit-message.js").CommitSuggestion>;
-  previewProjectGit(projectId: string, input: GitPreviewInput & { directoryId: string }): Promise<GitPreview>;
-  confirmProjectGit(projectId: string, input: { directoryId: string; id: string }): Promise<{ result: string }>;
-  getProjectFileRoots(projectId: string): Promise<ExplorerRoot[]>;
-  listProjectFiles(projectId: string, directoryId: string, path?: string): Promise<ExplorerListing>;
-  getProjectChanges(projectId: string, directoryId: string): Promise<ExplorerChanges>;
-  getProjectFile(projectId: string, directoryId: string, path: string): Promise<ExplorerFile>;
-  saveProjectFile(projectId: string, directoryId: string, path: string, input: ExplorerSaveInput): Promise<ExplorerFile>;
-  searchProjectFiles(projectId: string, directoryId: string, query: string): Promise<ExplorerSearch>;
+  getProjectGitHistory(projectId: string, directoryId: string, areaId?: string): Promise<ProjectGitHistory>;
+  suggestProjectCommit(projectId: string, input: OperationChoice & { directoryId: string; files: string[]; context?: string }, areaId?: string): Promise<import("../../../../src/core/commit-message.js").CommitSuggestion>;
+  previewProjectGit(projectId: string, input: GitPreviewInput & { directoryId: string }, areaId?: string): Promise<GitPreview>;
+  confirmProjectGit(projectId: string, input: { directoryId: string; id: string }, areaId?: string): Promise<{ result: string }>;
+  getProjectAreaPullRequest?(projectId: string, directoryId: string, areaId: string): Promise<{ branch: string; pullRequest: { number: number; url: string; state: "open" | "merged" | "closed"; isDraft: boolean } | null }>;
+  getProjectFileRoots(projectId: string, areaId?: string): Promise<ExplorerRoot[]>;
+  listProjectFiles(projectId: string, directoryId: string, path?: string, areaId?: string): Promise<ExplorerListing>;
+  getProjectChanges(projectId: string, directoryId: string, areaId?: string): Promise<ExplorerChanges>;
+  getProjectFile(projectId: string, directoryId: string, path: string, areaId?: string, reviewed?: boolean): Promise<ExplorerFile>;
+  saveProjectFile(projectId: string, directoryId: string, path: string, input: ExplorerSaveInput, areaId?: string): Promise<ExplorerFile>;
+  searchProjectFiles(projectId: string, directoryId: string, query: string, areaId?: string): Promise<ExplorerSearch>;
 }
 export const priorityOrder: Record<Priority, number> = { critical: 0, high: 1, normal: 2, low: 3 };

@@ -58,10 +58,12 @@ export function createHttpControlRoomClient(baseUrl = apiBase): ControlRoomClien
   };
   const conversation = (id: string) => `/conversations/${encodeURIComponent(id)}`;
   const scopeQuery = (projectId?: string, areaId?: string) => projectId ? "?projectId=" + encodeURIComponent(projectId) + (areaId ? "&areaId=" + encodeURIComponent(areaId) : "") : "";
+  const areaQuery = (areaId?: string) => areaId ? "?areaId=" + encodeURIComponent(areaId) : "";
+  const inArea = (query: string, areaId?: string) => query + (areaId ? "&areaId=" + encodeURIComponent(areaId) : "");
   const purposeDefaults = (projectId?: string) => "/purpose-defaults" + scopeQuery(projectId);
   const areas = (id: string) => `/projects/${encodeURIComponent(id)}/areas`;
-  const git = <T>(id: string, operation: "suggest" | "preview" | "confirm", input: object) =>
-    request<T>(`/projects/${encodeURIComponent(id)}/git/${operation}`, { method: "POST", body: JSON.stringify(input) });
+  const git = <T>(id: string, operation: "suggest" | "preview" | "confirm", input: object, areaId?: string) =>
+    request<T>(`/projects/${encodeURIComponent(id)}/git/${operation}${areaQuery(areaId)}`, { method: "POST", body: JSON.stringify(input) });
   const area = (scope: import("./contracts.js").AreaScope) => `${areas(scope.projectId)}/${encodeURIComponent(scope.areaId)}`;
   return {
     checkHost,
@@ -175,8 +177,8 @@ export function createHttpControlRoomClient(baseUrl = apiBase): ControlRoomClien
         alerts, actions: snapshot.actions ?? [], pullRequests: snapshot.pullRequests ?? [] } satisfies ControlRoomSnapshot;
     },
     getTaskFileRoots(taskId) { return request<ExplorerRoot[]>(`/tasks/${encodeURIComponent(taskId)}/files/roots`); },
-    suggestFileEdit(scope, id, input) {
-      return request<import("./contracts.js").EditSuggestion>(`/${scope}/${encodeURIComponent(id)}/edit-suggestion`, { method: "POST", body: JSON.stringify(input) });
+    suggestFileEdit(scope, id, input, areaId) {
+      return request<import("./contracts.js").EditSuggestion>(`/${scope}/${encodeURIComponent(id)}/edit-suggestion${scope === "projects" ? areaQuery(areaId) : ""}`, { method: "POST", body: JSON.stringify(input) });
     },
     listTaskFiles(taskId, directoryId, path = "") { return request<ExplorerListing>(`/tasks/${encodeURIComponent(taskId)}/files?${explorerQuery(directoryId, path)}`); },
     getTaskChanges(taskId, directoryId) { return request<ExplorerChanges>(`/tasks/${encodeURIComponent(taskId)}/changes?${explorerQuery(directoryId)}`); },
@@ -232,16 +234,17 @@ export function createHttpControlRoomClient(baseUrl = apiBase): ControlRoomClien
       }
       return exited;
     },
-    getProjectGitHistory(projectId, directoryId) { return request<ProjectGitHistory>(`/projects/${encodeURIComponent(projectId)}/git-history?${explorerQuery(directoryId)}`); },
-    suggestProjectCommit(projectId, input) { return git<CommitSuggestion>(projectId, "suggest", input); },
-    previewProjectGit(projectId, input) { return git<GitPreview>(projectId, "preview", input); },
-    confirmProjectGit(projectId, input) { return git<{ result: string }>(projectId, "confirm", input); },
-    getProjectFileRoots(projectId) { return request<ExplorerRoot[]>(`/projects/${encodeURIComponent(projectId)}/files/roots`); },
-    listProjectFiles(projectId, directoryId, path = "") { return request<ExplorerListing>(`/projects/${encodeURIComponent(projectId)}/files?${explorerQuery(directoryId, path)}`); },
-    getProjectChanges(projectId, directoryId) { return request<ExplorerChanges>(`/projects/${encodeURIComponent(projectId)}/changes?${explorerQuery(directoryId)}`); },
-    getProjectFile(projectId, directoryId, path) { return request<ExplorerFile>(`/projects/${encodeURIComponent(projectId)}/files/content?${explorerQuery(directoryId, path)}`); },
-    saveProjectFile(projectId, directoryId, path, input) { return request<ExplorerFile>(`/projects/${encodeURIComponent(projectId)}/files/content`, { method: "POST", body: JSON.stringify({ directoryId, path, ...input }) }); },
-    searchProjectFiles(projectId, directoryId, query) { return request<ExplorerSearch>(`/projects/${encodeURIComponent(projectId)}/files/search?${explorerQuery(directoryId)}&${new URLSearchParams({ q: query }).toString()}`); },
+    getProjectGitHistory(projectId, directoryId, areaId) { return request<ProjectGitHistory>(`/projects/${encodeURIComponent(projectId)}/git-history?${inArea(explorerQuery(directoryId), areaId)}`); },
+    suggestProjectCommit(projectId, input, areaId) { return git<CommitSuggestion>(projectId, "suggest", input, areaId); },
+    previewProjectGit(projectId, input, areaId) { return git<GitPreview>(projectId, "preview", input, areaId); },
+    confirmProjectGit(projectId, input, areaId) { return git<{ result: string }>(projectId, "confirm", input, areaId); },
+    getProjectAreaPullRequest(projectId, directoryId, areaId) { return request(`/projects/${encodeURIComponent(projectId)}/git/pr${areaQuery(areaId)}`, { method: "POST", body: JSON.stringify({ directoryId }) }); },
+    getProjectFileRoots(projectId, areaId) { return request<ExplorerRoot[]>(`/projects/${encodeURIComponent(projectId)}/files/roots${areaQuery(areaId)}`); },
+    listProjectFiles(projectId, directoryId, path = "", areaId) { return request<ExplorerListing>(`/projects/${encodeURIComponent(projectId)}/files?${inArea(explorerQuery(directoryId, path), areaId)}`); },
+    getProjectChanges(projectId, directoryId, areaId) { return request<ExplorerChanges>(`/projects/${encodeURIComponent(projectId)}/changes?${inArea(explorerQuery(directoryId), areaId)}`); },
+    getProjectFile(projectId, directoryId, path, areaId, reviewed) { return request<ExplorerFile>(`/projects/${encodeURIComponent(projectId)}/files/content?${inArea(explorerQuery(directoryId, path), areaId)}${reviewed ? "&reviewed=true" : ""}`); },
+    saveProjectFile(projectId, directoryId, path, input, areaId) { return request<ExplorerFile>(`/projects/${encodeURIComponent(projectId)}/files/content${areaQuery(areaId)}`, { method: "POST", body: JSON.stringify({ directoryId, path, ...input }) }); },
+    searchProjectFiles(projectId, directoryId, query, areaId) { return request<ExplorerSearch>(`/projects/${encodeURIComponent(projectId)}/files/search?${inArea(explorerQuery(directoryId), areaId)}&${new URLSearchParams({ q: query }).toString()}`); },
     getExecutionDetail(executionId: string) { return request<ExecutionDetail>(`/executions/${encodeURIComponent(executionId)}`); },
     antigravityLogin(action) {
       return request<{ state: import("./contracts.js").ProviderLoginState }>("/providers/antigravity/login", action ? { method: "POST", body: JSON.stringify({ action }) } : undefined);

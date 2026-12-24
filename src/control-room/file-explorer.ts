@@ -7,6 +7,9 @@ import { runProcess } from "../adapters/process-runner.js";
 import { gitEnvironment } from "../core/git-environment.js";
 import type { ControlRoomService } from "../core/control-room-service.js";
 import type { ExplorerSaveInput, LocalProjectDirectory, ProjectGitHistory } from "../core/control-room.js";
+import { turnAutonomy } from "../core/autonomy.js";
+import { areaPathDecision } from "../core/autonomy-rules.js";
+import { ProjectAreas } from "./project-areas.js";
 
 /** Git's well-known empty tree: the base of a repository that has no commit yet. */
 const emptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
@@ -20,6 +23,8 @@ export const maxDiffChars = 400_000;
 export type ExplorerChangeKind = "added" | "modified" | "deleted" | "renamed" | "untracked";
 
 export interface ExplorerRoot {
+  areaId?: string;
+  gitRoot?: string;
   directoryId: string;
   name: string;
   /** Folder the agent works in: the task's worktree, or the project folder when it runs in place. */
@@ -61,7 +66,7 @@ const maxWalkedEntries = 50_000;
 const skippedFolders = new Set([".git", "node_modules", "dist", "build", ".next", "target", "bin", "obj", ".venv", "__pycache__"]);
 
 /** A task id, or the project itself: its own folders, as they are on disk. */
-export type ExplorerScope = string | { projectId: string };
+export type ExplorerScope = string | { projectId: string; areaId?: string; reviewed?: boolean };
 
 export interface ExplorerChanges { root: ExplorerRoot; changes: ExplorerChange[]; warnings: string[]; }
 
@@ -93,12 +98,32 @@ export class TaskFileExplorer {
 
   constructor(private readonly service: ControlRoomService, private readonly cacheMs = 2_000) {}
 
+  private authorize(scope: ExplorerScope, path: string, action: "read" | "create" | "edit", allowMissing = false): void {
+    if (typeof scope === "string" || !scope.areaId) return;
+    new ProjectAreas(this.service).authorizePath(scope.projectId, scope.areaId, path, action, scope.reviewed === true, allowMissing);
+  }
+
+  private readable(scope: ExplorerScope, path: string, allowMissing = false): boolean {
+    try { this.authorize(scope, path, "read", allowMissing); return true; } catch { return false; }
+  }
+
   /** The project's own folders, compared with their HEAD, independently of any task. */
   projectRoots(projectId: string): ExplorerRoot[] {
     const project = this.service.getProject(projectId);
     if (!project) throw notFound("Projeto local nao encontrado.");
     return project.directories.map((directory) => ({ directoryId: directory.id, name: directory.name, path: directory.path, mode: "direct" as const,
       branch: null, isGitRepository: directory.isGitRepository, base: directory.isGitRepository ? "HEAD" : null }));
+  }
+
+  areaRoots(projectId: string, areaId: string): ExplorerRoot[] {
+    const area = new ProjectAreas(this.service).executionScope(projectId, areaId);
+    const directory = this.service.getProject(projectId)?.directories.find(item => item.id === area.area.directoryId);
+    if (!directory) throw notFound("Pasta cadastrada da Área não encontrada.");
+    const root: ExplorerRoot = { areaId, directoryId: directory.id, name: area.area.name, path: area.path, mode: "direct",
+      branch: null, isGitRepository: directory.isGitRepository, base: directory.isGitRepository ? "HEAD" : null };
+    // The repository root is needed by Git, but must not expand the Area root returned to the browser.
+    Object.defineProperty(root, "gitRoot", { value: directory.path });
+    return [root];
   }
 
   roots(taskId: string): ExplorerRoot[] {
@@ -121,13 +146,15 @@ export class TaskFileExplorer {
   async list(taskId: ExplorerScope, directoryId: string, path = ""): Promise<ExplorerListing> {
     const root = this.root(taskId, directoryId);
     const segments = safeSegments(path);
+    if (segments.length) this.authorize(taskId, segments.join("/"), "read");
     const absolute = await insideRoot(root.path, segments, true);
     const info = await lstat(absolute).catch(() => null);
     if (!info?.isDirectory()) throw notFound("Pasta nao encontrada.");
-    const changes = root.isGitRepository ? (await this.collect(root)).changes : [];
+    const changes = (root.isGitRepository ? (await this.collect(root)).changes : [])
+      .filter(change => this.readable(taskId, change.path, change.kind === "deleted"));
     const prefix = segments.length ? `${segments.join("/")}/` : "";
     const dirents = (await readdir(absolute, { withFileTypes: true }))
-      .filter((item) => item.name.toLowerCase() !== ".git");
+      .filter((item) => item.name.toLowerCase() !== ".git" && this.readable(taskId, `${segments.length ? `${segments.join("/")}/` : ""}${item.name}`));
     dirents.sort((left, right) => Number(right.isDirectory()) - Number(left.isDirectory()) || left.name.localeCompare(right.name, "pt-BR", { sensitivity: "base" }));
     const truncated = dirents.length > maxExplorerEntries;
     const entries = await Promise.all(dirents.slice(0, maxExplorerEntries).map(async (item): Promise<ExplorerEntry> => {
@@ -156,7 +183,10 @@ export class TaskFileExplorer {
     if (!root.isGitRepository) {
       return { root, changes: [], warnings: [`${root.name} nao e um repositorio Git; o explorador mostra os arquivos, mas nao ha diff para comparar.`] };
     }
-    const collected = await this.collect(root);
+    const unfiltered = await this.collect(root);
+    const collected = root.areaId ? { ...unfiltered, changes: unfiltered.changes.filter(change =>
+      this.readable(taskId, change.path, change.kind === "deleted") &&
+      (!change.previousPath || this.readable(taskId, change.previousPath, true))) } : unfiltered;
     if (root.mode !== "direct" || typeof taskId !== "string") return collected;
     // In place, the diff against HEAD also shows what the user had already changed: mark it.
     const first = this.service.store.listExecutions(taskId).filter((execution) => execution.startedAt !== null)
@@ -174,11 +204,11 @@ export class TaskFileExplorer {
     if (!term) return { root, query, paths: [], truncated: false };
     let all: string[] | null = null;
     if (root.isGitRepository) {
-      const listed = await git(root.path, ["ls-files", "--cached", "--others", "--exclude-standard", "-z"]);
+      const listed = await git(root.path, ["ls-files", "--cached", "--others", "--exclude-standard", "-z"], root.gitRoot);
       if (listed.ok) all = [...new Set(listed.stdout.split("\0").filter(Boolean))];
     }
     all ??= await walk(root.path);
-    const matches = all.filter((path) => path.toLowerCase().includes(term));
+    const matches = all.filter((path) => path.toLowerCase().includes(term) && this.readable(taskId, path));
     // Name matches first, then shorter paths.
     matches.sort((left, right) => Number(!baseName(left).toLowerCase().includes(term)) - Number(!baseName(right).toLowerCase().includes(term)) || left.length - right.length || left.localeCompare(right));
     return { root, query, paths: matches.slice(0, maxSearchResults), truncated: matches.length > maxSearchResults };
@@ -212,10 +242,11 @@ export class TaskFileExplorer {
     const segments = safeSegments(path);
     if (!segments.length) throw new Error("Informe o caminho do arquivo.");
     const relativePath = segments.join("/");
+    this.authorize(taskId, relativePath, "read", true);
     const absolute = await insideRoot(root.path, segments, false);
     const info = await lstat(absolute).catch(() => null);
     if (info && !info.isFile()) throw new Error("O caminho informado nao e um arquivo.");
-    const collected = root.isGitRepository ? await this.collect(root) : null;
+    const collected = root.isGitRepository ? root.areaId ? await this.changes(taskId, directoryId) : await this.collect(root) : null;
     const change = collected?.changes.find((item) => item.path === relativePath) ?? null;
     if (!info && !change) throw notFound("Arquivo nao encontrado.");
 
@@ -250,11 +281,14 @@ export class TaskFileExplorer {
       if (change.kind === "untracked") {
         diff = binary ? null : content !== null ? addedFileDiff(relativePath, content) : null;
       } else {
-        const result = await git(root.path, ["diff", "--no-color", "--no-ext-diff", "-M", collected?.root.base ?? "HEAD", "--", ...(change.previousPath ? [change.previousPath] : []), relativePath]);
+        const result = await git(root.path, ["diff", "--no-color", "--no-ext-diff", "--no-textconv", ...(root.areaId ? ["--relative", "--no-renames"] : ["-M"]),
+          collected?.root.base ?? "HEAD", "--", ...(change.previousPath ? [`:(literal)${change.previousPath}`] : []), `:(literal)${relativePath}`], root.gitRoot);
         diff = result.ok ? result.stdout : null;
       }
       if (diff !== null && diff.length > maxDiffChars) { diff = diff.slice(0, maxDiffChars); diffTruncated = true; }
     }
+    if (root.areaId && areaPathDecision(turnAutonomy(this.service.store, (taskId as { projectId: string }).projectId, "scope", root.areaId),
+      relativePath, info ? "edit" : "create") === "deny") editUnavailable = "A política da Área permite somente leitura deste arquivo.";
     return { root, path: relativePath, exists: Boolean(info), size: info?.size ?? null, binary, content, tooLarge, change, diff, diffTruncated, revision, editUnavailable };
   }
 
@@ -262,6 +296,8 @@ export class TaskFileExplorer {
     const root = this.root(scope, directoryId);
     const segments = safeSegments(path);
     if (!segments.length || !/^[a-f0-9]{64}$/.test(revision)) throw new Error("Informe o caminho e a revisão do arquivo.");
+    this.authorize(scope, segments.join("/"), "read");
+    this.authorize(scope, segments.join("/"), "edit");
     const current = readEditable(root.path, segments);
     if (current.revision !== revision) throw conflict("O arquivo mudou. Recarregue-o antes de solicitar uma nova sugestão.");
     if (mixedEndings(current.content)) throw new Error("Quebras de linha mistas impedem a edição.");
@@ -271,11 +307,31 @@ export class TaskFileExplorer {
   }
 
   async save(scope: ExplorerScope, directoryId: string, path: string, input: ExplorerSaveInput): Promise<ExplorerFile> {
-    if (typeof input.content !== "string" || typeof input.revision !== "string" || !/^[a-f0-9]{64}$/.test(input.revision)) throw new Error("Informe o conteúdo e a revisão original do arquivo.");
+    if (typeof input.content !== "string" || input.revision !== null &&
+      (typeof input.revision !== "string" || !/^[a-f0-9]{64}$/.test(input.revision))) throw new Error("Informe o conteúdo e a revisão original do arquivo.");
     if (Buffer.byteLength(input.content, "utf8") > maxPreviewBytes || input.content.includes("\0") || decodeUtf8(Buffer.from(input.content, "utf8")) !== input.content) throw new Error("Conteúdo inválido ou acima do limite de edição (512 KB).");
     const root = this.root(scope, directoryId);
     const segments = safeSegments(path);
     if (!segments.length) throw new Error("Informe o caminho do arquivo.");
+    this.authorize(scope, segments.join("/"), "read", true);
+    if (input.revision === null) {
+      if (typeof scope === "string" || !scope.areaId) throw new Error("Criação de arquivo disponível apenas no editor da Área.");
+      this.authorize(scope, segments.join("/"), "create", true);
+      this.assertIdle(root);
+      const parent = checkedPath(root.path, segments.slice(0, -1)).absolute;
+      if (!lstatSync(parent).isDirectory()) throw notFound("Pasta de destino não encontrada.");
+      const target = join(parent, segments.at(-1)!);
+      const handle = await open(target, "wx", 0o666).catch((error: unknown) => {
+        if ((error as NodeJS.ErrnoException).code === "EEXIST") throw conflict("O arquivo já existe. Recarregue antes de salvar.");
+        throw error;
+      });
+      try { await handle.writeFile(input.content, "utf8"); await handle.sync(); }
+      catch (error) { await handle.close(); await unlink(target).catch(() => undefined); throw error; }
+      await handle.close();
+      this.#cache.clear();
+      return this.file(scope, directoryId, path);
+    }
+    this.authorize(scope, segments.join("/"), "edit");
     const absolute = resolve(root.path, ...segments);
     const key = process.platform === "win32" ? absolute.toLowerCase() : absolute;
     if (this.#saving.has(key)) throw conflict("Este arquivo já está sendo salvo. Aguarde e tente novamente.");
@@ -347,14 +403,15 @@ export class TaskFileExplorer {
   }
 
   private root(scope: ExplorerScope, directoryId: string): ExplorerRoot {
-    const roots = typeof scope === "string" ? this.roots(scope) : this.projectRoots(scope.projectId);
+    const roots = typeof scope === "string" ? this.roots(scope) : scope.areaId
+      ? this.areaRoots(scope.projectId, scope.areaId) : this.projectRoots(scope.projectId);
     const root = roots.find((item) => item.directoryId === directoryId);
     if (!root) throw notFound(typeof scope === "string" ? "Diretorio fora do escopo da tarefa." : "Diretorio nao pertence ao projeto.");
     return root;
   }
 
   private collect(root: ExplorerRoot): Promise<ExplorerChanges> {
-    const key = `${root.path}\0${root.base ?? ""}`;
+    const key = `${root.areaId ?? ""}\0${root.path}\0${root.base ?? ""}`;
     const cached = this.#cache.get(key);
     if (cached && cached.expires > Date.now()) return cached.value;
     const value = this.readChanges(root);
@@ -365,14 +422,14 @@ export class TaskFileExplorer {
 
   private async readChanges(root: ExplorerRoot): Promise<ExplorerChanges> {
     let base = root.base ?? "HEAD";
-    if (!(await git(root.path, ["rev-parse", "--verify", "--quiet", `${base}^{commit}`])).ok) {
+    if (!(await git(root.path, ["rev-parse", "--verify", "--quiet", `${base}^{commit}`], root.gitRoot)).ok) {
       if (base !== "HEAD") return { root, changes: [], warnings: [`O commit base ${base.slice(0, 12)} nao existe mais em ${root.name}.`] };
       base = emptyTree;
     }
     const [names, numbers, untracked] = await Promise.all([
-      git(root.path, ["diff", "--name-status", "-z", "-M", base, "--"]),
-      git(root.path, ["diff", "--numstat", "-z", "-M", base, "--"]),
-      git(root.path, ["ls-files", "--others", "--exclude-standard", "-z"])
+      git(root.path, ["diff", "--name-status", "-z", "--no-textconv", ...(root.areaId ? ["--relative", "--no-renames"] : ["-M"]), base, "--", ...(root.areaId ? ["."] : [])], root.gitRoot),
+      git(root.path, ["diff", "--numstat", "-z", "--no-textconv", ...(root.areaId ? ["--relative", "--no-renames"] : ["-M"]), base, "--", ...(root.areaId ? ["."] : [])], root.gitRoot),
+      git(root.path, ["ls-files", "--others", "--exclude-standard", "-z"], root.gitRoot)
     ]);
     if (!names.ok || !numbers.ok || !untracked.ok) {
       return { root, changes: [], warnings: [`Nao foi possivel ler as alteracoes Git de ${root.name}${[names, numbers, untracked].some((item) => item.timedOut) ? " (tempo esgotado)" : ""}.`] };
@@ -545,11 +602,12 @@ export function parseNumstat(stdout: string): Map<string, { additions: number | 
 }
 function count(value: string | undefined): number | null { return value && /^\d+$/.test(value) ? Number(value) : null; }
 
-async function git(cwd: string, args: string[]) {
+async function git(cwd: string, args: string[], gitRoot?: string) {
   try {
     const env = { ...gitEnvironment(), GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" };
     // Never discover an enclosing repository if this checkout's .git disappears.
-    const result = await runProcess("git", ["--git-dir=.git", "-c", "core.quotepath=off", ...args], { cwd, timeoutMs: gitTimeoutMs, env, maxOutputBytes: maxGitOutputBytes });
+    const rootArgs = gitRoot ? [`--git-dir=${join(gitRoot, ".git")}`, `--work-tree=${gitRoot}`] : ["--git-dir=.git"];
+    const result = await runProcess("git", [...rootArgs, "-c", "core.quotepath=off", ...args], { cwd, timeoutMs: gitTimeoutMs, env, maxOutputBytes: maxGitOutputBytes });
     return { ok: result.exitCode === 0 && !result.timedOut, exitCode: result.exitCode, stdout: result.stdout, timedOut: result.timedOut };
   } catch { return { ok: false, exitCode: null, stdout: "", timedOut: false }; }
 }

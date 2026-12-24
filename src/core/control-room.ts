@@ -92,7 +92,7 @@ export interface TaskWorktree {
 }
 
 /** Optimistic edit of an existing UTF-8 file; revision binds bytes to the scoped root. */
-export interface ExplorerSaveInput { content: string; revision: string; }
+export interface ExplorerSaveInput { content: string; revision: string | null; }
 
 export interface EditSuggestionInput {
   selection: string;

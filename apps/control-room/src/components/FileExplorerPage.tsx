@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowLeft, ChevronDown, ChevronRight, File, FileDiff, FileText, Folder, FolderOpen, GitCompare, RefreshCw } from "lucide-react";
+import { ArrowLeft, ChevronDown, ChevronRight, File, FileDiff, FileText, Folder, FolderOpen, GitCompare, Plus, RefreshCw } from "lucide-react";
+import { areaPathDecision } from "../../../../src/core/autonomy-rules.js";
+import { pathError, useAutonomy } from "../services/autonomy.js";
 
 import { LoadingOverlay } from "./LoadingOverlay.js";
 import { ExplorerFileEditor, hasDraft } from "./ExplorerFileEditor.js";
@@ -16,7 +18,7 @@ const pollMs = 5_000;
 type Mode = "changes" | "all";
 type View = "diff" | "content";
 
-export interface FileExplorerLocation { directoryId?: string; path?: string; }
+export interface FileExplorerLocation { directoryId?: string; path?: string; areaId?: string; }
 
 /** `#/tasks/:id/files?directory=…&path=…`, or null for any other route. */
 export function fileExplorerRoute(hash: string): ({ taskId: string } & FileExplorerLocation) | null {
@@ -42,7 +44,7 @@ export interface ExplorerSource {
   roots(): Promise<ExplorerRoot[]>;
   list(directoryId: string, path: string): Promise<ExplorerListing>;
   changes(directoryId: string): Promise<ExplorerChanges>;
-  file(directoryId: string, path: string): Promise<ExplorerFile>;
+  file(directoryId: string, path: string, reviewed?: boolean): Promise<ExplorerFile>;
   save(directoryId: string, path: string, input: ExplorerSaveInput): Promise<ExplorerFile>;
   suggest(input: EditSuggestionInput): Promise<EditSuggestion>;
   search(directoryId: string, query: string): Promise<ExplorerSearch>;
@@ -60,15 +62,15 @@ export function taskExplorerSource(client: ControlRoomClient, taskId: string): E
   };
 }
 
-export function projectExplorerSource(client: ControlRoomClient, projectId: string): ExplorerSource {
+export function projectExplorerSource(client: ControlRoomClient, projectId: string, areaId?: string): ExplorerSource {
   return {
-    roots: () => client.getProjectFileRoots(projectId),
-    suggest: (input) => client.suggestFileEdit("projects", projectId, input),
-    list: (directoryId, path) => client.listProjectFiles(projectId, directoryId, path),
-    changes: (directoryId) => client.getProjectChanges(projectId, directoryId),
-    file: (directoryId, path) => client.getProjectFile(projectId, directoryId, path),
-    save: (directoryId, path, input) => client.saveProjectFile(projectId, directoryId, path, input),
-    search: (directoryId, query) => client.searchProjectFiles(projectId, directoryId, query),
+    roots: () => areaId ? client.getProjectFileRoots(projectId, areaId) : client.getProjectFileRoots(projectId),
+    suggest: (input) => areaId ? client.suggestFileEdit("projects", projectId, input, areaId) : client.suggestFileEdit("projects", projectId, input),
+    list: (directoryId, path) => areaId ? client.listProjectFiles(projectId, directoryId, path, areaId) : client.listProjectFiles(projectId, directoryId, path),
+    changes: (directoryId) => areaId ? client.getProjectChanges(projectId, directoryId, areaId) : client.getProjectChanges(projectId, directoryId),
+    file: (directoryId, path, reviewed) => areaId ? client.getProjectFile(projectId, directoryId, path, areaId, reviewed) : client.getProjectFile(projectId, directoryId, path),
+    save: (directoryId, path, input) => areaId ? client.saveProjectFile(projectId, directoryId, path, input, areaId) : client.saveProjectFile(projectId, directoryId, path, input),
+    search: (directoryId, query) => areaId ? client.searchProjectFiles(projectId, directoryId, query, areaId) : client.searchProjectFiles(projectId, directoryId, query),
   };
 }
 
@@ -98,6 +100,9 @@ export function FileExplorerPage({ client, task, project, initial, onBack, tabs,
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set([""]));
   const [loadingDirs, setLoadingDirs] = useState<Set<string>>(() => new Set());
   const [selected, setSelected] = useState<string | undefined>(initial.path);
+  const [newPath, setNewPath] = useState<string>();
+  const [pathInput, setPathInput] = useState("");
+  const [readApproved, setReadApproved] = useState<Set<string>>(() => new Set());
   const [opened, setOpened] = useState<string[]>([]);
   const [, updateTabs] = useState(0);
   const autoOpen = useRef(true);
@@ -117,6 +122,12 @@ export function FileExplorerPage({ client, task, project, initial, onBack, tabs,
   selection.current = { directoryId, selected };
 
   const root = roots?.find((item) => item.directoryId === directoryId);
+  const autonomy = useAutonomy(initial.areaId ? client : undefined, project?.id, initial.areaId);
+  const policy = autonomy?.data?.effective;
+  const policyLoading = Boolean(initial.areaId && !autonomy);
+  const readDecision = selected && policy ? areaPathDecision(policy, selected, "read") : "allow";
+  const writeDecision = file && policy ? areaPathDecision(policy, file.path, file.exists ? "edit" : "create") : "allow";
+  const createDecision = policy && pathInput.trim() ? areaPathDecision(policy, pathInput.trim(), "create") : "allow";
 
   useEffect(() => {
     let alive = true;
@@ -161,12 +172,13 @@ export function FileExplorerPage({ client, task, project, initial, onBack, tabs,
 
   const loadFile = useCallback(async (path: string, quiet = false) => {
     if (!directoryId) return;
+    if (path === newPath || policyLoading || (policy && areaPathDecision(policy, path, "read") !== "allow" && !readApproved.has(path))) return;
     const current = generation.current;
     const request = ++fileRequest.current;
     const active = () => current === generation.current && request === fileRequest.current && selection.current.directoryId === directoryId && selection.current.selected === path;
     if (!quiet) { setFileLoading(true); setFileError(""); }
     try {
-      const loaded = await source.file(directoryId, path);
+      const loaded = await source.file(directoryId, path, readApproved.has(path));
       if (!active()) return;
       setFile(loaded);
       setOpened((all) => all.includes(path) ? all : [...all, path]);
@@ -176,7 +188,7 @@ export function FileExplorerPage({ client, task, project, initial, onBack, tabs,
     } finally {
       if (active()) setFileLoading(false);
     }
-  }, [source, directoryId]);
+  }, [source, directoryId, newPath, policyLoading, policy, readApproved]);
 
   // A new folder starts from a clean state; late answers about the previous one are ignored.
   useEffect(() => {
@@ -184,7 +196,7 @@ export function FileExplorerPage({ client, task, project, initial, onBack, tabs,
     generation.current += 1;
     autoOpen.current = true;
     setOpened([]);
-    setChanges(null); setListings({}); setExpanded(new Set([""])); setFile(null); setFileError(""); setQuery("");
+    setChanges(null); setListings({}); setExpanded(new Set([""])); setFile(null); setFileError(""); setQuery(""); setNewPath(undefined); setReadApproved(new Set());
     void loadChanges();
     void loadDirectory("");
   }, [directoryId, loadChanges, loadDirectory]);
@@ -228,6 +240,17 @@ export function FileExplorerPage({ client, task, project, initial, onBack, tabs,
     const open = [...expanded];
     setListings({});
     await Promise.all([loadChanges(), ...open.map((path) => loadDirectory(path)), ...(selected ? [loadFile(selected, true)] : [])]);
+  }
+
+  function createFile() {
+    if (!root || !initial.areaId) return;
+    const path = pathInput.trim();
+    if (pathError([{ path, access: "review" }], 0)) return;
+    autoOpen.current = false;
+    setNewPath(path); setSelected(path); setOpened((all) => all.includes(path) ? all : [...all, path]);
+    setFile({ root, path, exists: false, size: 0, binary: false, content: "", tooLarge: false,
+      change: null, diff: null, diffTruncated: false, revision: null, editUnavailable: null });
+    setView("content"); setPathInput(""); setFileError("");
   }
 
   function toggleDirectory(path: string) {
@@ -279,6 +302,12 @@ export function FileExplorerPage({ client, task, project, initial, onBack, tabs,
         </div>
       )}
       {root && <p className="explorer-path" title={root.path}><Folder size={14} aria-hidden="true" /> <code>{root.path}</code></p>}
+      {initial.areaId && root && <div className="explorer-create"><label>Novo arquivo na Área<input aria-label="Caminho do novo arquivo" value={pathInput}
+        placeholder="Ex. src/novo.ts" onChange={(event) => setPathInput(event.target.value)} /></label>
+        <button type="button" className="secondary" disabled={Boolean(pathError([{ path: pathInput.trim(), access: "review" }], 0)) || policyLoading || createDecision === "deny"}
+          onClick={createFile}><Plus size={15} aria-hidden="true" /> Criar no editor</button>
+        <small>Caminho relativo à Área. A confirmação de salvamento cria o arquivo sem sobrescrever outro.</small></div>}
+      {initial.areaId && createDecision === "deny" && <p role="alert">A criação deste arquivo está bloqueada pelas permissões da Área.</p>}
       {error && <div className="error" role="alert">{error}</div>}
       {warnings.map((warning) => <div className="explorer-warning" role="status" key={warning}>{warning}</div>)}
 
@@ -374,7 +403,11 @@ export function FileExplorerPage({ client, task, project, initial, onBack, tabs,
             {fileLoading && <LoadingOverlay label="Abrindo arquivo…" />}
             {!selected ? (
               <div className="explorer-placeholder"><FileDiff size={28} aria-hidden="true" /><p>Escolha um arquivo para ver o diff ou o conteúdo.</p><p className="explorer-hint">Na lista de alterações, use <kbd>↑</kbd> e <kbd>↓</kbd> para passar de um arquivo a outro.</p></div>
-            ) : fileError ? <div className="error" role="alert">{fileError}</div> : file && file.path === selected ? (
+            ) : newPath !== selected && readDecision === "deny" ? <p role="alert">Leitura bloqueada pelas permissões desta Área.</p>
+              : newPath !== selected && readDecision === "ask" && !readApproved.has(selected) ? <div className="explorer-placeholder"><p>Este arquivo exige revisão antes da leitura.</p>
+                <button type="button" className="secondary" onClick={() => { if (!window.confirm(`Autorizar a leitura de ${selected} nesta Área?`)) return;
+                  const next = new Set(readApproved).add(selected); setReadApproved(next); }}>Autorizar leitura</button></div>
+              : fileError ? <div className="error" role="alert">{fileError}</div> : file && file.path === selected ? (
               <>
                 <div className="explorer-viewer-heading">
                   <div className="explorer-viewer-title">
@@ -387,9 +420,13 @@ export function FileExplorerPage({ client, task, project, initial, onBack, tabs,
                     <button className={view === "content" ? "active" : ""} aria-pressed={view === "content"} disabled={!file.exists} title={!file.exists ? "O arquivo foi removido" : undefined} onClick={() => setView("content")}><FileText size={14} aria-hidden="true" /> Conteúdo</button>
                   </div>
                 </div>
-                <ExplorerFileEditor key={`${file.root.path}\0${file.path}`} file={file} locked={Boolean(task?.dispatchLease)}
-                  suggest={source.suggest} scope={{ client, projectId: project?.id ?? task?.projectId, directoryId }} onDirty={() => updateTabs((n) => n + 1)}
+                <ExplorerFileEditor key={`${file.root.path}\0${file.path}`} file={writeDecision === "deny" ? { ...file, editUnavailable: "As permissões desta Área bloqueiam esta alteração." } : file} locked={Boolean(task?.dispatchLease) || policyLoading}
+                  allowCreate={Boolean(initial.areaId && !file.exists)} reviewRequired={writeDecision === "ask"}
+                  suggest={(input) => writeDecision === "ask" ? window.confirm(`Autorizar a sugestão de edição de ${input.path}?`)
+                    ? source.suggest({ ...input, reviewed: true }) : Promise.reject(new Error("Revisão cancelada.")) : source.suggest(input)}
+                  scope={{ client, projectId: project?.id ?? task?.projectId, directoryId }} onDirty={() => updateTabs((n) => n + 1)}
                   save={(input) => source.save(directoryId!, file.path, input)} onSaved={(saved) => {
+                    setNewPath(undefined);
                     if (selection.current.directoryId !== directoryId) return;
                     void loadChanges();
                     for (const path of expanded) void loadDirectory(path);

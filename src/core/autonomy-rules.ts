@@ -81,9 +81,19 @@ export function previewAreaPolicy(area: AutonomyPolicy | null, parent: Effective
 
 /** Host-created context must omit paths that an Area agent may not read. */
 export function autonomyAllowsRead(policy: EffectiveAutonomy | null | undefined, relativePath: string): boolean {
-  if (!policy) return true;
-  if (policy.rules.read !== "allow") return false;
+  return areaPathDecision(policy, relativePath, "read") === "allow";
+}
+
+/** Conservative UI/host preview for a path relative to an Area. */
+export function areaPathDecision(policy: EffectiveAutonomy | null | undefined, relativePath: string,
+  action: AutonomyAction): AutonomyDecision {
+  if (!policy) return "allow";
+  let decision = policy.rules[action];
   const target = relativePath.normalize("NFC").toLowerCase().split("/");
-  return !policy.paths.some(entry => entry.access === "deny" &&
-    entry.path.normalize("NFC").toLowerCase().split("/").every((part, index) => target[index] === part));
+  for (const entry of policy.paths) {
+    if (!entry.path.normalize("NFC").toLowerCase().split("/").every((part, index) => target[index] === part)) continue;
+    if (entry.access === "deny" || action !== "read" && entry.access === "read-only") return "deny";
+    if (action !== "read" && entry.access === "review" && decision === "allow") decision = "ask";
+  }
+  return decision;
 }

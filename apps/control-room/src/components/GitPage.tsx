@@ -4,36 +4,61 @@ import type { ControlRoomClient, ExplorerChanges, ExplorerFile, Project, Project
 import { changeLabel, DiffView, projectExplorerSource, type ExplorerSource } from "./FileExplorerPage.js";
 import { Select } from "./Select.js";
 import { GitActions } from "./GitActions.js";
+import { useProjectAreas } from "../services/project-areas.js";
 import "./git-page.css";
 
-export function GitPage({ client, projects, revision }: { client: ControlRoomClient; projects: Project[]; revision: number }) {
-  const [projectId, setProjectId] = useState("");
-  const [directoryId, setDirectoryId] = useState("");
+export function gitRoute(hash: string) {
+  if (!/^#\/git(?:\?|$)/.test(hash)) return null;
+  const query = new URLSearchParams(hash.split("?")[1]);
+  return { projectId: query.get("project") ?? "", directoryId: query.get("directory") ?? "", areaId: query.get("area") ?? "" };
+}
+export function gitHash(projectId: string, directoryId = "", areaId = "") {
+  const query = new URLSearchParams({ project: projectId });
+  if (directoryId) query.set("directory", directoryId);
+  if (areaId) query.set("area", areaId);
+  return "#/git?" + query.toString();
+}
+export function GitPage({ client, projects, revision, location = gitRoute(window.location.hash) }: { client: ControlRoomClient; projects: Project[]; revision: number; location?: ReturnType<typeof gitRoute> }) {
+  const projectId = location?.projectId ?? "";
+  const directoryId = location?.directoryId ?? "";
+  const areaId = location?.areaId ?? "";
   const project = projects.find((item) => item.id === projectId)
     ?? projects.find((item) => item.directories.some((folder) => folder.isGitRepository)) ?? projects[0];
   if (!project) return <p className="empty"><a href="#/projects">Cadastre um projeto</a> para consultar seus repositórios.</p>;
-  const directory = project.directories.find((item) => item.id === directoryId)
+  return <GitProject client={client} projects={projects} project={project} directoryId={directoryId} areaId={areaId} revision={revision} />;
+}
+
+function GitProject({ client, projects, project, directoryId, areaId, revision }: { client: ControlRoomClient; projects: Project[]; project: Project; directoryId: string; areaId: string; revision: number }) {
+  const areas = useProjectAreas(client, project.id);
+  const area = areas?.areas.find((item) => item.id === areaId);
+  const directory = area ? project.directories.find((item) => item.id === area.directoryId) : project.directories.find((item) => item.id === directoryId)
     ?? project.directories.find((item) => item.isGitRepository) ?? project.directories[0];
 
   return <div className="git-page">
     <div className="git-filters">
       <label>Projeto<Select aria-label="Projeto" value={project.id} searchable
         options={projects.map(({ id, name }) => ({ value: id, label: name }))}
-        onChange={(id) => { setProjectId(id); setDirectoryId(""); }} /></label>
-      <label>Pasta<Select aria-label="Pasta" value={directory?.id} disabled={!directory}
+        onChange={(id) => { window.location.hash = gitHash(id); }} /></label>
+      <label>Pasta<Select aria-label="Pasta" value={directory?.id} disabled={!directory || Boolean(areaId)}
         options={project.directories.map(({ id, name, path }) => ({ value: id, label: name, description: path }))}
-        onChange={setDirectoryId} /></label>
+        onChange={(id) => { window.location.hash = gitHash(project.id, id); }} /></label>
+      <label>Área<Select aria-label="Área do Git" value={areaId} disabled={!areas} searchable={(areas?.areas.length ?? 0) > 8}
+        options={[{ value: "", label: "Projeto inteiro" }, ...(areas?.areas ?? []).map((item) => ({ value: item.id, label: item.name, description: item.path }))]}
+        onChange={(id) => { const next = areas?.areas.find((item) => item.id === id); window.location.hash = gitHash(project.id, next?.directoryId ?? directory?.id, id); }} /></label>
     </div>
-    {directory && <code className="git-path">{directory.path}</code>}
-    {!directory ? <p className="empty">Este projeto não tem pastas cadastradas.</p>
+    {area && <p>Área <strong>{area.name}</strong> · caminhos relativos a <code>{area.path}</code> · <a href={`#/projects/${encodeURIComponent(project.id)}/files?area=${encodeURIComponent(area.id)}`}>Abrir arquivos e editor</a></p>}
+    {areas?.error && <p role="alert">{areas.error}</p>}
+    {areaId && !area ? <p role={areas ? "alert" : "status"}>{areas ? "Área indisponível. Selecione outra Área para abrir o Git." : "Consultando a Área…"}</p>
+    : directory && <code className="git-path">{directory.path}{area ? "/" + area.path : ""}</code>}
+    {areaId && !area ? null : !directory ? <p className="empty">Este projeto não tem pastas cadastradas.</p>
       : !directory.isGitRepository ? <p className="empty">Esta pasta não é um repositório Git.</p>
-      : <Repository key={JSON.stringify([project.id, directory.id, revision])}
-          client={client} projectId={project.id} directoryId={directory.id} />}
+      : <Repository key={JSON.stringify([project.id, directory.id, areaId, revision])}
+          client={client} projectId={project.id} directoryId={directory.id} areaId={area?.id} />}
   </div>;
 }
 
-function Repository({ client, projectId, directoryId }: { client: ControlRoomClient; projectId: string; directoryId: string }) {
-  const source = useMemo(() => projectExplorerSource(client, projectId), [client, projectId]);
+function Repository({ client, projectId, directoryId, areaId }: { client: ControlRoomClient; projectId: string; directoryId: string; areaId?: string | undefined }) {
+  const source = useMemo(() => projectExplorerSource(client, projectId, areaId), [client, projectId, areaId]);
   const [changes, setChanges] = useState<ExplorerChanges | null>();
   const [history, setHistory] = useState<ProjectGitHistory | null>();
   const [selected, setSelected] = useState<string>();
@@ -53,10 +78,10 @@ function Repository({ client, projectId, directoryId }: { client: ControlRoomCli
     let current = true;
     void source.changes(directoryId).then((value) => { if (current) setChanges(value); },
       () => { if (current) setChanges(null); });
-    void client.getProjectGitHistory(projectId, directoryId).then((value) => { if (current) setHistory(value); },
+    void (areaId ? client.getProjectGitHistory(projectId, directoryId, areaId) : client.getProjectGitHistory(projectId, directoryId)).then((value) => { if (current) setHistory(value); },
       () => { if (current) setHistory(null); });
     return () => { current = false; };
-  }, [client, source, projectId, directoryId, reload]);
+  }, [client, source, projectId, directoryId, areaId, reload]);
 
   return <>
     <div className="git-branch"><GitBranch size={16} aria-hidden="true" /> Branch
@@ -70,7 +95,7 @@ function Repository({ client, projectId, directoryId }: { client: ControlRoomCli
             onChange={(event) => setIncluded(event.target.checked ? changes!.changes.map(({ path }) => path) : [])} />
           Selecionar todos ({included.length} de {changes?.changes.length})
         </label>}
-        <GitActions client={client} projectId={projectId} directoryId={directoryId} files={files}
+        <GitActions client={client} projectId={projectId} directoryId={directoryId} areaId={areaId} files={files}
           history={history} onLock={setLocked} onRefresh={refresh} />
         {changes === undefined ? <p role="status">Consultando alterações…</p>
           : changes === null ? <p role="alert">Não foi possível consultar as alterações. Tente atualizar.</p>
@@ -100,9 +125,27 @@ function Repository({ client, projectId, directoryId }: { client: ControlRoomCli
             <strong>{subject || "Sem título"}</strong>
             <small><code title={hash}>{hash.slice(0, 8)}</code> · {author} · <time dateTime={date}>{new Date(date).toLocaleString("pt-BR")}</time></small>
           </li>)}</ol>}
+        {areaId && <AreaPullRequest client={client} projectId={projectId} directoryId={directoryId} areaId={areaId} />}
       </section>
     </div>
   </>;
+}
+
+function AreaPullRequest({ client, projectId, directoryId, areaId }: { client: ControlRoomClient; projectId: string; directoryId: string; areaId: string }) {
+  const [result, setResult] = useState<Awaited<ReturnType<NonNullable<ControlRoomClient["getProjectAreaPullRequest"]>>>>();
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  return <div className="git-area-pr"><p>O pull request pertence à branch inteira e pode incluir arquivos fora desta Área.</p>
+    <button type="button" className="secondary" disabled={busy || !client.getProjectAreaPullRequest} onClick={() => {
+      if (!client.getProjectAreaPullRequest) return;
+      setBusy(true); setError("");
+      void client.getProjectAreaPullRequest(projectId, directoryId, areaId).then(setResult,
+        (reason: unknown) => setError(reason instanceof Error ? reason.message : "Não foi possível consultar o pull request.")).finally(() => setBusy(false));
+    }}>{busy ? "Consultando…" : "Consultar PR da branch"}</button>
+    {error && <p role="alert">{error}</p>}
+    {result && (result.pullRequest ? <p>PR #{result.pullRequest.number} · {result.pullRequest.state} · <a href={result.pullRequest.url} target="_blank" rel="noreferrer">Abrir no navegador</a></p>
+      : <p>Nenhum PR encontrado para a branch <code>{result.branch}</code>.</p>)}
+  </div>;
 }
 
 function FileDiff({ source, directoryId, path }: { source: ExplorerSource; directoryId: string; path: string }) {
