@@ -14,6 +14,7 @@ import { TaskFileExplorer } from "./file-explorer.js";
 import { ProjectTerminals } from "./project-terminal.js";
 import { CommitSuggestionService } from "./commit-suggestion.js";
 import { createConversationService } from "./conversations.js";
+import { createCoordinationService } from "./coordinations.js";
 import { configureGroupApis } from "../adapters/group-chat-http.js";
 import { createGroupAcp } from "../adapters/group-acp.js";
 import { groupChatDemo } from "./group-chat-demo.js";
@@ -49,10 +50,13 @@ const providers = new ProviderStatusService(orchestrator, service);
 orchestrator.router.useQuota((provider) => providers.quotaSignal(provider));
 const terminals = new ProjectTerminals(service);
 // The main chat and its coordinator run on the Claude account the operator already connected, never with write tools.
+const groupAcp = createGroupAcp(id => orchestrator.registry.preferences(id));
+const coordinations = createCoordinationService(store, service, groupAcp);
+coordinations.recoverInterrupted();
 const conversations = createConversationService(store, service, orchestrator.registry,
   new AcpConversationAgent(() => orchestrator.registry.get("claude")?.adapter, () => orchestrator.registry.preferences("claude").defaultModel),
   executor, process.env.ELEAZAR_GROUP_CHAT_DEMO === "1" ? groupChatDemo : undefined, groupLive,
-  createGroupAcp(id => orchestrator.registry.preferences(id)));
+  groupAcp);
 const automaticBackupHours = Number(process.env.ELEAZAR_CONTROL_ROOM_BACKUP_HOURS ?? "0");
 if (!Number.isInteger(automaticBackupHours) || automaticBackupHours < 0 || automaticBackupHours > 168) {
   throw new Error("ELEAZAR_CONTROL_ROOM_BACKUP_HOURS deve ser um número inteiro entre 0 e 168.");
@@ -61,18 +65,20 @@ const host = new HostMaintenance({
   busy: () => [
     ...(store.hasActiveTasks() || executor.hasActiveRuns() ? ["tarefas em execução ou preparação"] : []),
     ...(conversations.hasActiveTurns() ? ["respostas de chat em andamento"] : []),
+    ...(coordinations.hasActive() ? ["coordenação de modelos em andamento"] : []),
     ...(terminals.hasOpenSessions() ? ["terminais abertos"] : []),
     ...(providers.login.active ? ["login de provedor em andamento"] : [])
   ],
   backup: () => createControlRoomBackup(databasePath, join(stateDirectory, "backups")),
   automaticBackupHours,
+  coordination: true,
   ...(process.env.ELEAZAR_MANAGED_CONTROL_ROOM === "1" ? { restart: () => {
     server.close(() => { store.close(); process.exitCode = controlRoomRestartExitCode; });
     server.closeAllConnections();
   } } : {})
 });
 const server = createControlRoomServer(service, executor, providers, actions, pullRequests, new TaskFileExplorer(service), terminals,
-  new CommitSuggestionService(store, publisher, orchestrator), conversations, host);
+  new CommitSuggestionService(store, publisher, orchestrator), conversations, host, coordinations);
 if (Number.isFinite(pollSeconds) && pollSeconds > 0) {
   setInterval(() => { void host.request(() => pullRequests.refreshAll()).catch(() => undefined); }, Math.max(pollSeconds, 15) * 1_000).unref();
 }

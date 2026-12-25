@@ -13,7 +13,8 @@ const maxFiles = 2_000;
 const maxResults = 200;
 const maxContext = 32 * 1024;
 const excluded = new Set(["node_modules", "dist", "build", "target", "credentials", "credentials.json", "id_rsa", "id_ed25519"]);
-const eligible = (name: string) => !name.startsWith(".") && !excluded.has(name.toLowerCase()) && !/\.(?:key|pem|p12|pfx)$/i.test(name);
+/** Hidden files, credentials and build output never become model context. */
+export const eligible = (name: string) => !name.startsWith(".") && !excluded.has(name.toLowerCase()) && !/\.(?:key|pem|p12|pfx)$/i.test(name);
 const fail = (message: string, statusCode = 400) => Object.assign(new Error(message), { statusCode });
 const view = ({ rootIdentity: _local, ...area }: StoredProjectArea): ProjectArea => area;
 const pathParts = (value: string) => {

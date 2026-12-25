@@ -17,12 +17,13 @@ import { ChatAreaTask } from "./ChatAreaTask.js";
 import { AutonomySummary } from "./AutonomySummary.js";
 import { useAutonomy } from "../services/autonomy.js";
 import { ComposerPopover } from "./ComposerPopover.js";
+import { CoordinationPanel, ParticipantSelect, eligibleProviders } from "./Coordination.js";
 import { WorkspaceSplitter, useCompactPanel, usePanelPreference, usePanelWidth } from "./WorkspaceSplitter.js";
 import { submitOnShortcut } from "./TaskComposer.js";
 import { placeTask } from "../services/board.js";
 import { taskStatusLabel } from "../services/labels.js";
 import { lastChatKey } from "../services/startup.js";
-import type { ControlRoomClient, Conversation, ConversationMessage, ConversationMode, ConversationSendContext, ConversationSpace, ConversationSpaceSettings, GroupChatMode, GroupChatOptions, GroupCliProvider, GroupProvider, Project, ProjectArea, ProviderStatus, Run, Task, TaskOutboundAction, TaskProposal, TaskPullRequest } from "../services/contracts.js";
+import type { ControlRoomClient, Conversation, ConversationMessage, ConversationMode, ConversationSendContext, ConversationSpace, ConversationSpaceSettings, CoordinationParticipant, CreateCoordinationInput, GroupChatMode, GroupChatOptions, GroupCliProvider, GroupProvider, Project, ProjectArea, ProviderStatus, Run, Task, TaskOutboundAction, TaskProposal, TaskPullRequest } from "../services/contracts.js";
 import { effectiveLabel, usePurposeDefaults } from "../services/purpose-defaults.js";
 
 /** `#/chat` (new conversation) or `#/chat/:id`; the start page `#/` is the chat too. */
@@ -127,6 +128,12 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
   const groupAvailable = Boolean(general && client.sendGroupMessage && groupOptions?.providers.length === 2);
   const demoAvailable = Boolean(groupAvailable && groupOptions?.demo);
   const liveAvailable = Boolean(groupAvailable && groupOptions?.live);
+  const canCoordinate = !general && Boolean(client.createCoordination && client.listCoordinations);
+  const [coordinationKey, setCoordinationKey] = useState<string | null>(null);
+  const coordinating = canCoordinate && coordinationKey === key;
+  const [coordinator, setCoordinator] = useState<CoordinationParticipant | null>(null);
+  const [coordinationDraft, setCoordinationDraft] = useState<CreateCoordinationInput["draft"]>("model");
+  const coordinationRequest = useRef<{ signature: string; id: string } | null>(null);
   const [cliPicks, setCliPicks] = useState<CliPick[]>([emptyPick]);
   const cliEnabled = groupOptions?.cli?.state === "available" ? groupOptions.cli.providers.filter((provider) =>
     provider.available === true && (provider.models?.length ?? 0) > 0) : [];
@@ -216,10 +223,10 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
 
   useEffect(() => {
     let alive = true;
-    if (general && knownSpace) void client.getGroupChatOptions?.().then((options) => { if (alive) setGroupOptions(options); }).catch(() => { if (alive) setGroupOptions(null); });
+    if ((general || coordinating) && knownSpace) void client.getGroupChatOptions?.().then((options) => { if (alive) setGroupOptions(options); }).catch(() => { if (alive) setGroupOptions(null); });
     return () => { alive = false; };
-  }, [client, general, knownSpace]);
-  useEffect(() => { setAssignments(emptyAssignments); setCliPicks([emptyPick]); setExternalConsent(false); }, [key]);
+  }, [client, general, coordinating, knownSpace]);
+  useEffect(() => { setAssignments(emptyAssignments); setCliPicks([emptyPick]); setCoordinator(null); setExternalConsent(false); }, [key]);
   useEffect(() => { end.current?.scrollIntoView?.({ block: "end" }); }, [chat.messages.length, chat.active]);
   useEffect(() => { setMention(null); setBrief(null); setIncludeAreaContents(false); setAttachmentError(""); setToolbarPanel(null); }, [key]);
   useEffect(() => {
@@ -259,6 +266,13 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
     items: visible.filter((item) => item.projectId === id),
   }));
   const chatBlocked = general ? !activeSettings?.activeModel || Boolean(settingsError) : !settingsReady && codeMode === null;
+  const coordinationProviders = groupOptions?.cli?.providers ?? [];
+  const coordinationProblem = !selectedProjectId ? "Escolha um projeto para coordenar modelos."
+    : files.length ? "Remova as imagens: a coordenação aceita texto, arquivos e pastas."
+      : context.references.some((item) => item.kind === "skill" || item.kind === "profile") ? "Remova skills e agentes: a coordenação aceita apenas arquivos e pastas como contexto." : "";
+  const coordinationReady = !coordinationProblem && Boolean(coordinator) && (coordinationDraft === "manual" || externalConsent);
+  const sendBlocked = coordinating ? !coordinationReady || !text.trim()
+    : groupMode ? groupBlocked || !text.trim() || files.length > 0 : chatBlocked || (!text.trim() && !files.length);
   const newBase = projectId ? `#/projects/${encodeURIComponent(projectId)}/chat` : general ? "#/chat?space=chat" : "#/chat";
   function hrefForScope(nextProject: string, nextArea: string | null) {
     const params = new URLSearchParams(projectId ? {} : { space: "code", project: nextProject });
@@ -292,6 +306,7 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
   }
 
   function setDraftContext(next: DraftContext) {
+    setExternalConsent(false);
     // Attachments don't go to disk until send. Bound retained unsent drafts in the browser.
     setDraftContexts((items) => {
       const rest = items.filter((item) => item.key !== next.key);
@@ -311,8 +326,7 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
   async function send(event?: FormEvent) {
     event?.preventDefault();
     const message = text.trim();
-    if (sending || chat.loading || chat.active || savingSettings || !knownSpace || areaBlocked ||
-      (groupMode ? groupBlocked || !message || files.length > 0 : chatBlocked || (!message && !files.length))) return;
+    if (sending || chat.loading || chat.active || savingSettings || !knownSpace || areaBlocked || sendBlocked) return;
     const startHash = window.location.hash;
     setSending(true);
     try {
@@ -330,7 +344,17 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
           pendingConversation.current = { key, projectId: selectedProjectId, id };
         }
       }
-      if (groupMode) {
+      if (coordinating) {
+        if (!coordinator || !client.createCoordination) throw new Error("Escolha o modelo coordenador. Nada foi enviado.");
+        const input = { text: message, references: context.references, coordinator, draft: coordinationDraft };
+        // The same draft keeps its id, so trying again after a lost response cannot plan twice.
+        const signature = JSON.stringify([id, input]);
+        if (coordinationRequest.current?.signature !== signature) coordinationRequest.current = { signature, id: crypto.randomUUID() };
+        await client.createCoordination(id, { id: coordinationRequest.current.id, ...input, ...(externalConsent ? { confirmExternal: true as const } : {}) });
+        coordinationRequest.current = null;
+        setCoordinationKey(null);
+        setExternalConsent(false);
+      } else if (groupMode) {
         if (!selectedGroupAvailable || (groupMode !== "cli" && !client.sendGroupMessage)) throw new Error("Modo de grupo indisponível. Nada foi enviado.");
         if (groupMode === "cli") {
           if (!externalConsent || !cliReady || !client.sendGroupCliMessage) throw new Error("Confirme o envio aos CLIs e escolha um modelo anunciado. Nada foi enviado.");
@@ -486,6 +510,7 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
               onDismiss={(proposal) => conversationId && void act(() => client.dismissProposal(conversationId, proposal.id))}
               onPermission={(executionId, permissionId, optionId) => void act(async () => { await client.respondPermission(executionId, permissionId, optionId); setPermissionVersion((value) => value + 1); })} />
           ))}
+          {conversationId && canCoordinate && <CoordinationPanel key={conversationId} client={client} conversationId={conversationId} version={listVersion} onError={onError} />}
           <div ref={end} />
         </div>
         <form className="chat-composer" onSubmit={(event) => void send(event)}>
@@ -515,6 +540,29 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
               if (pasted.length) { event.preventDefault(); addFiles(pasted); }
             }}
             placeholder={general ? "Escreva sua mensagem…" : areaId ? (mode === "chat" ? "O que você quer entender nesta Área?" : "O que você quer mudar nesta Área?") : mode === "chat" ? "O que você quer entender sobre o projeto?" : "O que você quer mudar?"} />
+          {coordinating && <fieldset className="chat-group-assignments chat-group-cli">
+            <legend>Coordenar modelos</legend>
+            <div className="chat-group-participant">
+              <label>Modelo coordenador
+                <ParticipantSelect label="Modelo coordenador" value={coordinator} providers={coordinationProviders} disabled={sending}
+                  onChange={(next) => { setCoordinator(next); setExternalConsent(false); }} /></label>
+              <label>Como montar o plano
+                <select aria-label="Como montar o plano" value={coordinationDraft} disabled={sending}
+                  onChange={(event) => { setCoordinationDraft(event.target.value === "manual" ? "manual" : "model"); setExternalConsent(false); }}>
+                  <option value="model">O coordenador propõe</option>
+                  <option value="manual">Eu escrevo, sem enviar nada agora</option>
+                </select></label>
+            </div>
+            <p className="chat-composer-hint">Você revisa e edita o plano antes de aprovar. Os participantes respondem somente em texto, sem editar arquivos. O contexto inclui o pedido e o conteúdo dos arquivos selecionados pelo +. Pastas são enviadas apenas como caminho, e o histórico da conversa fica de fora.</p>
+            {coordinationProblem && <p role="alert" className="chat-composer-hint">{coordinationProblem}</p>}
+            {groupOptions && !eligibleProviders(coordinationProviders).length && <p role="alert" className="chat-composer-hint">Nenhum modelo com sessão de texto isolada está disponível agora.</p>}
+            <ul aria-label="Provedores não elegíveis">{coordinationProviders.filter((provider) => !eligibleProviders([provider]).length).map((provider) =>
+              <li key={provider.id}><strong>{provider.label}:</strong> {provider.reason ?? "Indisponível."}</li>)}</ul>
+          </fieldset>}
+          {coordinating && coordinationDraft === "model" && <label className="chat-area-context">
+            <input type="checkbox" checked={externalConsent} disabled={sending || Boolean(coordinationProblem) || !coordinator || !text.trim()}
+              onChange={(event) => setExternalConsent(event.target.checked)} /> Confirmo o envio do pedido e de {context.references.length} referência(s) selecionada(s) ao coordenador para propor o plano. Pode haver consumo da assinatura.
+          </label>}
           {groupMode === "cli" && <fieldset className="chat-group-assignments chat-group-cli">
             <legend>Participantes e modelos (CLI/ACP)</legend>
             <p className="chat-composer-hint">Escolha até três modelos. Use @Claude, @Codex ou @Antigravity para enviar só aos participantes dos provedores mencionados. Deixe a tarefa em branco para pedir uma resposta à mensagem.</p>
@@ -578,10 +626,10 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
           {attachmentError && <p className="chat-attachment-feedback" role="alert">{attachmentError}</p>}
           <input ref={fileInput} type="file" accept={acceptedImages} multiple hidden aria-label="Selecionar imagens"
             onChange={(event) => { addFiles(Array.from(event.target.files ?? [])); event.target.value = ""; }} />
-          {area && mode === "chat" && context.references.some((item) => item.kind === "file") && <label className="chat-area-context">
+          {area && !coordinating && mode === "chat" && context.references.some((item) => item.kind === "file") && <label className="chat-area-context">
             <input type="checkbox" checked={includeAreaContents} onChange={(event) => setIncludeAreaContents(event.target.checked)} /> Incluir o conteúdo dos arquivos selecionados
           </label>}
-          {pinned && !areaId && <ProjectBriefPicker key={pinned.id} client={client} projectId={pinned.id} selection={brief} onSelectionChange={setBrief} />}
+          {pinned && !areaId && !coordinating && <ProjectBriefPicker key={pinned.id} client={client} projectId={pinned.id} selection={brief} onSelectionChange={setBrief} />}
           {!general && (!areaId || area) && <ChatReferenceChips value={context.references} onChange={(references) => setDraftContext({ ...context, references })} />}
           <div className="chat-composer-footer">
             {((demoAvailable || groupMode === "demo") || (liveAvailable || groupMode === "live") || cliAvailable || groupMode === "cli") && (
@@ -629,10 +677,15 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
               </ComposerPopover> : <span className="composer-empty-scope">Sem projeto</span>}
             </>}
             {!general && <Select aria-label="Modo da mensagem" className="chat-message-mode" size="compact" variant="chip"
-              value={mode} disabled={sending} onChange={(value) => setMode(value === "chat" ? "chat" : "coordinator")}
-              renderTrigger={() => mode === "chat" ? "Perguntar" : "Propor"}
-              options={[{ value: "coordinator", label: "Propor tarefas" }, { value: "chat", label: "Perguntar sobre o projeto" }]} />}
-            {!groupMode && <ComposerPopover label="Mais opções" className="composer-options" open={toolbarPanel === "options"}
+              value={coordinating ? "coordination" : mode} disabled={sending} onChange={(value) => {
+                setExternalConsent(false);
+                setCoordinationKey(value === "coordination" ? key : null);
+                if (value !== "coordination") setMode(value === "chat" ? "chat" : "coordinator");
+              }}
+              renderTrigger={() => coordinating ? "Coordenar" : mode === "chat" ? "Perguntar" : "Propor"}
+              options={[{ value: "coordinator", label: "Propor tarefas" }, { value: "chat", label: "Perguntar sobre o projeto" },
+                ...(canCoordinate ? [{ value: "coordination", label: "Coordenar modelos" }] : [])]} />}
+            {!groupMode && !coordinating && <ComposerPopover label="Mais opções" className="composer-options" open={toolbarPanel === "options"}
               onOpen={(open) => setToolbarPanel(open ? "options" : null)} trigger={<Ellipsis size={18} aria-hidden="true" />}>
             {allowsOverride && <>
               <small>Somente nesta mensagem</small>
@@ -655,8 +708,7 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
             </ComposerPopover>}
             {chat.active && conversationId
               ? <button type="button" className="secondary chat-send" onClick={() => void act(() => client.cancelConversation(conversationId))}><Square size={14} aria-hidden="true" /> Parar</button>
-              : <button className="primary chat-send" aria-label={sending ? "Enviando" : "Enviar"} aria-keyshortcuts="Control+Enter" title="Enviar (Ctrl+Enter)" disabled={sending || chat.loading || savingSettings || areaBlocked || !knownSpace ||
-                (groupMode ? groupBlocked || !text.trim() || files.length > 0 : chatBlocked || (!text.trim() && !files.length))}>
+              : <button className="primary chat-send" aria-label={sending ? "Enviando" : "Enviar"} aria-keyshortcuts="Control+Enter" title="Enviar (Ctrl+Enter)" disabled={sending || chat.loading || savingSettings || areaBlocked || !knownSpace || sendBlocked}>
                 <ArrowUp size={17} aria-hidden="true" />
               </button>}
           </div>
@@ -668,9 +720,9 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
           {areaBlocked && <p role="status" className="chat-composer-hint">{scoped.loading ? "Carregando a Área…" : scoped.error || "A Área está indisponível. Nenhuma mensagem será enviada ao projeto inteiro."}</p>}
           {!areaBlocked && scoped.error && <p role="status" className="chat-composer-hint">{scoped.error}</p>}
           {scoped.taskError && areaId && <p role="status" className="chat-composer-hint">{scoped.taskError}</p>}
-          {area && <p className="chat-composer-hint">{mode === "chat" ? "Consulta sem ferramentas. Se quiser incluir um arquivo, selecione-o pelo +." : "O coordenador prepara uma proposta; a execução com edição usa um provedor compatível e fica limitada à pasta da Área."}</p>}
+          {area && !coordinating && <p className="chat-composer-hint">{mode === "chat" ? "Consulta sem ferramentas. Se quiser incluir um arquivo, selecione-o pelo +." : "O coordenador prepara uma proposta; a execução com edição usa um provedor compatível e fica limitada à pasta da Área."}</p>}
           {area && <p className="chat-composer-hint">Área <code>{area.path}</code> · <a href={`#/projects/${encodeURIComponent(area.projectId)}/files?area=${encodeURIComponent(area.id)}`}>Arquivos e editor</a> · <a href={`#/git?project=${encodeURIComponent(area.projectId)}&area=${encodeURIComponent(area.id)}`}>Central Git</a></p>}
-          {!general && !areaId && <p className="chat-composer-hint">
+          {!general && !areaId && !coordinating && <p className="chat-composer-hint">
             <span>{composerHint({ mode, pinned: pinned ?? null, projects: facts.projects, extraContext: Boolean(files.length || context.references.length || brief) })}</span>
             {allowsOverride && settingsReady && <> <span>Nesta mensagem · {effectiveModel}</span></>}
           </p>}

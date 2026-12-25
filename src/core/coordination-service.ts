@@ -1,0 +1,354 @@
+import { randomUUID } from "node:crypto";
+
+import type { ChatReference } from "./chat-reference-types.js";
+import { conversationTitle, type Conversation, type ConversationStore } from "./conversations.js";
+import {
+  basicPlan, buildReport, consolidationTurn, coordinationError as failure, parseCoordinationPlan, parseParticipant, parsePlannerReply, planningTask, requestContext, subtaskTurn,
+  type Coordination, type CoordinationParticipant, type CoordinationResult, type CoordinationRun, type CoordinationStore, type CoordinationView
+} from "./coordination.js";
+import type { GroupAcp, GroupCliOption } from "./group-chat.js";
+
+export interface CoordinationDeps {
+  /** The text-only transport of the group chat. Its isolation checks decide who is eligible. */
+  groupAcp?: GroupAcp;
+  /**
+   * Reads only what the operator selected, inside the conversation's project or Area.
+   * "verify" fails when a reference changed since it was stamped; "refresh" stamps it again.
+   */
+  context(conversation: Conversation, references: unknown, mode: "verify" | "refresh"): Promise<{ references: ChatReference[]; context: string }>;
+  now?(): string;
+  turnTimeoutMs?: number;
+}
+
+interface Active {
+  conversationId: string;
+  stop: AbortController;
+  turns: Map<string, AbortController>;
+  run?: CoordinationRun;
+  timer?: ReturnType<typeof setTimeout> | undefined;
+}
+interface Outcome { status: "done" | "failed" | "cancelled"; error: string | null }
+
+const maxParallel = 3;
+const progressMs = 250;
+const timedOut = Symbol("coordinationTimeout");
+const cancelledBeforeSend = "Cancelado antes do envio. Nenhuma subtarefa foi iniciada.";
+
+function only(input: unknown, keys: readonly string[]): Record<string, unknown> {
+  if (!input || typeof input !== "object" || Array.isArray(input) || Object.keys(input).some((key) => !keys.includes(key))) throw failure("Pedido de coordenação inválido.");
+  return input as Record<string, unknown>;
+}
+
+/**
+ * Plans, waits for an approval bound to one plan revision, runs the subtasks as isolated text turns and
+ * consolidates them. It has no access to files, tasks or shells: the only outside effect is `GroupAcp.respond`.
+ */
+export class CoordinationService {
+  /** One entry per coordination that is reserving, planning or running. */
+  readonly #active = new Map<string, Active>();
+  /** Repeated clicks join the request already in flight. */
+  readonly #pending = new Map<string, Promise<CoordinationView>>();
+
+  constructor(private readonly store: CoordinationStore & Pick<ConversationStore, "getConversation" | "updateConversation">, private readonly deps: CoordinationDeps) {}
+
+  list(conversationId: string): CoordinationView[] {
+    this.#conversation(conversationId);
+    return this.store.listCoordinations(conversationId).map((item) => this.#view(item));
+  }
+
+  hasActive(): boolean { return this.#active.size > 0; }
+  isActive(conversationId: string): boolean { return [...this.#active.values()].some((item) => item.conversationId === conversationId); }
+  assertIdle(conversationId: string): void {
+    if (this.isActive(conversationId)) throw failure("Há uma coordenação em andamento nesta conversa. Aguarde ou cancele.", 409);
+  }
+
+  async create(conversationId: string, input: unknown, localAccess: boolean): Promise<CoordinationView> {
+    this.#requireLocal(localAccess);
+    const body = only(input, ["id", "text", "references", "coordinator", "draft", "confirmExternal"]);
+    const { id, draft } = body;
+    const request = typeof body.text === "string" ? body.text.trim() : "";
+    if (typeof id !== "string" || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)) throw failure("Identificador da coordenação inválido.");
+    if (!request || request.length > 20_000) throw failure("Escreva um pedido de até 20.000 caracteres.");
+    if (draft !== "model" && draft !== "manual") throw failure("Escolha como montar o plano.");
+    if (draft === "model" && body.confirmExternal !== true) throw failure("Confirme o envio do pedido e do contexto ao coordenador.");
+    return this.#once(JSON.stringify(["create", conversationId, id, request]), async () => {
+      const existing = this.store.getCoordination(id);
+      if (existing) {
+        if (existing.conversationId !== conversationId || existing.request !== request) throw failure("Este identificador já pertence a outra coordenação.", 409);
+        return this.#view(existing);
+      }
+      const conversation = this.#conversation(conversationId);
+      if (conversation.space !== "code" || !conversation.projectId) throw failure("Escolha um projeto no espaço Code para coordenar modelos.");
+      this.assertIdle(conversationId);
+      return this.#reserve(id, conversationId, async (active) => {
+        const options = await this.#options();
+        const coordinator = parseParticipant(body.coordinator, options);
+        const { references, context } = await this.deps.context(conversation, body.references, "verify");
+        if (active.stop.signal.aborted) throw failure(cancelledBeforeSend, 409);
+        const at = this.#now();
+        const coordination: Coordination = { id, conversationId, request, references, revision: 1, status: draft === "model" ? "planning" : "draft",
+          plan: basicPlan(request, coordinator), notice: null, createdAt: at, updatedAt: at };
+        if (!this.store.createCoordination(coordination)) throw failure("Esta coordenação já existe. Recarregue a conversa.", 409);
+        this.store.updateConversation({ ...conversation, title: conversation.title === "Nova conversa" ? conversationTitle(request) : conversation.title, updatedAt: at });
+        return draft === "model" ? () => this.#plan(coordination, context, options, active) : null;
+      });
+    });
+  }
+
+  /** Every save is a new revision, which cancels any earlier approval by definition. */
+  async save(conversationId: string, id: string, input: unknown, localAccess: boolean): Promise<CoordinationView> {
+    this.#requireLocal(localAccess);
+    const body = only(input, ["expectedRevision", "plan", "refreshContext"]);
+    if (body.refreshContext !== undefined && typeof body.refreshContext !== "boolean") throw failure("Opção de contexto inválida.");
+    const current = this.#require(conversationId, id);
+    if (current.status !== "draft" && current.status !== "finished") throw failure("Aguarde a etapa atual terminar antes de editar o plano.", 409);
+    if (current.revision !== body.expectedRevision) throw failure("O plano mudou desde a leitura. Revise a versão atual.", 409);
+    this.assertIdle(conversationId);
+    return this.#reserve(id, conversationId, async () => {
+      const plan = parseCoordinationPlan(body.plan, await this.#options());
+      const references = body.refreshContext ? (await this.deps.context(this.#conversation(conversationId), current.references, "refresh")).references : current.references;
+      const next: Coordination = { ...current, plan, references, revision: current.revision + 1, status: "draft", notice: null, updatedAt: this.#now() };
+      if (!this.store.updateCoordination(next, current)) throw failure("O plano mudou durante a edição. Revise a versão atual.", 409);
+      return null;
+    });
+  }
+
+  /** Approving the same revision again returns its run. A revision is never sent twice. */
+  async approve(conversationId: string, id: string, input: unknown, localAccess: boolean): Promise<CoordinationView> {
+    this.#requireLocal(localAccess);
+    const { revision, confirmExternal } = only(input, ["revision", "confirmExternal"]);
+    if (typeof revision !== "number" || !Number.isSafeInteger(revision)) throw failure("Informe a revisão do plano aprovada.");
+    if (confirmExternal !== true) throw failure("Confirme o envio aos participantes antes de executar.");
+    return this.#once(JSON.stringify(["approve", conversationId, id, revision]), async () => {
+      const current = this.#require(conversationId, id);
+      if (this.store.listCoordinationRuns(id).some((run) => run.revision === revision)) return this.#view(current);
+      if (current.revision !== revision) throw failure("A aprovação não corresponde à revisão atual do plano. Revise e aprove novamente.", 409);
+      if (current.status !== "draft") throw failure("Este plano não está aguardando aprovação.", 409);
+      this.assertIdle(conversationId);
+      return this.#reserve(id, conversationId, async (active) => {
+        const plan = parseCoordinationPlan(current.plan, await this.#options());
+        const { references, context } = await this.deps.context(this.#conversation(conversationId), current.references, "verify");
+        if (active.stop.signal.aborted) throw failure(cancelledBeforeSend, 409);
+        const at = this.#now();
+        const running: Coordination = { ...current, status: "running", notice: null, updatedAt: at };
+        const run: CoordinationRun = { id: randomUUID(), coordinationId: id, revision, plan, references, status: "running", report: null, startedAt: at, finishedAt: null,
+          results: plan.subtasks.map((item) => ({ subtaskId: item.id, status: "pending", content: "", error: null, startedAt: null, finishedAt: null })) };
+        if (!this.store.startCoordinationRun(running, run)) throw failure("O plano mudou antes da execução. Nada foi enviado.", 409);
+        active.run = run;
+        return () => this.#run(running, run, requestContext(current.request, context), active);
+      });
+    });
+  }
+
+  /** Cancels everything, or one subtask. Tokens already used by the provider are not refunded. */
+  cancel(conversationId: string, id: string, subtaskId?: unknown): CoordinationView {
+    const current = this.#require(conversationId, id);
+    const active = this.#active.get(id);
+    if (subtaskId === undefined) active?.stop.abort();
+    else {
+      const result = active?.run?.results.find((item) => item.subtaskId === subtaskId);
+      if (active && result?.status === "pending") {
+        this.#finish(result, { status: "cancelled", error: null });
+        this.#flush(active);
+      } else if (result) active?.turns.get(result.subtaskId)?.abort();
+    }
+    return this.#view(current);
+  }
+
+  /** Runs once at startup, before any request. Nothing is sent again by itself. */
+  recoverInterrupted(): void {
+    const at = this.#now();
+    for (const item of this.store.listActiveCoordinations()) {
+      if (item.status === "planning") {
+        this.store.updateCoordination({ ...item, status: "draft", updatedAt: at,
+          notice: "O Eleazar foi reiniciado durante o planejamento. Um plano básico foi mantido para você editar." }, item);
+        continue;
+      }
+      for (const run of this.store.listCoordinationRuns(item.id)) {
+        if (run.status !== "running" && run.status !== "consolidating") continue;
+        for (const result of run.results) {
+          if (result.status === "pending" || result.status === "running") Object.assign(result, { status: "interrupted", finishedAt: at });
+        }
+        run.report = buildReport(run, null, "O Eleazar foi reiniciado antes da consolidação.");
+        run.status = "interrupted";
+        run.finishedAt = at;
+        this.store.saveCoordinationRun(run);
+      }
+      this.store.updateCoordination({ ...item, status: "finished", updatedAt: at,
+        notice: "O Eleazar foi reiniciado durante a execução. As respostas recebidas foram preservadas; prepare uma nova revisão para executar de novo." }, item);
+    }
+  }
+
+  async #plan(coordination: Coordination, context: string, options: readonly GroupCliOption[], active: Active): Promise<void> {
+    const { coordinator } = coordination.plan;
+    let raw = "";
+    const outcome = await this.#turn(active.stop, coordinator, { text: requestContext(coordination.request, context), task: planningTask(options) }, (chunk) => { raw += chunk; });
+    let next: Coordination = { ...coordination, status: "draft", updatedAt: this.#now(),
+      notice: outcome.status === "cancelled" ? "Planejamento cancelado. Edite o plano básico para continuar." : `${outcome.error ?? ""} Edite o plano básico para continuar.`.trim() };
+    if (outcome.status === "done") {
+      try {
+        const { plan, notes } = parsePlannerReply(raw, coordinator, options);
+        next = { ...next, plan, revision: coordination.revision + 1, notice: notes.join(" ") || null };
+      } catch (error) { next.notice = `${error instanceof Error ? error.message : "Plano inválido."} Edite o plano básico para continuar.`; }
+    }
+    this.store.updateCoordination(next, coordination);
+  }
+
+  async #run(coordination: Coordination, run: CoordinationRun, context: string, active: Active): Promise<void> {
+    const resultOf = (id: string) => run.results.find((item) => item.subtaskId === id)!;
+    const inFlight = new Map<string, Promise<void>>();
+    try {
+      for (;;) {
+        let blocked: boolean;
+        do {
+          blocked = false;
+          for (const subtask of run.plan.subtasks) {
+            const result = resultOf(subtask.id);
+            if (result.status !== "pending") continue;
+            if (active.stop.signal.aborted) { this.#finish(result, { status: "cancelled", error: null }); continue; }
+            const dependencies = subtask.dependsOn.map(resultOf);
+            const missing = dependencies.filter((item) => item.status !== "done" && item.status !== "pending" && item.status !== "running");
+            if (missing.length) {
+              this.#finish(result, { status: "blocked", error: `Não iniciada: sem a resposta de ${missing.map((item) => item.subtaskId).join(", ")}.` });
+              blocked = true;
+            } else if (inFlight.size < maxParallel && dependencies.every((item) => item.status === "done")) {
+              const controller = new AbortController();
+              active.turns.set(subtask.id, controller);
+              Object.assign(result, { status: "running", startedAt: this.#now() });
+              inFlight.set(subtask.id, this.#turn(controller, subtask.participant, subtaskTurn(run, subtask, context), (chunk) => {
+                result.content += chunk;
+                this.#progress(active);
+              }, active.stop.signal).then((outcome) => {
+                this.#finish(result, outcome);
+                active.turns.delete(subtask.id);
+                inFlight.delete(subtask.id);
+              }));
+            }
+          }
+        } while (blocked);
+        this.#flush(active);
+        if (!inFlight.size) break;
+        await Promise.race(inFlight.values());
+      }
+      const done = run.results.filter((item) => item.status === "done").length;
+      let raw: string | null = null;
+      let error: string | null = active.stop.signal.aborted ? "Coordenação cancelada antes da consolidação." : null;
+      if (done && !active.stop.signal.aborted) {
+        run.status = "consolidating";
+        this.#flush(active);
+        let answer = "";
+        const outcome = await this.#turn(active.stop, run.plan.coordinator, consolidationTurn(run, coordination.request), (chunk) => { answer += chunk; });
+        if (outcome.status === "done") raw = answer;
+        else error = outcome.status === "cancelled" ? "Consolidação cancelada." : `A consolidação falhou. ${outcome.error ?? ""}`.trim();
+      }
+      run.report = buildReport(run, raw, error);
+      run.status = active.stop.signal.aborted || run.results.every((item) => item.status === "cancelled") ? "cancelled" : !done ? "failed"
+        : done === run.results.length && run.report.source === "model" ? "done" : "partial";
+    } catch (error) {
+      // Only host failures reach this point. Stop every turn before recording what was received.
+      active.stop.abort();
+      await Promise.allSettled(inFlight.values());
+      for (const result of run.results) if (result.status === "pending" || result.status === "running") this.#finish(result, { status: "interrupted", error: null });
+      run.report = buildReport(run, null, "A coordenação parou por uma falha local.");
+      run.status = "interrupted";
+      console.error("Falha na coordenação:", error instanceof Error ? error.message : error);
+    }
+    run.finishedAt = this.#now();
+    this.#flush(active);
+    this.store.updateCoordination({ ...coordination, status: "finished", updatedAt: run.finishedAt }, coordination);
+  }
+
+  /** One isolated turn. It settles on timeout or cancellation even if the transport does not. */
+  async #turn(controller: AbortController, participant: CoordinationParticipant, input: { text: string; task: string }, onText: (chunk: string) => void, parent?: AbortSignal): Promise<Outcome> {
+    const signal = parent ? AbortSignal.any([controller.signal, parent]) : controller.signal;
+    const limit = new AbortController();
+    const current = AbortSignal.any([signal, limit.signal]);
+    const timer = setTimeout(() => limit.abort(timedOut), this.deps.turnTimeoutMs ?? 120_000);
+    timer.unref();
+    let settled = false;
+    let received = false;
+    let endOnAbort!: () => void;
+    const aborted = new Promise<void>((resolve) => { endOnAbort = resolve; });
+    current.addEventListener("abort", endOnAbort, { once: true });
+    try {
+      if (!current.aborted) {
+        await Promise.race([aborted, this.#acp().respond({ ...participant, ...input, signal: current, onText: (chunk) => {
+          if (settled || current.aborted || !chunk) return;
+          received ||= Boolean(chunk.trim());
+          onText(chunk);
+        } })]);
+      }
+    } catch { received = false; }
+    finally {
+      settled = true;
+      clearTimeout(timer);
+      current.removeEventListener("abort", endOnAbort);
+    }
+    if (signal.aborted) return { status: "cancelled", error: null };
+    if (limit.signal.aborted) return { status: "failed", error: "O tempo desta resposta acabou." };
+    return received ? { status: "done", error: null } : { status: "failed", error: "A resposta deste participante não chegou." };
+  }
+
+  #finish(result: CoordinationResult, outcome: Pick<CoordinationResult, "status" | "error">): void {
+    Object.assign(result, { ...outcome, finishedAt: this.#now() });
+  }
+
+  #progress(active: Active): void {
+    if (active.timer) return;
+    active.timer = setTimeout(() => {
+      // The final state is flushed separately, so a failed progress write must not take the host down.
+      try { this.#flush(active); } catch { /* retried by the next change */ }
+    }, progressMs);
+    active.timer.unref();
+  }
+  #flush(active: Active): void {
+    clearTimeout(active.timer);
+    active.timer = undefined;
+    if (active.run) this.store.saveCoordinationRun(active.run);
+  }
+
+  /** Holds the conversation across async checks; the returned job, if any, keeps holding it in the background. */
+  async #reserve(id: string, conversationId: string, prepare: (active: Active) => Promise<(() => Promise<void>) | null>): Promise<CoordinationView> {
+    const active: Active = { conversationId, stop: new AbortController(), turns: new Map() };
+    this.#active.set(id, active);
+    let job: (() => Promise<void>) | null = null;
+    try { job = await prepare(active); }
+    finally { if (!job) this.#active.delete(id); }
+    if (job) {
+      void job().catch((error: unknown) => console.error("Falha ao registrar a coordenação:", error instanceof Error ? error.message : error))
+        .finally(() => { clearTimeout(active.timer); this.#active.delete(id); });
+    }
+    return this.#view(this.#require(conversationId, id));
+  }
+
+  #once(key: string, operation: () => Promise<CoordinationView>): Promise<CoordinationView> {
+    const pending = this.#pending.get(key);
+    if (pending) return pending;
+    const started = operation().finally(() => this.#pending.delete(key));
+    this.#pending.set(key, started);
+    return started;
+  }
+
+  async #options(): Promise<GroupCliOption[]> {
+    return this.#acp().options().catch(() => { throw failure("Não foi possível consultar as sessões ACP. Nada foi enviado.", 409); });
+  }
+  #acp(): GroupAcp {
+    if (!this.deps.groupAcp) throw failure("CLI/ACP indisponível. Nada foi enviado.", 409);
+    return this.deps.groupAcp;
+  }
+  #requireLocal(localAccess: boolean): void {
+    if (!localAccess) throw failure("Use a interface local direta para coordenar modelos.", 403);
+  }
+  #view(coordination: Coordination): CoordinationView { return { ...coordination, runs: this.store.listCoordinationRuns(coordination.id) }; }
+  #conversation(id: string): Conversation {
+    const conversation = this.store.getConversation(id);
+    if (!conversation) throw failure("Conversa não encontrada.", 404);
+    return conversation;
+  }
+  #require(conversationId: string, id: string): Coordination {
+    const coordination = this.store.getCoordination(id);
+    if (!coordination || coordination.conversationId !== conversationId) throw failure("Coordenação não encontrada nesta conversa.", 404);
+    return coordination;
+  }
+  #now(): string { return this.deps.now?.() ?? new Date().toISOString(); }
+}

@@ -61,6 +61,8 @@ Escreva a mensagem e confirme o envio. Uma menção como `@Claude` direciona a r
 
 Não há fallback para as APIs externas nem para o Chat normal. O uso dos CLIs e o login nas outras funções do Eleazar não mudam. Veja os [critérios e limites da validação](docs/chat-em-grupo-cli.md).
 
+Para dividir um pedido de projeto em subtarefas com aprovação e consolidação, use **Code → Coordenar modelos**. Veja [uso e limites](docs/coordenacao-de-modelos.md).
+
 ### Demonstração local
 
 Para experimentar a divisão manual de duas tarefas sem usar modelos reais, inicie o Control Room no PowerShell assim:

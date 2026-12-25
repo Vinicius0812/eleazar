@@ -57,6 +57,11 @@ export function createHttpControlRoomClient(baseUrl = apiBase): ControlRoomClien
     } catch { return false; }
   };
   const conversation = (id: string) => `/conversations/${encodeURIComponent(id)}`;
+  const coordinate = async (id: string, path: string, input: object, direct = true) => {
+    if (direct && !liveGroupIsLocal()) throw new Error("Use o Control Room local direto para coordenar modelos.");
+    return request<import("./contracts.js").CoordinationView>(`${conversation(id)}/coordinations${path}`,
+      { method: "POST", redirect: "error", body: JSON.stringify(input) }, "coordination");
+  };
   const scopeQuery = (projectId?: string, areaId?: string) => projectId ? "?projectId=" + encodeURIComponent(projectId) + (areaId ? "&areaId=" + encodeURIComponent(areaId) : "") : "";
   const areaQuery = (areaId?: string) => areaId ? "?areaId=" + encodeURIComponent(areaId) : "";
   const inArea = (query: string, areaId?: string) => query + (areaId ? "&areaId=" + encodeURIComponent(areaId) : "");
@@ -113,6 +118,13 @@ export function createHttpControlRoomClient(baseUrl = apiBase): ControlRoomClien
       if (!liveGroupIsLocal()) throw new Error("Use o Control Room local direto para enviar aos CLIs.");
       await request(`${conversation(id)}/messages/group`, { method: "POST", redirect: "error",
         body: JSON.stringify({ text, mode: "cli", confirmExternal: true, assignments }) });
+    },
+    listCoordinations(id) { return request(`${conversation(id)}/coordinations`, { cache: "no-store" }); },
+    createCoordination(id, input) { return coordinate(id, "", input); },
+    saveCoordinationPlan(id, coordinationId, input) { return coordinate(id, `/${encodeURIComponent(coordinationId)}/plan`, input); },
+    approveCoordination(id, coordinationId, input) { return coordinate(id, `/${encodeURIComponent(coordinationId)}/approve`, input); },
+    cancelCoordination(id, coordinationId, subtaskId) {
+      return coordinate(id, `/${encodeURIComponent(coordinationId)}/cancel`, { subtaskId }, false);
     },
     async cancelConversation(id, messageId) {
       await request<unknown>(`${conversation(id)}/cancel`, { method: "POST", body: JSON.stringify({ messageId }) });

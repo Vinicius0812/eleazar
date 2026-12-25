@@ -9,6 +9,7 @@ export interface HostMaintenanceOptions {
   restart?: () => void;
   backup?: () => Promise<ControlRoomBackupResult>;
   automaticBackupHours?: number;
+  coordination?: boolean;
 }
 
 function conflict(message: string): Error { return Object.assign(new Error(message), { statusCode: 409 }); }
@@ -31,7 +32,8 @@ export class HostMaintenance {
       protocolVersion: controlRoomProtocolVersion,
       instanceId: this.#instanceId,
       nodeVersion: process.versions.node,
-      capabilities: ["mutations", ...(this.options.restart ? ["restart"] : []), ...(this.options.backup ? ["backup"] : [])],
+      capabilities: ["mutations", ...(this.options.restart ? ["restart"] : []), ...(this.options.backup ? ["backup"] : []),
+        ...(this.options.coordination ? ["coordination"] : [])],
       busy,
       automaticBackupHours: this.options.automaticBackupHours ?? 0
     };

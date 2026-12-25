@@ -17,6 +17,7 @@ import { applyImport, exportBundle, parseBundle, previewImport, type BundleFile,
 import { createZip, readZip } from "../adapters/zip.js";
 import type { CommitSuggestionService } from "./commit-suggestion.js";
 import type { ConversationService } from "../core/conversation-service.js";
+import type { CoordinationService } from "../core/coordination-service.js";
 import { maxMessageBodyBytes } from "../core/conversation-attachments.js";
 import { resolveProposalChatReferences } from "./chat-references.js";
 import { getProjectBrief, saveProjectBrief } from "../core/project-brief.js";
@@ -35,7 +36,7 @@ const uiOrigins = new Set([
 ]);
 
 /** A small, local JSON API intended for the future React Control Room UI. */
-export function createControlRoomServer(service: ControlRoomService, executor?: ControlRoomTaskExecutor, providers?: ProviderStatusService, actions?: OutboundActionService, pullRequests?: PullRequestService, explorer: TaskFileExplorer = new TaskFileExplorer(service), terminals?: ProjectTerminals, suggestions?: CommitSuggestionService, conversations?: ConversationService, host = new HostMaintenance()): Server {
+export function createControlRoomServer(service: ControlRoomService, executor?: ControlRoomTaskExecutor, providers?: ProviderStatusService, actions?: OutboundActionService, pullRequests?: PullRequestService, explorer: TaskFileExplorer = new TaskFileExplorer(service), terminals?: ProjectTerminals, suggestions?: CommitSuggestionService, conversations?: ConversationService, host = new HostMaintenance(), coordinations?: CoordinationService): Server {
   const areas = new ProjectAreas(service);
   const projectGit = new ProjectGit(service.store, explorer, suggestions, areas);
   return createServer(async (request, response) => {
@@ -72,7 +73,8 @@ export function createControlRoomServer(service: ControlRoomService, executor?: 
         return json(response, 202, { restarting: true });
       }
       await host.request(async () => {
-        if (await routeConversations(conversations, executor, service, explorer, request, response)) return;
+        if (await routeCoordinations(coordinations, request, response)) return;
+        if (await routeConversations(conversations, executor, service, explorer, request, response, coordinations)) return;
         await route(service, executor, providers, actions, pullRequests, explorer, terminals, request, response, projectGit, suggestions);
       });
     } catch (error) {
@@ -614,11 +616,30 @@ function conversationSpace(value: unknown): ConversationSpace {
   throw Object.assign(new Error("Espaço de conversa inválido."), { statusCode: 400 });
 }
 
+/** Multi-agent plans of a conversation. Anything that may reach a provider requires the direct local UI. */
+async function routeCoordinations(coordinations: CoordinationService | undefined, request: IncomingMessage, response: ServerResponse): Promise<boolean> {
+  const { pathname } = new URL(request.url ?? "/", "http://127.0.0.1");
+  const match = /^\/api\/control-room\/conversations\/([^/]+)\/coordinations(?:\/([^/]+)\/(plan|approve|cancel))?$/.exec(pathname);
+  if (!match?.[1]) return false;
+  if (!coordinations) throw Object.assign(new Error("Coordenação de modelos não configurada neste host local."), { statusCode: 404 });
+  const conversationId = decodeURIComponent(match[1]);
+  const id = match[2] === undefined ? undefined : decodeURIComponent(match[2]);
+  if (request.method === "GET" && id === undefined) { json(response, 200, coordinations.list(conversationId)); return true; }
+  if (request.method !== "POST") { json(response, 404, { error: "Rota nao encontrada." }); return true; }
+  const body = await readBody(request, 300_000);
+  const direct = isDirectGroupUi(request);
+  if (id === undefined) json(response, 202, await coordinations.create(conversationId, body, direct));
+  else if (match[3] === "plan") json(response, 200, await coordinations.save(conversationId, id, body, direct));
+  else if (match[3] === "approve") json(response, 202, await coordinations.approve(conversationId, id, body, direct));
+  else json(response, 200, coordinations.cancel(conversationId, id, body.subtaskId));
+  return true;
+}
+
 /**
  * The main chat: conversations, messages (chat or coordinator), the replayable event stream and
  * the proposal cards. Returns false for any other path so the regular routes handle it.
  */
-async function routeConversations(conversations: ConversationService | undefined, executor: ControlRoomTaskExecutor | undefined, service: ControlRoomService, explorer: TaskFileExplorer, request: IncomingMessage, response: ServerResponse): Promise<boolean> {
+async function routeConversations(conversations: ConversationService | undefined, executor: ControlRoomTaskExecutor | undefined, service: ControlRoomService, explorer: TaskFileExplorer, request: IncomingMessage, response: ServerResponse, coordinations?: CoordinationService): Promise<boolean> {
   const url = new URL(request.url ?? "/", "http://127.0.0.1");
   if (!url.pathname.startsWith("/api/control-room/conversations") && !url.pathname.startsWith("/api/control-room/conversation-spaces/")) return false;
   const method = request.method ?? "GET";
@@ -687,7 +708,7 @@ async function routeConversations(conversations: ConversationService | undefined
     json(response, 200, conversations.get(id));
     return true;
   }
-  if (action === "delete") { conversations.delete(id); json(response, 200, { deleted: id }); return true; }
+  if (action === "delete") { coordinations?.assertIdle(id); conversations.delete(id); json(response, 200, { deleted: id }); return true; }
   if (match[3]) { json(response, 202, await conversations.redirectInput(id, decodeURIComponent(match[3]))); return true; }
   const proposalId = decodeURIComponent(match[4] ?? "");
   if (match[5] === "dismiss") { json(response, 200, conversations.updateProposal(id, proposalId, { status: "dismissed" })); return true; }

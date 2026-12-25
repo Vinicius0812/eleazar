@@ -1,0 +1,18 @@
+.coordination-list, .coordination-editor, .coordination-run, .coordination-run > section { display: grid; gap: 12px; min-width: 0; }
+.coordination-card { min-width: 0; overflow-wrap: anywhere; }
+.coordination-card :is(h3, h4) { margin: 0; color: var(--text-strong); font-size: var(--type-support); }
+.coordination-run ul { margin: 0; padding-inline-start: 18px; font-size: var(--type-support); }
+.coordination-run summary { cursor: pointer; font-weight: 600; }
+.coordination-editor > ol { display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; }
+.coordination-editor fieldset {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: 8px;
+  min-width: 0; margin: 0; padding: 10px; border: 1px solid var(--border-strong); border-radius: 12px; background: var(--surface);
+}
+.coordination-editor label:not(.chat-area-context) { display: grid; gap: 4px; min-width: 0; font-size: var(--type-meta); color: var(--text); }
+.coordination-editor :is(select, textarea, input:not([type="checkbox"])) {
+  width: 100%; min-width: 0; padding: 6px; font: inherit; font-size: var(--type-support); color: var(--text-strong);
+  border: 1px solid var(--border-strong); border-radius: var(--control-radius); background: var(--surface);
+}
+.coordination-dependencies { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; font-size: var(--type-meta); }
+.coordination-editor .coordination-dependencies label { display: inline-flex; align-items: center; }
+.coordination-dependencies button { margin-inline-start: auto; }

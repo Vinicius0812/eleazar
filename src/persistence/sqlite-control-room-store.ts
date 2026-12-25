@@ -30,6 +30,7 @@ import type { ProjectBrief } from "../core/project-brief.js";
 import type { StoredProjectArea } from "../core/project-area.js";
 import type { Conversation, ConversationEvent, ConversationEventKind, ConversationMessage, ConversationSpace, ConversationSpaceSettings, ConversationStore, TaskProposal } from "../core/conversations.js";
 import type { ConversationImage, ImageMime } from "../core/conversation-attachments.js";
+import type { Coordination, CoordinationRun, CoordinationStatus, CoordinationStore } from "../core/coordination.js";
 import { prunePrivateImages, readPrivateImage, removePrivateImage, writePrivateImage } from "./private-image-files.js";
 
 /** Operator choices of an existing database, read without migrating or writing to it. */
@@ -43,7 +44,7 @@ export function readProviderPreferences(databasePath: string): Map<string, Provi
 }
 
 /** SQLite persistence for the local Control Room. Database paths normally live under .eleazar/. */
-export class SqliteControlRoomStore implements ControlRoomStore, ConversationStore {
+export class SqliteControlRoomStore implements ControlRoomStore, ConversationStore, CoordinationStore {
   readonly #db: Database.Database;
   #closed = false;
 
@@ -725,6 +726,14 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
     this.#db.exec(`CREATE TABLE IF NOT EXISTS area_autonomy_settings (
       area_id TEXT PRIMARY KEY REFERENCES project_areas(id) ON DELETE CASCADE,
       policy_json TEXT NOT NULL)`);
+    // Deleted with their conversation. One run per revision is also a guard against a repeated approval.
+    this.#db.exec(`CREATE TABLE IF NOT EXISTS coordinations (
+      id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+      revision INTEGER NOT NULL, status TEXT NOT NULL, data_json TEXT NOT NULL, created_at TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS coordinations_by_conversation ON coordinations(conversation_id, created_at);
+      CREATE TABLE IF NOT EXISTS coordination_runs (
+      id TEXT PRIMARY KEY, coordination_id TEXT NOT NULL REFERENCES coordinations(id) ON DELETE CASCADE,
+      revision INTEGER NOT NULL, data_json TEXT NOT NULL, UNIQUE (coordination_id, revision))`);
     // Never clear the area on a conversation; a missing binding must fail closed.
     this.#addColumnIfMissing("conversations", "area_id", "TEXT");
     this.#addColumnIfMissing("conversation_messages", "model", "TEXT");
@@ -928,6 +937,42 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
   }
   failStreamingConversationMessages(reason: string, at: string): number {
     return this.#db.prepare("UPDATE conversation_messages SET status = 'failed', error = ?, updated_at = ? WHERE status = 'streaming'").run(reason, at).changes;
+  }
+
+  createCoordination(item: Coordination): boolean {
+    return this.#db.prepare(`INSERT INTO coordinations (id, conversation_id, revision, status, data_json, created_at)
+      VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`)
+      .run(item.id, item.conversationId, item.revision, item.status, JSON.stringify(item), item.createdAt).changes === 1;
+  }
+  getCoordination(id: string): Coordination | null {
+    return this.#documents<Coordination>("SELECT data_json FROM coordinations WHERE id = ?", id)[0] ?? null;
+  }
+  listCoordinations(conversationId: string): Coordination[] {
+    return this.#documents("SELECT data_json FROM coordinations WHERE conversation_id = ? ORDER BY created_at, rowid", conversationId);
+  }
+  listActiveCoordinations(): Coordination[] {
+    return this.#documents("SELECT data_json FROM coordinations WHERE status IN ('planning', 'running') ORDER BY created_at, rowid");
+  }
+  updateCoordination(item: Coordination, expected: { revision: number; status: CoordinationStatus }): boolean {
+    return this.#db.prepare("UPDATE coordinations SET revision = ?, status = ?, data_json = ? WHERE id = ? AND revision = ? AND status = ?")
+      .run(item.revision, item.status, JSON.stringify(item), item.id, expected.revision, expected.status).changes === 1;
+  }
+  startCoordinationRun(item: Coordination, run: CoordinationRun): boolean {
+    return this.#db.transaction(() => {
+      if (!this.updateCoordination(item, { revision: run.revision, status: "draft" })) return false;
+      this.#db.prepare("INSERT INTO coordination_runs (id, coordination_id, revision, data_json) VALUES (?, ?, ?, ?)")
+        .run(run.id, run.coordinationId, run.revision, JSON.stringify(run));
+      return true;
+    }).immediate();
+  }
+  saveCoordinationRun(run: CoordinationRun): void {
+    this.#db.prepare("UPDATE coordination_runs SET data_json = ? WHERE id = ?").run(JSON.stringify(run), run.id);
+  }
+  listCoordinationRuns(coordinationId: string): CoordinationRun[] {
+    return this.#documents("SELECT data_json FROM coordination_runs WHERE coordination_id = ? ORDER BY revision DESC", coordinationId);
+  }
+  #documents<T>(sql: string, ...values: string[]): T[] {
+    return (this.#db.prepare(sql).all(...values) as Array<{ data_json: string }>).map((row) => JSON.parse(row.data_json) as T);
   }
 
   #addColumnIfMissing(table: "projects" | "tasks" | "executions" | "task_transitions" | "provider_settings" | "conversations" | "conversation_messages", column: string, definition: string): void {

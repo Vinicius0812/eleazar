@@ -283,7 +283,7 @@ function checkProposal(item: unknown, catalog: CoordinatorCatalog): Omit<TaskPro
 }
 
 /** The first JSON object of the answer: a ```json fence, or the outermost braces. */
-function extractJson(raw: string): unknown {
+export function extractJson(raw: string): unknown {
   const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(raw)?.[1];
   const candidates = [fenced, raw.slice(raw.indexOf("{"), raw.lastIndexOf("}") + 1)].filter((item): item is string => Boolean(item?.trim()));
   for (const candidate of candidates) {
