@@ -100,16 +100,17 @@ it("fails closed when the demo is absent and isolates an error from its peer", a
   try {
     const disabled = new ConversationService(db, agent, deps);
     const chat = disabled.create({ space: "chat" });
-    expect(disabled.groupChatOptions()).toMatchObject({ demo: false, live: false, providers: [], cli: { state: "blocked" } });
-    expect(disabled.groupChatOptions().cli.providers.map(({ id }) => id)).toEqual(["claude", "codex", "antigravity"]);
-    expect(() => disabled.sendGroup(chat.id, { ...input, mode: "cli" }, true)).toThrow(/Nenhuma tarefa foi enviada/);
-    expect(() => disabled.sendGroup(chat.id, input)).toThrow(/não está habilitado/);
+    const options = await disabled.groupChatOptions();
+    expect(options).toMatchObject({ demo: false, live: false, providers: [], cli: { state: "blocked" } });
+    expect(options.cli.providers.map(({ id }) => id)).toEqual(["claude", "codex", "antigravity"]);
+    await expect(disabled.sendGroup(chat.id, { ...input, mode: "cli" }, true)).rejects.toThrow(/Nenhuma tarefa foi enviada/);
+    await expect(disabled.sendGroup(chat.id, input)).rejects.toThrow(/não está habilitado/);
     expect(disabled.get(chat.id).messages).toEqual([]);
     const enabled = new ConversationService(db, agent, { ...deps, groupDemo: {
       claude: async () => { throw new Error("dados internos"); },
       codex: async ({ onText }) => onText("ok")
     } });
-    enabled.sendGroup(chat.id, input);
+    await enabled.sendGroup(chat.id, input);
     await vi.waitFor(() => expect(enabled.isActive(chat.id)).toBe(false));
     expect(enabled.get(chat.id).messages.slice(1)).toMatchObject([
       { provider: "claude-demo", status: "failed", error: "A resposta deste participante não chegou." },
@@ -120,7 +121,7 @@ it("fails closed when the demo is absent and isolates an error from its peer", a
       codex: async ({ onText }) => onText("continua")
     } });
     const second = timeout.create({ space: "chat" });
-    timeout.sendGroup(second.id, input);
+    await timeout.sendGroup(second.id, input);
     await vi.waitFor(() => expect(timeout.isActive(second.id)).toBe(false));
     expect(timeout.get(second.id).messages.slice(1)).toMatchObject([
       { provider: "claude-demo", status: "failed", error: "O tempo desta resposta acabou." },

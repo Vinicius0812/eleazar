@@ -99,12 +99,20 @@ export function createHttpControlRoomClient(baseUrl = apiBase): ControlRoomClien
     conversationImageUrl(id, imageId) { return `${baseUrl}${conversation(id)}/images/${encodeURIComponent(imageId)}`; },
     async getGroupChatOptions() {
       const options = await request<import("./contracts.js").GroupChatOptions>("/conversation-spaces/group-chat");
-      return { ...options, live: options.live && liveGroupIsLocal() };
+      if (liveGroupIsLocal()) return options;
+      return { ...options, live: false, ...(options.cli ? { cli: { state: "blocked" as const,
+        providers: options.cli.providers.map(({ id, label }) => ({ id, label, available: false, reason: "Use o Control Room local direto." })) } } : {}) };
     },
     async sendGroupMessage(id, text, assignments, confirmation) {
       if (confirmation && !liveGroupIsLocal()) throw new Error("Use o Control Room local direto para enviar às APIs.");
       await request(`${conversation(id)}/messages/group`, { method: "POST", redirect: "error",
         body: JSON.stringify({ text, assignments, ...(confirmation ?? { mode: "demo" }) }) });
+    },
+    async sendGroupCliMessage(id, text, assignments, confirmation) {
+      if (confirmation?.confirmExternal !== true) throw new Error("Confirme o envio aos CLIs.");
+      if (!liveGroupIsLocal()) throw new Error("Use o Control Room local direto para enviar aos CLIs.");
+      await request(`${conversation(id)}/messages/group`, { method: "POST", redirect: "error",
+        body: JSON.stringify({ text, mode: "cli", confirmExternal: true, assignments }) });
     },
     async cancelConversation(id, messageId) {
       await request<unknown>(`${conversation(id)}/cancel`, { method: "POST", body: JSON.stringify({ messageId }) });

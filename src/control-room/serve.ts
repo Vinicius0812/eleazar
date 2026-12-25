@@ -15,6 +15,7 @@ import { ProjectTerminals } from "./project-terminal.js";
 import { CommitSuggestionService } from "./commit-suggestion.js";
 import { createConversationService } from "./conversations.js";
 import { configureGroupApis } from "../adapters/group-chat-http.js";
+import { createGroupAcp } from "../adapters/group-acp.js";
 import { groupChatDemo } from "./group-chat-demo.js";
 import { AcpConversationAgent } from "../adapters/acp-conversation-agent.js";
 import { createControlRoomBackup } from "../persistence/control-room-backup.js";
@@ -49,7 +50,9 @@ orchestrator.router.useQuota((provider) => providers.quotaSignal(provider));
 const terminals = new ProjectTerminals(service);
 // The main chat and its coordinator run on the Claude account the operator already connected, never with write tools.
 const conversations = createConversationService(store, service, orchestrator.registry,
-  new AcpConversationAgent(() => orchestrator.registry.get("claude")?.adapter, () => orchestrator.registry.preferences("claude").defaultModel), executor, process.env.ELEAZAR_GROUP_CHAT_DEMO === "1" ? groupChatDemo : undefined, groupLive);
+  new AcpConversationAgent(() => orchestrator.registry.get("claude")?.adapter, () => orchestrator.registry.preferences("claude").defaultModel),
+  executor, process.env.ELEAZAR_GROUP_CHAT_DEMO === "1" ? groupChatDemo : undefined, groupLive,
+  createGroupAcp(id => orchestrator.registry.preferences(id)));
 const automaticBackupHours = Number(process.env.ELEAZAR_CONTROL_ROOM_BACKUP_HOURS ?? "0");
 if (!Number.isInteger(automaticBackupHours) || automaticBackupHours < 0 || automaticBackupHours > 168) {
   throw new Error("ELEAZAR_CONTROL_ROOM_BACKUP_HOURS deve ser um número inteiro entre 0 e 168.");

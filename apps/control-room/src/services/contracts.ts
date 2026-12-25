@@ -176,14 +176,17 @@ export interface ConversationSendContext extends OperationChoice {
 }
 export interface TaskProposal { areaId?: string; id: string; projectId: string; targetDirectoryId: string; directoryIds: string[]; title: string; prompt: string; agent: string; status: "proposed" | "executed" | "dismissed"; taskId: string | null; attachments?: ConversationAttachment[]; references?: import("./chat-reference-types.js").ChatReference[]; }
 export interface ConversationMessage { id: string; conversationId: string; role: "user" | "assistant"; mode: ConversationMode; kind: "text" | "proposals" | "redirect"; content: string; proposals: TaskProposal[]; status: "streaming" | "done" | "failed" | "cancelled"; error: string | null; createdAt: string; updatedAt: string; attachments?: ConversationAttachment[]; references?: import("./chat-reference-types.js").ChatReference[]; briefSourceTaskIds?: string[]; model?: string; provider?: string; usage?: TokenUsage; }
-export type GroupChatMode = "demo" | "live";
+export type GroupChatMode = "demo" | "live" | "cli";
 export type GroupProvider = "claude" | "codex";
+export type GroupCliProvider = "claude" | "codex" | "antigravity";
 export interface GroupAssignment { provider: GroupProvider; task: string; }
+export interface GroupCliAssignment { provider: GroupCliProvider; task: string; model: string; }
+export interface GroupCliProviderOption { id: GroupCliProvider; label: string; reason?: string; available?: boolean; models?: Array<{ id: string; name: string }>; }
 export interface GroupChatOptions {
   demo: boolean;
   live: boolean;
   providers: Array<{ id: GroupProvider; label: string }>;
-  cli?: { state: "blocked"; providers: ReadonlyArray<{ id: string; label: string; reason: string }> };
+  cli?: { state: "available" | "blocked"; providers: ReadonlyArray<GroupCliProviderOption> };
 }
 export interface ConversationDetail { conversation: Conversation; messages: ConversationMessage[]; active: boolean; lastEventId: string | null; }
 export interface ConversationEvent { conversationId: string; sequence: number; id: string; kind: "message" | "chunk" | "updated"; payload: { message?: ConversationMessage; messageId?: string; text?: string }; createdAt: string; }
@@ -214,6 +217,7 @@ export interface ControlRoomClient {
   streamConversationEvents(conversationId: string, options: ConversationStreamOptions): Promise<void>;
   getGroupChatOptions?(): Promise<GroupChatOptions>;
   sendGroupMessage?(conversationId: string, text: string, assignments: GroupAssignment[], confirmation?: { mode: "live"; confirmExternal: true }): Promise<void>;
+  sendGroupCliMessage?(conversationId: string, text: string, assignments: GroupCliAssignment[], confirmation: { confirmExternal: true }): Promise<void>;
   cancelConversation(conversationId: string, messageId?: string): Promise<void>;
   deleteConversation(conversationId: string): Promise<void>;
   /** Sends the request behind a redirect card to the coordinator, with the conversation as context. */

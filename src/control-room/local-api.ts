@@ -632,7 +632,7 @@ async function routeConversations(conversations: ConversationService | undefined
     return true;
   }
   if (method === "GET" && url.pathname === "/api/control-room/conversation-spaces/group-chat") {
-    json(response, 200, conversations.groupChatOptions(isDirectGroupUi(request)));
+    json(response, 200, await conversations.groupChatOptions(isDirectGroupUi(request)));
     return true;
   }
   const spaceSettings = /^\/api\/control-room\/conversation-spaces\/([^/]+)\/settings$/.exec(url.pathname);
@@ -673,7 +673,7 @@ async function routeConversations(conversations: ConversationService | undefined
   if (method === "GET" && action === "events") { streamConversationEvents(conversations, id, request, response); return true; }
   if (method !== "POST") { json(response, 404, { error: "Rota nao encontrada." }); return true; }
   const body = await readBody(request, action === "messages/context" ? maxMessageBodyBytes : action === "messages/group" ? 150_000 : undefined);
-  if (action === "messages/group") { json(response, 202, conversations.sendGroup(id, body, isDirectGroupUi(request))); return true; }
+  if (action === "messages/group") { json(response, 202, await conversations.sendGroup(id, body, isDirectGroupUi(request))); return true; }
   if (action === "messages" || action === "messages/context") {
     const mode = body.mode === undefined ? conversations.defaultMode(id) : body.mode;
     if (!conversationModes.includes(mode as ConversationMode)) throw new Error("Modo de conversa invalido.");

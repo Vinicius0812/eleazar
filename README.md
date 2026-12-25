@@ -55,7 +55,9 @@ npm run control-room
 
 ## Chat em grupo
 
-A integração principal do grupo deve usar as contas que o usuário já conectou aos CLIs, via ACP quando compatível, sem pedir chaves de API. A aba **Chat → Chat em grupo (CLI/ACP)** mostra o estado dessa integração. O modo permanece fechado para envios até termos dois provedores com uma sessão de texto validada, sem acesso a arquivos, ferramentas, plugins ou histórico do projeto. Estar conectado no CLI não libera o grupo.
+Na interface local direta, escolha **Chat → Chat em grupo (CLI/ACP)**. Selecione de um a três participantes com pares distintos de provedor e modelo. Você pode comparar dois modelos da mesma conta. O painel mostra os modelos anunciados e os motivos de bloqueio. Cada CLI precisa de uma sessão oficial autenticada com isolamento de ferramentas.
+
+Escreva a mensagem e confirme o envio. Uma menção como `@Claude` direciona a rodada aos modelos selecionados daquele provedor. Sem menções, todos os selecionados participam. Cada destino recebe a mensagem comum, sua atribuição e até 12 mensagens anteriores do grupo CLI, que podem incluir atribuições e respostas de outros participantes. Há consumo das assinaturas. É possível cancelar as respostas separadamente.
 
 Não há fallback para as APIs externas nem para o Chat normal. O uso dos CLIs e o login nas outras funções do Eleazar não mudam. Veja os [critérios e limites da validação](docs/chat-em-grupo-cli.md).
 

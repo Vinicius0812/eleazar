@@ -12,6 +12,25 @@
 .chat-group-cli-status > summary > span { color: var(--text-muted); margin-inline-start: 5px; font-weight: 400; }
 .chat-group-cli-status > :is(p, ul) { margin: 6px 0 0; }
 .chat-group-cli-status > ul { padding-inline-start: 18px; }
+.chat-page .chat-composer:has(.chat-group-cli) { max-height: 65dvh; overflow-y: auto; }
+.chat-page .chat-composer-footer:has(> button[aria-pressed].secondary) { flex-wrap: wrap; }
+.chat-group-assignments.chat-group-cli {
+  min-inline-size: 0; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: 10px;
+}
+.chat-group-cli > :is(p, ul, button) { grid-column: 1 / -1; margin: 0; overflow-wrap: anywhere; }
+.chat-group-cli > ul { padding-inline-start: 18px; color: var(--text-muted); font-size: var(--type-meta); }
+.chat-group-cli > ul:empty { display: none; }
+.chat-group-cli > button { justify-self: start; }
+.chat-group-participant {
+  display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 8px;
+  min-width: 0; padding: 10px; background: var(--surface); border: 1px solid var(--border-strong); border-radius: 12px;
+}
+.chat-group-participant label { display: grid; gap: 4px; min-width: 0; font-size: var(--type-meta); color: var(--text); }
+.chat-page .chat-group-participant :is(select, textarea) {
+  width: 100%; min-width: 0; padding: 6px; font-size: var(--type-support); color: var(--text-strong);
+  border: 1px solid var(--border-strong); border-radius: var(--control-radius); background: var(--surface); text-overflow: ellipsis;
+}
+.chat-group-participant button { justify-self: end; }
 /* Project of the conversation: a chip next to the references button. */
 .chat-project-chip { max-width: min(100%, 260px); }
 .chat-project-chip .select-trigger, .chat-project-chip.is-locked { max-width: 100%; }

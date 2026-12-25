@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import { ChatPage } from "./ChatPage.js";
@@ -79,6 +79,108 @@ it("confirms the exact live draft on each send, labels APIs distinctly, and keep
   ], { mode: "live", confirmExternal: true }));
   expect(consent).not.toBeChecked();
   expect(client.sendConversationMessage).not.toHaveBeenCalled();
+});
+
+const cliOptions = { demo: true, live: false, providers: [{ id: "claude", label: "Claude" }, { id: "codex", label: "Codex" }], cli: {
+  state: "available", providers: [
+    { id: "claude", label: "Claude", available: true, models: [{ id: "haiku", name: "Haiku" }] },
+    { id: "codex", label: "Codex", available: true, models: [{ id: "gpt", name: "GPT" }] },
+    { id: "antigravity", label: "Antigravity", available: false, reason: "Sem login." }
+  ] } } as const;
+
+it("sends CLI assignments only after consent, a announced model, and honors mentions", async () => {
+  const client = display({ getGroupChatOptions: async () => cliOptions as never, sendGroupCliMessage: vi.fn(async () => undefined) });
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Chat em grupo (CLI/ACP)" }));
+  expect(screen.getByText(/Sem login/)).toBeVisible();
+  await user.type(screen.getByRole("textbox", { name: "Mensagem" }), "@Codex revise os testes");
+  const consent = screen.getByRole("checkbox", { name: /confirmo o envio/i });
+  expect(consent).toBeDisabled();
+  await user.selectOptions(screen.getByRole("combobox", { name: "Provedor do participante 1" }), "codex");
+  await user.selectOptions(screen.getByRole("combobox", { name: "Modelo do participante 1" }), "gpt");
+  expect(screen.getByRole("button", { name: "Enviar" })).toBeDisabled();
+  expect(consent).toHaveAccessibleName(/até 12 mensagens anteriores de CLI/);
+  await user.click(consent);
+  await user.click(screen.getByRole("button", { name: "Enviar" }));
+  await waitFor(() => expect(client.sendGroupCliMessage).toHaveBeenCalledExactlyOnceWith("group", "@Codex revise os testes", [
+    { provider: "codex", task: "revise os testes", model: "gpt" }
+  ], { confirmExternal: true }));
+  expect(client.sendGroupMessage).not.toHaveBeenCalled();
+  expect(client.sendConversationMessage).not.toHaveBeenCalled();
+});
+
+const twoClaude = { ...cliOptions, cli: { state: "available", providers: [
+  { id: "claude", label: "Claude", available: true, models: [{ id: "haiku", name: "Haiku" }, { id: "sonnet", name: "Sonnet" }] },
+  { id: "codex", label: "Codex", available: true, models: [{ id: "gpt", name: "GPT" }] }
+] } } as const;
+
+it("sends two distinct Claude models with per-participant tasks, rejects duplicates, and mentions select both", async () => {
+  const client = display({ getGroupChatOptions: async () => twoClaude as never, sendGroupCliMessage: vi.fn(async () => undefined) });
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Chat em grupo (CLI/ACP)" }));
+  await user.type(screen.getByRole("textbox", { name: "Mensagem" }), "@Claude compare as abordagens");
+  await user.selectOptions(screen.getByRole("combobox", { name: "Provedor do participante 1" }), "claude");
+  await user.selectOptions(screen.getByRole("combobox", { name: "Modelo do participante 1" }), "haiku");
+  await user.type(screen.getByRole("textbox", { name: "Tarefa do participante 1" }), "Resuma");
+  await user.click(screen.getByRole("button", { name: "Adicionar participante" }));
+  await user.selectOptions(screen.getByRole("combobox", { name: "Provedor do participante 2" }), "claude");
+  await user.selectOptions(screen.getByRole("combobox", { name: "Modelo do participante 2" }), "haiku");
+  expect(screen.getByRole("alert")).toHaveTextContent(/uma vez/);
+  expect(screen.getByRole("checkbox", { name: /confirmo o envio/i })).toBeDisabled();
+  await user.selectOptions(screen.getByRole("combobox", { name: "Modelo do participante 2" }), "sonnet");
+  await user.click(screen.getByRole("button", { name: "Adicionar participante" }));
+  await user.selectOptions(screen.getByRole("combobox", { name: "Provedor do participante 3" }), "codex");
+  await user.selectOptions(screen.getByRole("combobox", { name: "Modelo do participante 3" }), "gpt");
+  expect(screen.queryByRole("button", { name: "Adicionar participante" })).toBeNull();
+  await user.click(screen.getByRole("checkbox", { name: /confirmo o envio/i }));
+  await user.click(screen.getByRole("button", { name: "Enviar" }));
+  await waitFor(() => expect(client.sendGroupCliMessage).toHaveBeenCalledExactlyOnceWith("group", "@Claude compare as abordagens", [
+    { provider: "claude", model: "haiku", task: "Resuma" },
+    { provider: "claude", model: "sonnet", task: "compare as abordagens" }
+  ], { confirmExternal: true }));
+});
+
+it("requires all mentioned providers and keeps long messages out of the task field", async () => {
+  const client = display({ getGroupChatOptions: async () => cliOptions as never, sendGroupCliMessage: vi.fn(async () => undefined) });
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Chat em grupo (CLI/ACP)" }));
+  await user.selectOptions(screen.getByRole("combobox", { name: "Provedor do participante 1" }), "claude");
+  await user.selectOptions(screen.getByRole("combobox", { name: "Modelo do participante 1" }), "haiku");
+  const message = screen.getByRole("textbox", { name: "Mensagem" });
+  const consent = screen.getByRole("checkbox", { name: /confirmo o envio/i });
+  fireEvent.change(message, { target: { value: "@Claude @Codex comparem" } });
+  expect(consent).toBeDisabled();
+  expect(screen.getByText(/para cada provedor mencionado/)).toBeVisible();
+  const long = "a".repeat(2_001);
+  fireEvent.change(message, { target: { value: long } });
+  await user.click(consent);
+  await user.click(screen.getByRole("button", { name: "Enviar" }));
+  await waitFor(() => expect(client.sendGroupCliMessage).toHaveBeenCalledExactlyOnceWith("group", long, [
+    { provider: "claude", model: "haiku", task: "Responda à mensagem atual." }
+  ], { confirmExternal: true }));
+});
+
+it("labels each CLI reply with its model and cancels the chosen reply", async () => {
+  const cliReply = { ...reply, provider: "claude-cli" };
+  const client = display({ getGroupChatOptions: async () => twoClaude as never, sendGroupCliMessage: vi.fn(async () => undefined),
+    getConversation: async () => ({ conversation, active: true, lastEventId: null, messages: [
+      { ...cliReply, model: "haiku" }, { ...cliReply, id: "reply-2", model: "sonnet" }
+    ] }) });
+  const user = userEvent.setup();
+  expect(await screen.findByText("Claude (CLI · haiku)")).toBeInTheDocument();
+  expect(screen.getByText("Claude (CLI · sonnet)")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Parar resposta de Claude (sonnet)" }));
+  expect(client.cancelConversation).toHaveBeenCalledExactlyOnceWith("group", "reply-2");
+});
+
+it("blocks CLI sends that mention an unavailable provider", async () => {
+  const client = display({ getGroupChatOptions: async () => cliOptions as never, sendGroupCliMessage: vi.fn(async () => undefined) });
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Chat em grupo (CLI/ACP)" }));
+  await user.type(screen.getByRole("textbox", { name: "Mensagem" }), "@Antigravity olhe isto");
+  expect(screen.getByRole("alert")).toHaveTextContent(/indisponível/);
+  expect(screen.getByRole("checkbox", { name: /confirmo o envio/i })).toBeDisabled();
+  expect(client.sendGroupCliMessage).not.toHaveBeenCalled();
 });
 
 it("shows CLI readiness without enabling a group send or requiring API keys", async () => {

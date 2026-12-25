@@ -237,6 +237,23 @@ describe("HTTP Control Room client", () => {
   });
 });
 
+it("requires local access and explicit consent for a CLI group turn", async () => {
+  vi.stubGlobal("window", { location: new URL("http://127.0.0.1:5173") });
+  const fetch = vi.fn(async () => Response.json({ cli: { state: "available", providers: [] } }));
+  stubApi(fetch);
+  const api = createHttpControlRoomClient("http://127.0.0.1:4317/api/control-room");
+  const remote = createHttpControlRoomClient("https://public.example/api/control-room");
+  const assignments = [{ provider: "claude" as const, task: "Resuma", model: "haiku" }];
+  await expect(remote.getGroupChatOptions!()).resolves.toMatchObject({ cli: { state: "blocked" } });
+  await expect(remote.sendGroupCliMessage!("group", "texto", assignments, { confirmExternal: true })).rejects.toThrow(/local direto/);
+  await expect(api.sendGroupCliMessage!("group", "texto", assignments, undefined as never)).rejects.toThrow(/Confirme/);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  await api.sendGroupCliMessage!("group", "texto", assignments, { confirmExternal: true });
+  expect(fetch).toHaveBeenLastCalledWith(expect.stringContaining("/conversations/group/messages/group"), expect.objectContaining({
+    method: "POST", redirect: "error", body: JSON.stringify({ text: "texto", mode: "cli", confirmExternal: true, assignments })
+  }));
+});
+
 it("never forwards live assignments to a remote Control Room address", async () => {
   const fetchMock = vi.fn(async () => Response.json({ live: true, demo: false, providers: [] }));
   vi.stubGlobal("fetch", fetchMock);

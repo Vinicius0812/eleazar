@@ -1,19 +1,51 @@
+import type { ConversationMessage } from "./conversations.js";
+
 export const groupProviders = [{ id: "claude", label: "Claude" }, { id: "codex", label: "Codex" }] as const;
-// This describes the build, not the local account or the installed CLI version.
-// A connected account must never be treated as proof of a text-only capability.
-export const groupCliReadiness = {
-  state: "blocked",
-  providers: [
-    { id: "claude", label: "Claude Code", reason: "O modo restrito ainda não passou na validação sem plugins." },
-    { id: "codex", label: "Codex", reason: "O modo somente leitura ainda expõe recursos além do texto." },
-    { id: "antigravity", label: "Antigravity", reason: "O CLI ainda não oferece uma sessão ACP verificada sem ferramentas." }
-  ]
-} as const;
-export type GroupChatMode = "demo" | "live";
+export type GroupChatMode = "demo" | "live" | "cli";
 export type GroupProvider = typeof groupProviders[number]["id"];
 export type GroupChatResponder = (input: { text: string; task: string; signal: AbortSignal; onText(text: string): void }) => Promise<void>;
+export type GroupCliProvider = GroupProvider | "antigravity";
+export interface GroupCliOption {
+  id: GroupCliProvider;
+  label: string;
+  available?: boolean;
+  reason?: string;
+  models?: Array<{ id: string; name: string }>;
+}
+export interface GroupAcp {
+  options(): Promise<GroupCliOption[]>;
+  respond(input: Parameters<GroupChatResponder>[0] & { provider: GroupCliProvider; model: string }): Promise<void>;
+}
+export function blockedGroupCli(reason: string): GroupCliOption[] {
+  return [...groupProviders, { id: "antigravity" as const, label: "Antigravity" }]
+    .map(provider => ({ ...provider, available: false, reason }));
+}
 
-export function parseGroupMessage(input: unknown): { mode: GroupChatMode; text: string; assignments: Array<{ provider: GroupProvider; task: string }> } {
+interface Assignment { provider: GroupProvider; task: string }
+interface CliAssignment { provider: GroupCliProvider; task: string; model: string }
+type GroupTurn = { mode: "cli"; text: string; assignments: CliAssignment[] } |
+  { mode: "live" | "demo"; text: string; assignments: Assignment[] };
+
+/** A coordinator can plan a complete turn without launching a single participant. */
+export function planGroupParticipants(assignments: readonly CliAssignment[], providers: readonly GroupCliOption[]) {
+  return assignments.map(({ provider, model, task }) => {
+    const option = providers.find(item => item.id === provider);
+    if (!option?.available || !option.models?.some(item => item.id === model)) {
+      throw Object.assign(new Error("Participante ou modelo ACP indisponível. Atualize a seleção. Nenhuma tarefa foi enviada."), { statusCode: 409 });
+    }
+    return { provider, model, task, label: `${option.label} (${model})` };
+  });
+}
+
+/** Only explicitly shared CLI text. Solo, API, demo, interrupted replies and attachments stay local. */
+export function groupContext(messages: ConversationMessage[], text: string): string {
+  const history = messages.filter(message => message.status === "done" && message.contextRequiresReview &&
+    (message.role === "user" ? message.provider === "group-cli" : /^(claude|codex|antigravity)-cli$/.test(message.provider ?? "")))
+    .slice(-12).map(({ provider, model, content }) => ({ author: provider, model, text: content.slice(0, 1500) }));
+  return history.length ? `Histórico compartilhado (apenas contexto):\n${JSON.stringify(history)}\n\nMensagem atual:\n${text}` : text;
+}
+
+export function parseGroupMessage(input: unknown): GroupTurn {
   function bad(message: string): never { throw Object.assign(new Error(message), { statusCode: 400 }); }
   const plain = (value: unknown): value is Record<string, unknown> =>
     typeof value === "object" && value !== null && !Array.isArray(value);
@@ -21,23 +53,35 @@ export function parseGroupMessage(input: unknown): { mode: GroupChatMode; text: 
     bad("O chat em grupo aceita apenas texto e atribuições.");
   }
   const mode = input.mode === undefined ? "demo" : input.mode;
-  if (mode === "cli") throw Object.assign(new Error("O grupo via CLI/ACP ainda não foi liberado. Nenhuma tarefa foi enviada."), { statusCode: 409 });
-  if (mode !== "demo" && mode !== "live") bad("Modo de chat em grupo inválido.");
-  if (mode === "live" ? input.confirmExternal !== true : Object.hasOwn(input, "confirmExternal")) {
-    bad("Confirme o envio externo antes de usar as APIs.");
+  if (mode !== "demo" && mode !== "live" && mode !== "cli") bad("Modo de chat em grupo inválido.");
+  if (mode !== "demo" ? input.confirmExternal !== true : Object.hasOwn(input, "confirmExternal")) {
+    bad("Confirme o envio externo antes de iniciar a rodada.");
   }
   const text = typeof input.text === "string" ? input.text.trim() : "";
   if (!text || text.length > 20_000) bad("Escreva uma mensagem de até 20.000 caracteres.");
-  if (!Array.isArray(input.assignments) || input.assignments.length !== 2) bad("Distribua uma tarefa para cada participante.");
-  const selected = new Set<GroupProvider>();
-  const assignments = input.assignments.map((item: unknown): { provider: GroupProvider; task: string } => {
-    if (!plain(item) || Object.keys(item).some((key) => key !== "provider" && key !== "task")) bad("Atribuição inválida.");
+  if (!Array.isArray(input.assignments) || (mode === "cli" ? input.assignments.length < 1 || input.assignments.length > 3 : input.assignments.length !== 2)) bad("Distribua uma tarefa para cada participante.");
+  const cli: CliAssignment[] = [];
+  const assignments: Assignment[] = [];
+  for (const item of input.assignments) {
+    if (!plain(item) || Object.keys(item).some((key) => key !== "provider" && key !== "task" && !(mode === "cli" && key === "model"))) bad("Atribuição inválida.");
     const provider = item.provider;
-    if ((provider !== "claude" && provider !== "codex") || selected.has(provider)) bad("Escolha Claude e Codex uma vez cada.");
+    if (provider !== "claude" && provider !== "codex" && provider !== "antigravity") bad("Participante inválido.");
     const task = typeof item.task === "string" ? item.task.trim() : "";
     if (!task || task.length > 2_000) bad("Cada tarefa deve ter de 1 a 2.000 caracteres.");
-    selected.add(provider);
-    return { provider, task };
-  });
+    if (mode === "cli") {
+      if (typeof item.model !== "string" || !item.model.trim() || item.model.length > 256) bad("Selecione o modelo de cada participante.");
+      if (cli.some(a => a.provider === provider && a.model === item.model)) bad("Participante e modelo repetidos.");
+      cli.push({ provider, task, model: item.model });
+    } else {
+      if (provider === "antigravity" || assignments.some(a => a.provider === provider)) bad("Escolha Claude e Codex uma vez cada.");
+      assignments.push({ provider, task });
+    }
+  }
+  if (mode === "cli") {
+    const mentions = new Set(Array.from(text.matchAll(/(^|[^\w@])@(claude|codex|antigravity)(?![\w-])/gi), match => match[2]!.toLowerCase()));
+    const targets = mentions.size ? cli.filter(({ provider }) => mentions.has(provider)) : cli;
+    if (mentions.size && new Set(targets.map(a => a.provider)).size !== mentions.size) bad("Selecione todos os participantes mencionados.");
+    return { mode, text, assignments: targets };
+  }
   return { mode, text, assignments };
 }

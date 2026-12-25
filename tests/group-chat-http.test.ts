@@ -148,7 +148,7 @@ it("separates and confirms live API requests, never falls back, and isolates HTT
     expect(fetcher).toHaveBeenCalledTimes(6);
     expect(normal).not.toHaveBeenCalled();
     const off = new ConversationService(db, { respond: normal }, { catalog: () => ({ projects: [], agents: [] }), workspace: () => null, groupDemo: groupChatDemo });
-    expect(() => off.sendGroup(chat.id, live, true)).toThrow(/não está habilitado/);
+    await expect(off.sendGroup(chat.id, live, true)).rejects.toThrow(/não está habilitado/);
     expect(fetcher).toHaveBeenCalledTimes(6);
   } finally {
     conversations.cancel(chat.id);

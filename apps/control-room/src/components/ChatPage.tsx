@@ -22,7 +22,7 @@ import { submitOnShortcut } from "./TaskComposer.js";
 import { placeTask } from "../services/board.js";
 import { taskStatusLabel } from "../services/labels.js";
 import { lastChatKey } from "../services/startup.js";
-import type { ControlRoomClient, Conversation, ConversationMessage, ConversationMode, ConversationSendContext, ConversationSpace, ConversationSpaceSettings, GroupChatMode, GroupChatOptions, GroupProvider, Project, ProjectArea, ProviderStatus, Run, Task, TaskOutboundAction, TaskProposal, TaskPullRequest } from "../services/contracts.js";
+import type { ControlRoomClient, Conversation, ConversationMessage, ConversationMode, ConversationSendContext, ConversationSpace, ConversationSpaceSettings, GroupChatMode, GroupChatOptions, GroupCliProvider, GroupProvider, Project, ProjectArea, ProviderStatus, Run, Task, TaskOutboundAction, TaskProposal, TaskPullRequest } from "../services/contracts.js";
 import { effectiveLabel, usePurposeDefaults } from "../services/purpose-defaults.js";
 
 /** `#/chat` (new conversation) or `#/chat/:id`; the start page `#/` is the chat too. */
@@ -44,7 +44,22 @@ export function preferredChatHash(): string {
 type ProposalDelivery = { provider: string; imageIds?: string[] };
 type DraftContext = { key: string; files: File[]; references: ChatReference[]; projectId: string | null };
 const emptyAssignments = { claude: "", codex: "" };
-function isGroupReply(provider?: string) { return provider === "claude-demo" || provider === "codex-demo" || provider === "claude-api" || provider === "codex-api"; }
+type CliPick = { provider: GroupCliProvider | ""; model: string; task: string };
+const emptyPick: CliPick = { provider: "", model: "", task: "" };
+const cliReply = /^(claude|codex|antigravity)-(cli|acp)$/;
+const cliNames: Record<GroupCliProvider, string> = { claude: "Claude", codex: "Codex", antigravity: "Antigravity" };
+const cliMention = /(^|[^\w@])@(claude|codex|antigravity)(?![\w-])/gi;
+function cliMentions(text: string): GroupCliProvider[] {
+  const found = new Set<GroupCliProvider>();
+  for (const match of text.matchAll(cliMention)) found.add(match[2]!.toLowerCase() as GroupCliProvider);
+  return [...found];
+}
+function cliTask(text: string, mentioned: boolean) {
+  const stripped = mentioned ? text.replace(cliMention, "$1").replace(/[ \t]{2,}/g, " ").trim() : text.trim();
+  const task = stripped || text.trim();
+  return task.length > 2_000 ? "Responda à mensagem atual." : task;
+}
+function isGroupReply(provider?: string) { return provider === "claude-demo" || provider === "codex-demo" || provider === "claude-api" || provider === "codex-api" || cliReply.test(provider ?? ""); }
 const draftKey = (conversationId: string | null, projectId: string | null, space: ConversationSpace, areaId: string | null) =>
   `eleazar.chatDraft:${JSON.stringify(areaId ? [projectId, conversationId, areaId] : space === "chat" ? [projectId, conversationId, space] : [projectId, conversationId])}`;
 function readDraft(key: string): string {
@@ -106,16 +121,41 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
   const areaId = general ? null : conversationId ? current?.areaId ?? null : query.get("area");
   const key = draftKey(conversationId, projectId ?? (areaId ? current?.projectId ?? draftProject : null), space, areaId);
   const newestGroupReply = [...chat.messages].reverse().find((message) => isGroupReply(message.provider));
-  const previousMode = newestGroupReply?.provider?.endsWith("-api") ? "live" : newestGroupReply ? "demo" : null;
+  const previousMode: GroupChatMode | null = newestGroupReply?.provider?.endsWith("-api") ? "live"
+    : cliReply.test(newestGroupReply?.provider ?? "") ? "cli" : newestGroupReply ? "demo" : null;
   const groupMode = general ? (groupSelection?.key === key ? groupSelection.mode : previousMode) : null;
   const groupAvailable = Boolean(general && client.sendGroupMessage && groupOptions?.providers.length === 2);
   const demoAvailable = Boolean(groupAvailable && groupOptions?.demo);
   const liveAvailable = Boolean(groupAvailable && groupOptions?.live);
-  const selectedGroupAvailable = groupMode === "live" ? liveAvailable : demoAvailable;
-  const groupBlocked = Boolean(groupMode && (!selectedGroupAvailable || !assignments.claude.trim() || !assignments.codex.trim() ||
-    (groupMode === "live" && !externalConsent)));
+  const [cliPicks, setCliPicks] = useState<CliPick[]>([emptyPick]);
+  const cliEnabled = groupOptions?.cli?.state === "available" ? groupOptions.cli.providers.filter((provider) =>
+    provider.available === true && (provider.models?.length ?? 0) > 0) : [];
+  const cliAvailable = Boolean(general && client.sendGroupCliMessage && cliEnabled.length > 0);
   const [draft, setDraft] = useState(() => ({ key, text: readDraft(key) }));
   const text = draft.key === key ? draft.text : readDraft(key);
+  const cliMentioned = cliMentions(text);
+  const pickValid = (pick: CliPick) => Boolean(pick.provider) &&
+    Boolean(cliEnabled.find((provider) => provider.id === pick.provider)?.models?.some((model) => model.id === pick.model));
+  const pickLabel = (pick: CliPick) => {
+    const provider = cliEnabled.find((item) => item.id === pick.provider);
+    return `${provider?.label ?? pick.provider} · ${provider?.models?.find((model) => model.id === pick.model)?.name ?? pick.model}`;
+  };
+  const cliPairs = cliPicks.map((pick) => `${pick.provider}\u0000${pick.model}`);
+  const cliDuplicate = cliPicks.length > 1 && new Set(cliPairs).size !== cliPairs.length;
+  // @menções filtram todos os participantes selecionados do provedor mencionado.
+  const cliTargets = cliMentioned.length ? cliPicks.filter((pick) => pick.provider && cliMentioned.includes(pick.provider)) : cliPicks;
+  const cliUnknownTarget = cliMentioned.some((id) => !cliEnabled.some((provider) => provider.id === id));
+  const cliUnselectedMention = !cliUnknownTarget && cliMentioned.some(id => !cliTargets.some(pick => pick.provider === id));
+  const cliReady = cliAvailable && cliPicks.length >= 1 && cliPicks.length <= 3 && cliPicks.every(pickValid) && !cliDuplicate &&
+    !cliUnknownTarget && !cliUnselectedMention && cliTargets.length >= 1;
+  const updatePick = (index: number, patch: Partial<CliPick>) => {
+    setExternalConsent(false);
+    setCliPicks((previous) => previous.map((pick, i) => i === index ? { ...pick, ...patch } : pick));
+  };
+  const selectedGroupAvailable = groupMode === "live" ? liveAvailable : groupMode === "cli" ? cliAvailable : demoAvailable;
+  const groupBlocked = Boolean(groupMode && (!selectedGroupAvailable || (groupMode === "cli"
+    ? !cliReady || !externalConsent
+    : !assignments.claude.trim() || !assignments.codex.trim() || (groupMode === "live" && !externalConsent))));
   const [draftContexts, setDraftContexts] = useState<DraftContext[]>([]);
   const context = draftContexts.find((item) => item.key === key) ?? { key, files: [], references: [], projectId: null };
   const files = context.files;
@@ -179,7 +219,7 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
     if (general && knownSpace) void client.getGroupChatOptions?.().then((options) => { if (alive) setGroupOptions(options); }).catch(() => { if (alive) setGroupOptions(null); });
     return () => { alive = false; };
   }, [client, general, knownSpace]);
-  useEffect(() => { setAssignments(emptyAssignments); setExternalConsent(false); }, [key]);
+  useEffect(() => { setAssignments(emptyAssignments); setCliPicks([emptyPick]); setExternalConsent(false); }, [key]);
   useEffect(() => { end.current?.scrollIntoView?.({ block: "end" }); }, [chat.messages.length, chat.active]);
   useEffect(() => { setMention(null); setBrief(null); setIncludeAreaContents(false); setAttachmentError(""); setToolbarPanel(null); }, [key]);
   useEffect(() => {
@@ -291,13 +331,22 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
         }
       }
       if (groupMode) {
-        if (!client.sendGroupMessage || !selectedGroupAvailable) throw new Error("Modo de grupo indisponível. Nada foi enviado.");
-        const tasks = groupOptions!.providers.map(({ id: provider }) => ({ provider, task: assignments[provider].trim() }));
-        if (groupMode === "live") {
+        if (!selectedGroupAvailable || (groupMode !== "cli" && !client.sendGroupMessage)) throw new Error("Modo de grupo indisponível. Nada foi enviado.");
+        if (groupMode === "cli") {
+          if (!externalConsent || !cliReady || !client.sendGroupCliMessage) throw new Error("Confirme o envio aos CLIs e escolha um modelo anunciado. Nada foi enviado.");
+          const task = cliTask(message, cliMentioned.length > 0);
+          const cliAssignments = cliTargets.map((pick) => ({ provider: pick.provider as GroupCliProvider, model: pick.model, task: pick.task.trim() || task }));
+          setExternalConsent(false);
+          await client.sendGroupCliMessage(id, message, cliAssignments, { confirmExternal: externalConsent });
+        } else if (groupMode === "live") {
+          const tasks = groupOptions!.providers.map(({ id: provider }) => ({ provider, task: assignments[provider].trim() }));
           if (!externalConsent) throw new Error("Confirme o envio às APIs ou selecione a demonstração.");
           setExternalConsent(false);
-          await client.sendGroupMessage(id, message, tasks, { mode: "live", confirmExternal: true });
-        } else await client.sendGroupMessage(id, message, tasks);
+          await client.sendGroupMessage!(id, message, tasks, { mode: "live", confirmExternal: true });
+        } else {
+          const tasks = groupOptions!.providers.map(({ id: provider }) => ({ provider, task: assignments[provider].trim() }));
+          await client.sendGroupMessage!(id, message, tasks);
+        }
       } else {
         const extra: ConversationSendContext = {};
         if (overrideValue) {
@@ -443,8 +492,8 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
           {recoverable && !text && !files.length && !context.references.length && <button type="button" className="text-button chat-recover"
             disabled={recovering || sending} onClick={() => void recoverDraft(recoverable)}>{recovering ? "Recuperando…" : "Recuperar última mensagem no rascunho"}</button>}
           {general && !groupMode && groupOptions?.cli?.state === "blocked" && <details className="chat-group-cli-status">
-            <summary>Chat em grupo (CLI/ACP) <span>Em validação</span></summary>
-            <p>A proposta é usar as contas já conectadas nos CLIs, sem pedir chaves de API. Este modo ainda não envia tarefas: só será liberado com dois provedores validados sem arquivos, ferramentas ou histórico.</p>
+            <summary>Chat em grupo (CLI/ACP) <span>Indisponível</span></summary>
+            <p>O grupo usa as contas conectadas nos CLIs, sem pedir chaves de API. Nenhuma sessão de texto sem ferramentas está disponível agora.</p>
             <ul>{groupOptions.cli.providers.map((provider) => <li key={provider.id}><strong>{provider.label}:</strong> {provider.reason}</li>)}</ul>
             <p>O Chat normal continua disponível e não é usado como alternativa automática.</p>
           </details>}
@@ -458,7 +507,7 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
               }
               submitOnShortcut(event);
             }}
-            onChange={(event) => { updateText(event.target.value); if (!general) setMention(chatMention(event.target.value, event.target.selectionStart)); }}
+            onChange={(event) => { updateText(event.target.value); if (groupMode === "cli") setExternalConsent(false); if (!general) setMention(chatMention(event.target.value, event.target.selectionStart)); }}
             onClick={(event) => { if (!general) setMention(chatMention(event.currentTarget.value, event.currentTarget.selectionStart)); }}
             onPaste={(event) => {
               const pasted = Array.from(event.clipboardData.files ?? []).filter((file) => file.type.startsWith("image/"));
@@ -466,7 +515,47 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
               if (pasted.length) { event.preventDefault(); addFiles(pasted); }
             }}
             placeholder={general ? "Escreva sua mensagem…" : areaId ? (mode === "chat" ? "O que você quer entender nesta Área?" : "O que você quer mudar nesta Área?") : mode === "chat" ? "O que você quer entender sobre o projeto?" : "O que você quer mudar?"} />
-          {groupMode && <fieldset className="chat-group-assignments">
+          {groupMode === "cli" && <fieldset className="chat-group-assignments chat-group-cli">
+            <legend>Participantes e modelos (CLI/ACP)</legend>
+            <p className="chat-composer-hint">Escolha até três modelos. Use @Claude, @Codex ou @Antigravity para enviar só aos participantes dos provedores mencionados. Deixe a tarefa em branco para pedir uma resposta à mensagem.</p>
+            {cliPicks.map((pick, index) => {
+              const provider = cliEnabled.find((item) => item.id === pick.provider);
+              const targeted = cliTargets.includes(pick);
+              const number = index + 1;
+              return <div key={index} className="chat-group-participant">
+                <label>Provedor do participante {number}
+                  <select aria-label={`Provedor do participante ${number}`} value={pick.provider} disabled={sending || chat.active}
+                    onChange={(event) => updatePick(index, { provider: event.target.value as GroupCliProvider | "", model: "" })}>
+                    <option value="">Selecione um provedor</option>
+                    {cliEnabled.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+                  </select></label>
+                <label>Modelo do participante {number}
+                  <select aria-label={`Modelo do participante ${number}`} value={pick.model} disabled={sending || chat.active || !provider}
+                    onChange={(event) => updatePick(index, { model: event.target.value })}>
+                    <option value="">Selecione um modelo</option>
+                    {(provider?.models ?? []).map((model) => <option key={model.id} value={model.id}>{model.name}</option>)}
+                  </select></label>
+                <label>Tarefa do participante {number}
+                  <textarea aria-label={`Tarefa do participante ${number}`} rows={2} maxLength={2000} value={pick.task} disabled={sending || chat.active}
+                    onChange={(event) => updatePick(index, { task: event.target.value })} /></label>
+                {!targeted && cliMentioned.length > 0 && <small> Fora desta mensagem</small>}
+                {cliPicks.length > 1 && <button type="button" className="text-button" disabled={sending || chat.active}
+                  aria-label={`Remover participante ${number}`} onClick={() => { setExternalConsent(false); setCliPicks((previous) => previous.filter((_, i) => i !== index)); }}>Remover</button>}
+              </div>;
+            })}
+            {cliPicks.length < 3 && <button type="button" className="secondary" disabled={sending || chat.active}
+              onClick={() => { setExternalConsent(false); setCliPicks((previous) => [...previous, emptyPick]); }}>Adicionar participante</button>}
+            {cliDuplicate && <p role="alert" className="chat-composer-hint">Cada par provedor/modelo só pode aparecer uma vez.</p>}
+            {cliUnselectedMention && <p role="alert" className="chat-composer-hint">Selecione um participante para cada provedor mencionado.</p>}
+            {cliUnknownTarget && <p role="alert" className="chat-composer-hint">Há uma menção a um provedor indisponível. Remova-a para enviar.</p>}
+            <ul aria-label="Provedores indisponíveis">{(groupOptions?.cli?.providers ?? []).filter((provider) => !cliEnabled.includes(provider)).map((provider) =>
+              <li key={provider.id}><strong>{provider.label}:</strong> {provider.reason ?? "Indisponível."}</li>)}</ul>
+          </fieldset>}
+          {groupMode === "cli" && <label className="chat-area-context">
+            <input type="checkbox" checked={externalConsent} disabled={sending || chat.active || !cliReady || !text.trim()}
+              onChange={(event) => setExternalConsent(event.target.checked)} /> Confirmo o envio desta mensagem e o compartilhamento de até 12 mensagens anteriores de CLI desta conversa com {cliTargets.filter(pickValid).map(pickLabel).join(", ") || "nenhum participante"} pelos CLIs conectados. Pode haver consumo das assinaturas.
+          </label>}
+          {groupMode && groupMode !== "cli" && <fieldset className="chat-group-assignments">
             <legend>{groupMode === "live" ? "Divida as tarefas entre as APIs externas" : "Divida a mensagem entre os participantes simulados"}</legend>
             {(["claude", "codex"] as const).map((provider) => {
               const label = groupMode === "live" ? (provider === "claude" ? "Anthropic API" : "OpenAI API") : (provider === "claude" ? "Claude" : "Codex");
@@ -495,8 +584,12 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
           {pinned && !areaId && <ProjectBriefPicker key={pinned.id} client={client} projectId={pinned.id} selection={brief} onSelectionChange={setBrief} />}
           {!general && (!areaId || area) && <ChatReferenceChips value={context.references} onChange={(references) => setDraftContext({ ...context, references })} />}
           <div className="chat-composer-footer">
-            {((demoAvailable || groupMode === "demo") || (liveAvailable || groupMode === "live")) && (
+            {((demoAvailable || groupMode === "demo") || (liveAvailable || groupMode === "live") || cliAvailable || groupMode === "cli") && (
               <>
+                {(cliAvailable || groupMode === "cli") && <button type="button" aria-pressed={groupMode === "cli"} className="secondary" disabled={sending || chat.active || files.length > 0}
+                  onClick={() => { setGroupSelection({ key, mode: groupMode === "cli" ? null : "cli" }); setAttachmentError(""); setAssignments(emptyAssignments); setExternalConsent(false); }}>
+                  {groupMode === "cli" ? "Para: CLIs conectados" : "Chat em grupo (CLI/ACP)"}
+                </button>}
                 {(demoAvailable || groupMode === "demo") && <button type="button" aria-pressed={groupMode === "demo"} className="secondary" disabled={sending || chat.active || files.length > 0}
                   onClick={() => { setGroupSelection({ key, mode: groupMode === "demo" ? null : "demo" }); setAttachmentError(""); setAssignments(emptyAssignments); setExternalConsent(false); }}>
                   {groupMode === "demo" ? "Para: Claude e Codex (simulados)" : "Chat em grupo (demonstração)"}
@@ -569,6 +662,7 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
           </div>
           {settingsError && !groupMode && <p role="alert" className="chat-composer-hint">{settingsError}</p>}
           {groupMode === "demo" && <p className="chat-composer-hint">Demonstração local: nenhum modelo recebe dados e nenhum arquivo ou comando é acessado.{!demoAvailable && " O piloto não está habilitado neste servidor."}</p>}
+          {groupMode === "cli" && <p className="chat-composer-hint">Usa as contas já conectadas nos CLIs, sem chaves de API. Cada participante responde em sua própria mensagem e vê o histórico compartilhado.{!cliAvailable && " Nenhum CLI está disponível neste servidor."}</p>}
           {groupMode === "live" && <p className="chat-composer-hint">Sem histórico, arquivos ou ferramentas. Parar não desfaz um pedido já recebido pelo provedor.{!liveAvailable && " As APIs só estão disponíveis no painel local quando configuradas."}</p>}
           {general && !groupMode && !settingsError && settingsReady && chatBlocked && <p className="chat-composer-hint">Selecione um Haiku anunciado pelo Claude Code para conversar.</p>}
           {areaBlocked && <p role="status" className="chat-composer-hint">{scoped.loading ? "Carregando a Área…" : scoped.error || "A Área está indisponível. Nenhuma mensagem será enviada ao projeto inteiro."}</p>}
@@ -661,12 +755,14 @@ function ChatMessage({ message, facts, busy, permissions, area, client, reloadAr
   }
   const demoLabel = message.provider === "claude-demo" ? "Claude" : message.provider === "codex-demo" ? "Codex" : null;
   const apiLabel = message.provider === "claude-api" ? "Anthropic API (Claude)" : message.provider === "codex-api" ? "OpenAI API" : null;
-  const who = apiLabel ?? (demoLabel ? `${demoLabel} (simulado)` : message.mode === "coordinator" ? "Coordenador" : "Assistente");
+  const cliId = cliReply.exec(message.provider ?? "")?.[1] as GroupCliProvider | undefined;
+  const cliLabel = cliId ? `${cliNames[cliId]} (CLI${message.model ? ` · ${message.model}` : ""})` : null;
+  const who = cliLabel ?? apiLabel ?? (demoLabel ? `${demoLabel} (simulado)` : message.mode === "coordinator" ? "Coordenador" : "Assistente");
   const sources = facts.tasks.filter((task) => message.briefSourceTaskIds?.includes(task.id));
   return (
     <article className={`chat-message from-agent mode-${message.mode}`} aria-label={`Resposta do ${who.toLocaleLowerCase()}`}>
       <span className="chat-author"><Bot size={14} aria-hidden="true" /> {who}</span>
-      {message.content && (apiLabel ? <p className="task-request-text">{message.content}</p> : <AgentMarkdown>{message.content}</AgentMarkdown>)}
+      {message.content && (apiLabel || cliLabel ? <p className="task-request-text">{message.content}</p> : <AgentMarkdown>{message.content}</AgentMarkdown>)}
       {message.model && <p className="chat-note">{message.model}{message.usage?.total !== undefined && ` · ${message.usage.total.toLocaleString("pt-BR")} tokens`}</p>}
       {sources.length > 0 && message.status === "done" && <details>
         <summary>Tarefas ligadas à memória usada</summary>
@@ -675,7 +771,7 @@ function ChatMessage({ message, facts, busy, permissions, area, client, reloadAr
       {message.status === "streaming" && <p className="chat-note" role="status">{message.mode === "coordinator" ? "Montando as propostas…" : message.mode === "chat" && !message.content ? "Lendo e pensando…" : "Escrevendo…"}</p>}
       {message.status === "failed" && <div className="task-failure" role="alert"><strong>A resposta não terminou</strong><p>{message.error ?? "O agente não respondeu."}</p></div>}
       {message.status === "cancelled" && <p className="chat-note">Resposta interrompida.</p>}
-      {(apiLabel || demoLabel) && message.status === "streaming" && onCancel && <button type="button" className="text-button" onClick={onCancel}>Parar resposta de {apiLabel ?? demoLabel}</button>}
+      {(apiLabel || demoLabel || cliLabel) && message.status === "streaming" && onCancel && <button type="button" className="text-button" onClick={onCancel}>Parar resposta de {cliId ? `${cliNames[cliId]}${message.model ? ` (${message.model})` : ""}` : apiLabel ?? demoLabel}</button>}
       {message.kind === "redirect" && !keptChatting && (
         <div className="chat-card redirect-card" role="group" aria-label="Levar ao coordenador">
           <strong>Isso precisa de um agente trabalhando</strong>

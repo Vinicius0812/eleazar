@@ -3,7 +3,7 @@ import { agentImage, attachmentMetadata, parseImages, type ConversationImage } f
 import type { ChatReference } from "./chat-reference-types.js";
 import type { ProjectArea } from "./project-area.js";
 import { purposeChoice, type PurposeChoice } from "./purpose-defaults.js";
-import { groupCliReadiness, groupProviders, parseGroupMessage, type GroupChatResponder, type GroupProvider } from "./group-chat.js";
+import { blockedGroupCli, groupContext, groupProviders, parseGroupMessage, planGroupParticipants, type GroupAcp, type GroupChatResponder, type GroupProvider } from "./group-chat.js";
 
 import {
   areaChatPrompt, chatPrompt, conversationTitle, coordinatorPrompt, generalChatPrompt, isEconomicalConversationModel, modeInSpace, parseCoordinatorReply, readRedirect,
@@ -33,6 +33,7 @@ export interface ConversationServiceDeps {
   /** Explicit opt-in. These responders may never read files or use tools. */
   groupDemo?: Readonly<Record<GroupProvider, GroupChatResponder>>;
   groupLive?: Readonly<Record<GroupProvider, GroupChatResponder>>;
+  groupAcp?: GroupAcp;
   groupReplyTimeoutMs?: number;
 }
 
@@ -284,40 +285,70 @@ export class ConversationService {
     for (const controller of group?.values() ?? []) controller.abort();
   }
 
-  groupChatOptions(localLiveAccess = false) {
+  async groupChatOptions(localLiveAccess = false) {
     const demo = Boolean(this.deps.groupDemo);
     const live = Boolean(localLiveAccess && this.deps.groupLive);
-    return { demo, live, providers: demo || live ? groupProviders : [], cli: groupCliReadiness };
+    const providers = localLiveAccess && this.deps.groupAcp
+      ? await this.deps.groupAcp.options().catch(() => blockedGroupCli("Não foi possível consultar as sessões ACP."))
+      : blockedGroupCli("CLI/ACP exige acesso direto pela interface local com suporte a grupos.");
+    const state = providers.some(option => option.available && option.models?.length) ? "available" : "blocked";
+    return { demo, live, providers: demo || live ? groupProviders : [], cli: { state, providers } };
   }
 
-  sendGroup(conversationId: string, input: unknown, localLiveAccess = false): { user: ConversationMessage; replies: ConversationMessage[] } {
+  async sendGroup(conversationId: string, input: unknown, localLiveAccess = false): Promise<{ user: ConversationMessage; replies: ConversationMessage[] }> {
     const conversation = this.#require(conversationId);
+    const acp = this.deps.groupAcp;
+    if (!acp && input && typeof input === "object" && "mode" in input && input.mode === "cli") {
+      throw failure("CLI/ACP indisponível. Nenhuma tarefa foi enviada.", 409);
+    }
     const { mode, text, assignments } = parseGroupMessage(input);
-    if (mode === "live" && !localLiveAccess) throw failure("Use a interface local direta para enviar às APIs.", 403);
-    const agents = mode === "live" ? this.deps.groupLive : this.deps.groupDemo;
-    if (!agents) throw failure("Este modo de chat em grupo não está habilitado.", 409);
+    if (mode !== "demo" && !localLiveAccess) throw failure("Use a interface local direta para envio externo.", 403);
     if (conversation.space !== "chat" || conversation.projectId !== null || conversation.areaId !== undefined) {
       throw failure("O chat em grupo só aceita texto no espaço Chat, sem projeto nem área.", 400);
     }
     if (this.isActive(conversationId)) throw failure("Aguarde a resposta anterior terminar.", 409);
-    const first = !this.store.listConversationMessages(conversationId).length;
-    const display = [text, ...assignments.map(({ provider, task }) => `${mode === "live" ? (provider === "codex" ? "OpenAI API" : "Anthropic API") : groupProviders.find((item) => item.id === provider)!.label}: ${task}`)].join("\n\n");
-    const user = { ...this.#message(conversationId, "user", "general", display, "done"), contextRequiresReview: true };
+    const previous = this.store.listConversationMessages(conversationId);
     const active = new Map<string, AbortController>();
-    const runs = assignments.map(({ provider, task }) => {
-      const reply = { ...this.#message(conversationId, "assistant", "general", "", "streaming"), provider: `${provider}-${mode === "live" ? "api" : "demo"}`, contextRequiresReview: true };
+    const participants: Array<{ provider: string; model?: string; task: string; label: string; respond: GroupChatResponder }> = [];
+    if (mode === "cli") {
+      if (!acp) throw failure("CLI/ACP indisponível.", 409);
+      // Reserve the turn across discovery. Cancellation here must also prevent dispatch.
+      const pending = new AbortController();
+      this.#groupActive.set(conversationId, new Map([["discovery", pending]]));
+      try {
+        const { cli } = await this.groupChatOptions(true);
+        if (pending.signal.aborted) throw failure("Rodada cancelada antes do envio.", 409);
+        for (const { provider, model, task, label } of planGroupParticipants(assignments, cli.providers)) {
+          participants.push({ provider: `${provider}-cli`, model, task, label,
+            respond: input => acp.respond({ ...input, provider, model }) });
+        }
+      } finally { this.#groupActive.delete(conversationId); }
+    } else {
+      const agents = mode === "live" ? this.deps.groupLive : this.deps.groupDemo;
+      if (!agents) throw failure("Este modo de chat em grupo não está habilitado.", 409);
+      for (const { provider, task } of assignments) {
+        const label = mode === "live" ? (provider === "codex" ? "OpenAI API" : "Anthropic API") : groupProviders.find(item => item.id === provider)!.label;
+        participants.push({ provider: `${provider}-${mode === "live" ? "api" : "demo"}`, label, task, respond: agents[provider] });
+      }
+    }
+    const prompt = mode === "cli" ? groupContext(previous, text) : mode === "live" ? "" : text;
+    const display = [text, ...participants.map(({ label, task }) => `${label}: ${task}`)].join("\n\n");
+    const user = { ...this.#message(conversationId, "user", "general", display, "done"), contextRequiresReview: true,
+      ...(mode === "cli" ? { provider: "group-cli" } : {}) };
+    const runs = participants.map(({ provider, model, task, respond }) => {
+      const reply = { ...this.#message(conversationId, "assistant", "general", "", "streaming"), provider, ...(model ? { model } : {}), contextRequiresReview: true };
       const controller = new AbortController();
       active.set(reply.id, controller);
-      return { reply, controller, task, provider };
+      return { reply, controller, task, respond };
     });
     this.store.saveConversationMessage(user);
-    if (first && conversation.title === "Nova conversa") this.store.updateConversation({ ...conversation, title: conversationTitle(text), updatedAt: user.createdAt });
+    if (!previous.length && conversation.title === "Nova conversa") this.store.updateConversation({ ...conversation, title: conversationTitle(text), updatedAt: user.createdAt });
     for (const { reply } of runs) this.store.saveConversationMessage(reply);
     this.#groupActive.set(conversationId, active);
     this.#emit(conversationId, "message", { message: user });
     for (const { reply } of runs) this.#emit(conversationId, "message", { message: reply });
-    for (const { reply, controller, task, provider } of runs) {
-      void this.#answerGroup(reply, controller, agents[provider], { text: mode === "live" ? "" : text, task }, active);
+    for (const { reply, controller, task, respond } of runs) {
+      void this.#answerGroup(reply, controller, respond, { text: prompt, task }, active);
     }
     return { user, replies: runs.map(({ reply }) => reply) };
   }
@@ -338,7 +369,7 @@ export class ConversationService {
     let endOnAbort!: () => void;
     const aborted = new Promise<void>((resolve) => { endOnAbort = resolve; });
     signal.addEventListener("abort", endOnAbort, { once: true });
-    const timer = setTimeout(() => controller.abort(groupReplyTimeout), this.deps.groupReplyTimeoutMs ?? 30_000);
+    const timer = setTimeout(() => controller.abort(groupReplyTimeout), this.deps.groupReplyTimeoutMs ?? (reply.provider?.endsWith("-cli") ? 120_000 : 30_000));
     timer.unref();
     try {
       if (!signal.aborted) await Promise.race([aborted, responder({ ...input, signal, onText })]);

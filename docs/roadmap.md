@@ -38,7 +38,9 @@ A última validação realizada passou em **343 testes do núcleo e 240 testes d
 
 Essa é uma das funcionalidades que mais poderiam diferenciar o Eleazar.
 
-Atualmente, existem três possibilidades:
+Atualização da etapa 5.1: o chat em grupo via ACP consulta a disponibilidade de cada provedor e permite comparar modelos de uma mesma conta. Veja [uso e limites](chat-em-grupo-cli.md). A análise abaixo registra o ponto de partida.
+
+Na análise inicial, existiam três possibilidades:
 
 - Demonstração local.
 - Chat em grupo utilizando APIs, em caráter piloto.
