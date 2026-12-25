@@ -51,6 +51,8 @@ export interface ControlRoomTask {
   projectId: string;
   /** Immutable, server-resolved folder scope. */
   areaId?: string;
+  /** Set for a write subtask of an approved coordination. It only runs inside that run, never again by itself. */
+  coordinationRunId?: string;
   title: string;
   prompt: string;
   priority: TaskPriority;
@@ -417,6 +419,8 @@ export interface ProjectUpdate {
 export interface NewTask {
   projectId: string;
   areaId?: string;
+  /** Host only; no request body maps to it. */
+  coordinationRunId?: string;
   title: string;
   prompt: string;
   priority?: TaskPriority;
@@ -519,6 +523,12 @@ export interface ControlRoomStore {
   /** True when a task scope, worktree or recorded file still points at the directory. */
   isDirectoryInUse(directoryId: string): boolean;
   hasActiveDispatchForDirectories(directoryIds: readonly string[], excludingTaskId?: string): boolean;
+  /** Declares the approved paths of a coordinated task. Two of them share a folder only when their scopes are independent. */
+  reserveWriteScope(taskId: string, scope: import("./write-scope.js").WriteScope): void;
+  /** From here until release the folder counts as busy, even if the task was cancelled and its process is still ending. */
+  holdWriteScope(taskId: string): void;
+  releaseWriteScope(taskId: string): void;
+  heldWriteTaskIds(): string[];
   hasActivePublicationForDirectories(directoryIds: readonly string[], excludingActionId?: string): boolean;
   withProjectPublication<T>(directoryId: string, operation: () => Promise<T>): Promise<T>;
   createTask(task: ControlRoomTask, imageInput?: TaskImageInput): void;

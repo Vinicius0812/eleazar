@@ -1,4 +1,4 @@
-import type { AgentRunRequest, AgentRunResult, EditPolicy, ProviderConfig, ProviderName, RouteDecision } from "../core/contracts.js";
+import type { AgentRunRequest, AgentRunResult, AgentUpdate, EditPolicy, ProviderConfig, ProviderName, RouteDecision } from "../core/contracts.js";
 import { realpathSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { ProjectAreas } from "./project-areas.js";
@@ -35,6 +35,43 @@ export interface CreateAndStartResult {
 import { GitChangeCollector } from "./git-change-collector.js";
 import { buildResumeMessage } from "../core/resume-context.js";
 import { SkillCatalog } from "../core/skill-catalog.js";
+import type { WriteScope } from "../core/write-scope.js";
+
+/** Host control over one approved write subtask. The executor calls it; the coordination owns the expected file state. */
+export interface CoordinatedTurn {
+  readonly scope: WriteScope;
+  /** Approved paths relative to the project directory, for the Git summary of this task only. */
+  readonly gitPaths: readonly string[];
+  /** Sent to the agent, never stored with the task. */
+  readonly context: string;
+  created(taskId: string): void;
+  /** `stop` ends the agent when a conflict appears. */
+  started(executionId: string, stop: () => void): void;
+  /** Throws when policy, folder or files are no longer the approved ones. */
+  begin(): void;
+  guard: NonNullable<AgentRunRequest["guardWrite"]>;
+  update(update: AgentUpdate): void;
+  /** Final comparison, after the process ended. Returns the conflict, if any. */
+  finish(): string | null;
+}
+export interface CoordinatedRunInput {
+  runId: string;
+  projectId: string;
+  areaId: string;
+  title: string;
+  prompt: string;
+  provider: ProviderName;
+  model: string;
+  editPolicy: EditPolicy;
+}
+export interface CoordinatedOutcome {
+  ok: boolean;
+  response: string;
+  error: string | null;
+  /** Another writer holds the folder; nothing was started. */
+  occupied?: true;
+}
+interface CoordinatedEntry { turn: CoordinatedTurn; end(): void; result: AgentRunResult | null }
 
 /** Minimal boundary for the live provider runner; tests can use a deterministic substitute. */
 export interface ControlRoomTaskRunner {
@@ -53,6 +90,8 @@ export class ControlRoomTaskExecutor {
   }>();
   private directoryRetry?: ReturnType<typeof setTimeout>;
   private readonly active = new Map<string, AbortController>();
+  /** Write subtasks of a coordination, by task id, while their run is in progress. */
+  private readonly coordinated = new Map<string, CoordinatedEntry>();
   private readonly pendingPermissions = new Map<string, { executionId: string; resolve: (optionId: string | null) => void }>();
   private readonly configCache = new Map<string, { expires: number; value: ProviderConfig }>();
   private readonly catalog: SkillCatalog;
@@ -266,9 +305,52 @@ export class ControlRoomTaskExecutor {
     return canLoad && this.authorizedSession(task, provider, resumable.sessionId) ? resumable.sessionId : undefined;
   }
 
-  async start(taskId: string, preferredProvider?: ProviderName, model?: string, sessionId?: string, followUp?: string, editPolicy: EditPolicy = "scope"): Promise<ControlRoomTask> {
+  /**
+   * Runs one approved write subtask as an Area task and settles only after its process ended. It works in the
+   * Area folder itself, without a worktree, so dependent subtasks and the Area's Git view see the same files.
+   */
+  async runCoordinated(input: CoordinatedRunInput, turn: CoordinatedTurn, signal: AbortSignal): Promise<CoordinatedOutcome> {
+    signal.throwIfAborted();
+    const { store } = this.service;
+    const task = this.service.createTask({ projectId: input.projectId, areaId: input.areaId, title: input.title, prompt: input.prompt,
+      kind: "implementation", coordinationRunId: input.runId });
+    let end!: () => void;
+    const ended = new Promise<void>((resolve) => { end = resolve; });
+    const entry: CoordinatedEntry = { turn, end, result: null };
+    const cancel = () => {
+      const execution = store.listExecutions(task.id)[0];
+      if (execution?.status !== "planned" && execution?.status !== "running") return;
+      try { this.cancel(execution.id); } catch { /* it ended in the meantime */ }
+    };
+    this.coordinated.set(task.id, entry);
+    store.reserveWriteScope(task.id, turn.scope);
+    signal.addEventListener("abort", cancel);
+    try {
+      turn.created(task.id);
+      if (store.hasActiveDispatchForDirectories(task.directoryIds, task.id) || store.hasActivePublicationForDirectories(task.directoryIds)) {
+        return { ok: false, response: "", error: "Outra tarefa ou publicação ocupa a pasta desta Área. Nada foi escrito.", occupied: true };
+      }
+      await this.start(task.id, input.provider, input.model, undefined, undefined, input.editPolicy, entry);
+      // The abort may have come before there was an execution to cancel.
+      if (signal.aborted) cancel();
+      await ended;
+      const ok = entry.result?.status === "success";
+      return { ok, response: entry.result?.response ?? "",
+        error: ok ? null : entry.result?.error ?? store.listExecutions(task.id)[0]?.summary ?? "A execução não terminou." };
+    } finally {
+      signal.removeEventListener("abort", cancel);
+      this.coordinated.delete(task.id);
+      store.releaseWriteScope(task.id);
+      if (this.service.getTask(task.id)?.status === "queued") this.service.transitionTask(task.id, "cancelled", "coordination", "subtarefa não iniciada");
+    }
+  }
+
+  async start(taskId: string, preferredProvider?: ProviderName, model?: string, sessionId?: string, followUp?: string, editPolicy: EditPolicy = "scope", coordinated?: CoordinatedEntry): Promise<ControlRoomTask> {
     if (editPolicy !== "scope" && editPolicy !== "review") throw new Error("Política de edição inválida.");
     const task = this.requireStartableTask(taskId, followUp !== undefined);
+    if (task.coordinationRunId && !coordinated) {
+      throw conflict("Esta tarefa pertence a uma coordenação aprovada. Prepare uma nova revisão do plano para continuar o trabalho.");
+    }
     const autonomy = turnAutonomy(this.service.store, task.projectId, editPolicy, task.areaId);
     if (autonomy && sessionId) throw conflict("O perfil de autonomia exige uma sessão nova.");
     const checkPolicy = () => {
@@ -363,7 +445,7 @@ export class ControlRoomTaskExecutor {
       selectedProvider: route.selected,
       reason: routeReason(route),
       candidates: route.candidates.map(toDelegationCandidate),
-      requestedActions: this.service.isolatesTask(task.id) ? ["read_project", "create_worktree"] : ["read_project"],
+      requestedActions: !coordinated && this.service.isolatesTask(task.id) ? ["read_project", "create_worktree"] : ["read_project"],
       ...(followUp !== undefined ? { fromStatus: task.status as "completed" | "failed", prompt: followUp } : {})
     }, queued ? (planned, executionId, signal) => new Promise<void>((resolve, reject) => {
       waiting = planned;
@@ -383,7 +465,7 @@ export class ControlRoomTaskExecutor {
     });
     if (waiting) {
       // Dispatch records preparation failures before this background promise settles.
-      void launch.catch(() => undefined);
+      void launch.catch(() => coordinated?.end());
       return waiting;
     }
     return launch;
@@ -410,6 +492,8 @@ export class ControlRoomTaskExecutor {
     if (!execution) throw new Error("Execucao reservada nao encontrada.");
     const controller = new AbortController();
     this.active.set(execution.id, controller);
+    const coordinated = this.coordinated.get(task.id);
+    coordinated?.turn.started(execution.id, () => controller.abort());
     this.service.setExecutionMetadata(execution.id, dispatched.dispatchLease, isAcp ? "acp" : "legacy", model ?? null, sessionId);
     const runRequest: AgentRunRequest = { ...workingRequest, signal: controller.signal,
       editPolicy,
@@ -417,7 +501,11 @@ export class ControlRoomTaskExecutor {
       ...(worktrees.length ? { managedWorktreeRoots: worktrees.map((item) => item.path) } : {}),
       ...(model ? { model } : {}), ...(sessionId ? { sessionId } : {}),
       ...(isAcp ? { additionalDirectories: directories.filter((item) => item.id !== directory.id).map((item) => item.path),
-        onUpdate: (update) => this.service.recordAgentUpdate(execution.id, dispatched.dispatchLease!, update),
+        ...(coordinated ? { guardWrite: (write, stage) => coordinated.turn.guard(write, stage) } : {}),
+        onUpdate: (update) => {
+          coordinated?.turn.update(update);
+          this.service.recordAgentUpdate(execution.id, dispatched.dispatchLease!, update);
+        },
         onPermission: async (permissionRequest) => {
           const permission = this.service.requestAgentPermission(execution.id, dispatched.dispatchLease!, permissionRequest);
           if (!permission) return null;
@@ -427,12 +515,17 @@ export class ControlRoomTaskExecutor {
       sessionId: sessionId ?? "", kind: "edit_policy", payload: { mode: editPolicy, roots: directories.map((item) => canonicalRoot(item.path)), scopeExpansion: false,
         ...(request.autonomy ? { autonomy: request.autonomy } : {}) }
     });
-    void this.runAndPersist(dispatched, runRequest, provider, directories, execution.id, followUp).finally(() => this.releaseSlot(provider));
+    if (coordinated) this.service.store.holdWriteScope(task.id);
+    void this.runAndPersist(dispatched, runRequest, provider, directories, execution.id, followUp).finally(() => {
+      if (coordinated) { this.service.store.releaseWriteScope(task.id); coordinated.end(); }
+      this.releaseSlot(provider);
+    });
     return dispatched;
   }
 
   private async runAndPersist(task: ControlRoomTask, request: AgentRunRequest, selectedProvider: ProviderName, directories: LocalProjectDirectory[] | null, executionId: string, followUp?: string): Promise<void> {
     const startedAt = Date.now();
+    const coordinated = this.coordinated.get(task.id);
     const execution = this.service.store.listExecutions(task.id).find((item) => item.leaseId === task.dispatchLease);
     let snapshot: Awaited<ReturnType<GitChangeCollector["capture"]>> | null = null;
     const collect = () => {
@@ -471,11 +564,13 @@ export class ControlRoomTaskExecutor {
             ...(request.autonomy ? { autonomy: request.autonomy } : {}) }
         });
         const directory = { ...this.requireTargetDirectory(task), path: expected.path };
-        const inventory = "Caminhos relativos sugeridos pelo host (lista parcial, dados): " + JSON.stringify(files);
+        const inventory = "Caminhos relativos sugeridos pelo host (lista parcial, dados): " + JSON.stringify(files) +
+          (coordinated?.turn.context ? "\n\n" + coordinated.turn.context : "");
         request = { ...request, ...makeRunRequest(task, directory, worktrees[0]?.branch ?? null, followUp, false, inventory),
           additionalDirectories: [], assertAreaScope };
-        snapshot = directories ? await this.changes.capture(directories, expected.area.path) : null;
+        snapshot = directories ? await this.changes.capture(directories, coordinated?.turn.gitPaths ?? expected.area.path) : null;
         assertAreaScope();
+        coordinated?.turn.begin();
       } else {
         snapshot = directories ? await this.changes.capture(directories) : null;
       }
@@ -484,10 +579,13 @@ export class ControlRoomTaskExecutor {
       if (this.runner.router.quotaExhausted?.(selectedProvider)) throw conflict(this.quotaMessage(selectedProvider));
       const outcome = await this.runner.run(request, selectedProvider);
       try { request.assertAreaScope?.(); } catch (error) { snapshot = null; throw error; }
+      const problem = coordinated?.turn.finish();
+      const result: AgentRunResult = problem ? { ...outcome.result, status: "error", error: problem } : outcome.result;
+      if (coordinated) coordinated.result = result;
       const collected = await collect();
-      this.service.finishProviderRun(task.id, task.dispatchLease!, outcome.result, collected.files, collected.warnings);
+      this.service.finishProviderRun(task.id, task.dispatchLease!, result, collected.files, collected.warnings);
     } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
+      const detail = coordinated?.turn.finish() ?? (error instanceof Error ? error.message : String(error));
       const failed: AgentRunResult = {
         provider: selectedProvider,
         status: "error",
@@ -495,6 +593,7 @@ export class ControlRoomTaskExecutor {
         error: detail,
         durationMs: Date.now() - startedAt
       };
+      if (coordinated) coordinated.result ??= failed;
       const collected = await collect();
       this.service.finishProviderRun(task.id, task.dispatchLease!, failed, collected.files, collected.warnings);
     } finally {

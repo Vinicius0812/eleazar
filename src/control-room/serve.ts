@@ -51,7 +51,7 @@ orchestrator.router.useQuota((provider) => providers.quotaSignal(provider));
 const terminals = new ProjectTerminals(service);
 // The main chat and its coordinator run on the Claude account the operator already connected, never with write tools.
 const groupAcp = createGroupAcp(id => orchestrator.registry.preferences(id));
-const coordinations = createCoordinationService(store, service, groupAcp);
+const coordinations = createCoordinationService(store, service, groupAcp, executor);
 coordinations.recoverInterrupted();
 const conversations = createConversationService(store, service, orchestrator.registry,
   new AcpConversationAgent(() => orchestrator.registry.get("claude")?.adapter, () => orchestrator.registry.preferences("claude").defaultModel),

@@ -1,3 +1,4 @@
+import type { EffectiveAutonomy } from "./autonomy-rules.js";
 import type { ChatReference } from "./chat-reference-types.js";
 
 /** JSON contracts of the multi-agent coordinator, shared with the browser. No Node imports here. */
@@ -12,6 +13,43 @@ export interface CoordinationSubtask {
   /** Ids of subtasks whose answers this one receives. */
   dependsOn: string[];
   participant: CoordinationParticipant;
+  /** Opt-in by the operator. Without it the subtask is a text-only turn. */
+  write?: CoordinationWrite;
+}
+
+export interface CoordinationWrite {
+  areaId: string;
+  /** Files or folders relative to the Area; "." is the whole Area. */
+  paths: string[];
+  /** "review" asks the operator before each write. */
+  editPolicy: "scope" | "review";
+}
+
+/** What the host resolved for a write subtask at one revision. The approval covers exactly this. */
+export interface CoordinationWriteGrant {
+  subtaskId: string;
+  areaId: string;
+  areaName: string;
+  directoryId: string;
+  /** Area folder, relative to the project directory. */
+  folder: string;
+  paths: string[];
+  editPolicy: "scope" | "review";
+  policy: EffectiveAutonomy | null;
+  fileCount: number;
+  /** Fingerprints of the folder and of the files in scope. */
+  identity: string;
+  state: string;
+}
+
+/** What happened while a write subtask ran. Paths are relative to its Area. */
+export interface CoordinationWriteRecord {
+  areaId: string;
+  taskId: string | null;
+  executionId: string | null;
+  steps: Array<{ at: string; text: string }>;
+  files: Array<{ path: string; kind: "created" | "modified" | "deleted" }>;
+  conflicts: Array<{ path: string; reason: string }>;
 }
 
 export interface CoordinationPlan {
@@ -33,12 +71,15 @@ export interface Coordination {
   revision: number;
   status: CoordinationStatus;
   plan: CoordinationPlan;
+  /** One per write subtask, stamped by the host when the revision was saved. */
+  grants?: CoordinationWriteGrant[];
   notice: string | null;
   createdAt: string;
   updatedAt: string;
 }
 
-export type CoordinationResultStatus = "pending" | "running" | "done" | "failed" | "cancelled" | "blocked" | "interrupted";
+/** "conflict": the files or the folder changed outside the approved writes, so the subtask stopped. */
+export type CoordinationResultStatus = "pending" | "running" | "done" | "failed" | "cancelled" | "blocked" | "interrupted" | "conflict";
 
 export interface CoordinationResult {
   subtaskId: string;
@@ -47,6 +88,7 @@ export interface CoordinationResult {
   error: string | null;
   startedAt: string | null;
   finishedAt: string | null;
+  write?: CoordinationWriteRecord;
 }
 
 export interface CoordinationReport {
@@ -69,6 +111,8 @@ export interface CoordinationRun {
   coordinationId: string;
   revision: number;
   plan: CoordinationPlan;
+  /** The write scopes the operator approved for this run. */
+  grants?: CoordinationWriteGrant[];
   references: ChatReference[];
   status: CoordinationRunStatus;
   results: CoordinationResult[];
@@ -91,4 +135,5 @@ export interface CreateCoordinationInput {
 }
 
 export interface SaveCoordinationInput { expectedRevision: number; plan: CoordinationPlan; refreshContext?: boolean }
-export interface ApproveCoordinationInput { revision: number; confirmExternal: true }
+/** `confirmWrites` is required when the revision has write subtasks. */
+export interface ApproveCoordinationInput { revision: number; confirmExternal: true; confirmWrites?: true }

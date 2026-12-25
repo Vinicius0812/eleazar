@@ -19,8 +19,8 @@ type CollectedChanges = {
 
 /** Captures Git state around an agent run without ever changing the repository. */
 export class GitChangeCollector {
-  async capture(directories: readonly LocalProjectDirectory[], areaPath?: string): Promise<GitChangeSnapshot> {
-    const pathspec = areaPath ? [`:(top,literal)${areaPath}`] : [];
+  async capture(directories: readonly LocalProjectDirectory[], areaPath?: string | readonly string[]): Promise<GitChangeSnapshot> {
+    const pathspec = (typeof areaPath === "string" ? [areaPath] : areaPath ?? []).filter(Boolean).map((path) => `:(top,literal)${path}`);
     const captured = await Promise.all(directories.map(async (directory) => {
       const status = await git(directory.path, ["status", "--porcelain=v1", "-z", ...(pathspec.length ? ["--no-renames"] : []), "--", ...pathspec]);
       if (!status.ok) return { directory, pathspec, tracked: false, preexisting: new Set<string>() } satisfies CapturedDirectory;

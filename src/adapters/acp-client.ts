@@ -111,6 +111,9 @@ export class AcpClient {
       request.tools || request.images?.length || request.additionalDirectories?.length || request.sessionId)) {
       return { provider: this.provider, status: "error", response: "", durationMs: 0, error: "Sessão incompatível com o escopo de Área." };
     }
+    if (request.guardWrite && !request.assertAreaScope) {
+      return { provider: this.provider, status: "error", response: "", durationMs: 0, error: "A verificação de escrita exige um escopo de Área." };
+    }
     if (request.tools === "deny" && !this.deps.supportsToolDenial) {
       return { provider: this.provider, status: "error", response: "", durationMs: 0, error: "Este provedor não oferece sessão sem ferramentas. Continue manualmente." };
     }
@@ -262,6 +265,9 @@ export class AcpClient {
         const rawLocations = (params.toolCall.locations ?? []).map((item) => ({ path: typeof item?.path === "string" ? localPath(item.path) : "" }));
         const locations = rawLocations.slice(0, 20).map((item) => item.path.slice(0, 500));
         const roots = [request.cwd, ...(request.additionalDirectories ?? [])];
+        // Reads never reach the host's write guard. An unknown location is refused, not ignored.
+        const guard = (path: string | undefined, stage: "check" | "approve") => !request.guardWrite || params.toolCall.name === "Read" ? null
+          : path ? request.guardWrite({ toolCallId: params.toolCall.toolCallId, path }, stage) : "Escrita sem arquivo verificável.";
         if (request.autonomy && request.editPolicy && this.deps.autonomyDecision) {
           if (params.sessionId !== activeSession) return cancelled;
           const { toolCall, sessionId } = params;
@@ -282,6 +288,8 @@ export class AcpClient {
             audit(false, safe ? verified.reason : "Solicitação sem opção temporária segura ou fora do escopo.");
             return cancelled;
           }
+          const refused = guard(verified.locations[0], "check");
+          if (refused) { audit(false, refused); return cancelled; }
           if (verified.decision === "manual") {
             const reject = options.find(item => item.kind === "reject_once");
             let rejectIndex = 0;
@@ -302,9 +310,13 @@ export class AcpClient {
               audit(false, "O arquivo ou a operação mudou durante a revisão.");
               return cancelled;
             }
-          } else audit(true, verified.reason);
+          }
+          const changed = guard(verified.locations[0], "approve");
+          if (changed) { audit(false, changed); return cancelled; }
+          if (verified.decision === "approve") audit(true, verified.reason);
           return live() && stillScoped() ? { outcome: { outcome: "selected" as const, optionId: once[0]!.id } } : cancelled;
         }
+        let guardedPath: string | undefined;
         if (this.deps.editDecision && request.editPolicy) {
           const elevated = permissionRequiresElevation(params.toolCall, locations, roots);
           const verdict = elevated ? { decision: "deny" as const, reason: "Elevação ou rede não permitida neste fluxo.", locations: [] }
@@ -312,15 +324,19 @@ export class AcpClient {
               ? this.deps.areaReadDecision!(params.toolCall, request.cwd)
               : this.deps.editDecision(params.toolCall, roots, request.editPolicy, request.managedWorktreeRoots, Boolean(request.assertAreaScope));
           if (!live()) return cancelled;
-          if (verdict.decision !== "manual") {
+          guardedPath = verdict.locations[0];
+          const refused = verdict.decision === "deny" ? null : guard(guardedPath, "check");
+          if (verdict.decision !== "manual" || refused) {
             const once = options.filter((option) => option.kind === "allow_once" && option.id.length <= 200);
             const unique = new Set(options.map((option) => option.id)).size === options.length;
-            const approved = verdict.decision === "approve" && once.length === 1 && unique;
+            const eligible = verdict.decision === "approve" && once.length === 1 && unique;
+            const blocked = refused ?? (eligible ? guard(guardedPath, "approve") : null);
+            const approved = eligible && !blocked;
             request.onUpdate?.({ sessionId: params.sessionId, kind: "permission_auto_decision", payload: {
               toolCallId: params.toolCall.toolCallId, toolName: params.toolCall.name === "Edit" || params.toolCall.name === "Write" || params.toolCall.name === "Read" ? params.toolCall.name : "Ferramenta não elegível",
               locations: verdict.locations.length ? verdict.locations : locations, mode: request.editPolicy,
               decision: approved ? "approved" : "denied", optionId: approved ? once[0]!.id : null,
-              reason: verdict.decision === "approve" && !approved ? "Nenhuma opção allow_once única e segura." : verdict.reason
+              reason: blocked ?? (verdict.decision === "approve" && !approved ? "Nenhuma opção allow_once única e segura." : verdict.reason)
             } });
             return live() && stillScoped() && approved ? { outcome: { outcome: "selected" as const, optionId: once[0]!.id } } : cancelled;
           }
@@ -339,6 +355,7 @@ export class AcpClient {
           ...(params.toolCall.kind ? { toolKind: params.toolCall.kind } : {}),
           ...(params.toolCall.name ? { toolName: params.toolCall.name } : {}), locations, requiresElevation,
           options: this.deps.editDecision ? options.filter((item) => ["allow_once", "allow_always", "reject_once", "reject_always"].includes(item.kind)) : options });
+        if (live() && stillScoped() && options.some((item) => item.id === choice && item.kind === "allow_once") && guard(guardedPath, "approve")) return cancelled;
         return live() && stillScoped() && choice && options.some((item) => item.id === choice && (!this.deps.editDecision || ["allow_once", "reject_once", "reject_always"].includes(item.kind)))
           ? { outcome: { outcome: "selected" as const, optionId: choice } }
           : cancelled;

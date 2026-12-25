@@ -87,6 +87,57 @@ it("saves edits as a new revision and approves only the saved one", async () => 
   await waitFor(() => expect(approveCoordination).toHaveBeenCalledExactlyOnceWith("c1", "k1", { revision: 3, confirmExternal: true }));
 });
 
+const area = { id: "a1", projectId: "p1", directoryId: "base", name: "Interface", path: "apps/ui" };
+const write = { areaId: "a1", paths: ["src", "index.ts"], editPolicy: "scope" as const };
+
+it("adds writing by choice and approves only the scopes the host resolved", async () => {
+  const saveCoordinationPlan = vi.fn(async (_conversation: string, _id: string, input: { plan: CoordinationView["plan"] }): Promise<CoordinationView> => ({ ...draft, revision: 3, plan: input.plan,
+    grants: [{ subtaskId: "s1", areaId: "a1", areaName: "Interface", directoryId: "base", folder: "apps/ui", paths: ["index.ts", "src"], editPolicy: "scope", policy: null, fileCount: 7, identity: "i", state: "s" }] }));
+  const approveCoordination = vi.fn(async (..._input: unknown[]) => finished);
+  const client = { listCoordinations: vi.fn(async () => [draft]), getGroupChatOptions: vi.fn(async () => groupOptions), listProjectAreas: vi.fn(async () => [area]),
+    saveCoordinationPlan, approveCoordination } as unknown as ControlRoomClient;
+  render(<CoordinationPanel client={client} conversationId="c1" projectId="p1" version={0} onError={() => {}} />);
+  const user = userEvent.setup();
+  const toggle = await screen.findByRole("checkbox", { name: "Permitir que a subtarefa 1 edite arquivos" });
+  expect(toggle).not.toBeChecked();
+  await user.click(toggle);
+  const save = screen.getByRole("button", { name: "Salvar nova revisão" });
+  expect(save).toBeDisabled();
+  await user.type(screen.getByRole("textbox", { name: "Caminhos de escrita da subtarefa 1" }), "src{Enter}index.ts");
+  await user.selectOptions(screen.getByRole("combobox", { name: "Autorização de escrita da subtarefa 1" }), "scope");
+  await waitFor(() => expect(save).toBeEnabled());
+  await user.click(save);
+  await waitFor(() => expect(saveCoordinationPlan).toHaveBeenCalledWith("c1", "k1", { expectedRevision: 2,
+    plan: { ...draft.plan, subtasks: [{ ...draft.plan.subtasks[0], write }, draft.plan.subtasks[1]] } }));
+  expect(await screen.findByRole("region", { name: "Escopos de escrita desta revisão" })).toHaveTextContent("7 arquivo(s)");
+  const approve = screen.getByRole("button", { name: "Aprovar revisão 3 e executar" });
+  await user.click(screen.getByRole("checkbox", { name: /Aprovo a revisão 3/ }));
+  expect(approve).toBeDisabled();
+  await user.click(screen.getByRole("checkbox", { name: /Autorizo a escrita/ }));
+  await user.click(approve);
+  await waitFor(() => expect(approveCoordination).toHaveBeenCalledExactlyOnceWith("c1", "k1", { revision: 3, confirmExternal: true, confirmWrites: true }));
+});
+
+it("shows files, conflicts and the Git view, and answers a pending write", async () => {
+  const record = { areaId: "a1", taskId: "t1", executionId: "e1", steps: [{ at, text: "Escrita autorizada: src/a.ts." }],
+    files: [{ path: "src/a.ts", kind: "modified" as const }], conflicts: [] };
+  const running: CoordinationView = { ...finished, status: "running", runs: [{ ...finished.runs[0]!, status: "running", report: null, finishedAt: null, results: [
+    { subtaskId: "s1", status: "conflict", content: "", error: "Conflito", startedAt: at, finishedAt: at, write: { ...record, executionId: "e0", conflicts: [{ path: "src/b.ts", reason: "Mudou por fora." }] } },
+    { subtaskId: "s2", status: "running", content: "", error: null, startedAt: at, finishedAt: null, write: record }] }] };
+  const respondPermission = vi.fn(async (..._input: unknown[]) => {});
+  const getExecutionDetail = vi.fn(async () => ({ permissions: [{ id: "perm", executionId: "e1", toolCallId: "tool", title: "Alterar arquivo", toolKind: "edit", toolName: "Edit", locations: ["src/a.ts"],
+    requiresElevation: false, options: [{ id: "once", name: "Permitir uma vez", kind: "allow_once" }], status: "pending", selectedOptionId: null, createdAt: at, resolvedAt: null }] }));
+  const client = { listCoordinations: vi.fn(async () => [running]), getExecutionDetail, respondPermission } as unknown as ControlRoomClient;
+  render(<CoordinationPanel client={client} conversationId="c1" projectId="p1" version={0} onError={() => {}} />);
+  expect(await screen.findByText(/Parada por conflito/)).toBeInTheDocument();
+  expect(screen.getByText(/Mudou por fora/)).toBeInTheDocument();
+  expect(screen.getAllByText("src/a.ts").length).toBeGreaterThan(0);
+  for (const link of screen.getAllByText("Revisar na Central Git")) expect(link).toHaveAttribute("href", "#/git?project=p1&area=a1");
+  await userEvent.setup().click(await screen.findByRole("button", { name: "Permitir uma vez" }));
+  expect(respondPermission).toHaveBeenCalledExactlyOnceWith("e1", "perm", "once");
+  expect(getExecutionDetail).not.toHaveBeenCalledWith("e0");
+});
+
 it("shows authorship, gaps and criteria, and cancels a chosen subtask while running", async () => {
   const running: CoordinationView = { ...finished, id: "k2", status: "running", runs: [{ ...finished.runs[0]!, id: "r2", status: "running", report: null, finishedAt: null,
     results: [finished.runs[0]!.results[0]!, { subtaskId: "s2", status: "running", content: "Resposta parcial", error: null, startedAt: at, finishedAt: null }] }] };

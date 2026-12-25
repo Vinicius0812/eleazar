@@ -190,7 +190,7 @@ export interface GroupChatOptions {
 }
 export type {
   ApproveCoordinationInput, CoordinationParticipant, CoordinationPlan, CoordinationReport, CoordinationResult, CoordinationRun, CoordinationSubtask,
-  CoordinationView, CreateCoordinationInput, SaveCoordinationInput
+  CoordinationView, CoordinationWrite, CoordinationWriteGrant, CoordinationWriteRecord, CreateCoordinationInput, SaveCoordinationInput
 } from "../../../../src/core/coordination-types.js";
 export interface ConversationDetail { conversation: Conversation; messages: ConversationMessage[]; active: boolean; lastEventId: string | null; }
 export interface ConversationEvent { conversationId: string; sequence: number; id: string; kind: "message" | "chunk" | "updated"; payload: { message?: ConversationMessage; messageId?: string; text?: string }; createdAt: string; }

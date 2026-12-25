@@ -114,6 +114,11 @@ export interface AgentRunRequest {
   editPolicy?: EditPolicy;
   /** Host guard for the original Area and the exact execution root; never provided by the API caller. */
   assertAreaScope?(): void;
+  /**
+   * Extra host check of one verified Edit/Write in an Area turn; a returned text is the reason to refuse it.
+   * "check" comes before any question to the operator, "approve" immediately before the permission is granted.
+   */
+  guardWrite?(write: { toolCallId: string; path: string }, stage: "check" | "approve"): string | null;
   /** Provisioned by the host store, never accepted from a client execution payload. */
   managedWorktreeRoots?: readonly string[];
   /**

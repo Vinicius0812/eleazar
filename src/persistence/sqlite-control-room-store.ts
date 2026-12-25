@@ -31,6 +31,7 @@ import type { StoredProjectArea } from "../core/project-area.js";
 import type { Conversation, ConversationEvent, ConversationEventKind, ConversationMessage, ConversationSpace, ConversationSpaceSettings, ConversationStore, TaskProposal } from "../core/conversations.js";
 import type { ConversationImage, ImageMime } from "../core/conversation-attachments.js";
 import type { Coordination, CoordinationRun, CoordinationStatus, CoordinationStore } from "../core/coordination.js";
+import { scopesOverlap, type WriteScope } from "../core/write-scope.js";
 import { prunePrivateImages, readPrivateImage, removePrivateImage, writePrivateImage } from "./private-image-files.js";
 
 /** Operator choices of an existing database, read without migrating or writing to it. */
@@ -161,13 +162,32 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
     directoryIds = this.sharedDirectoryIds(directoryIds);
     if (!directoryIds.length) return false;
     const placeholders = directoryIds.map(() => "?").join(", ");
-    const exclusion = excludingTaskId ? "AND t.id <> ?" : "";
-    const row = this.#db.prepare(`SELECT 1 FROM tasks t JOIN task_directory_scopes scope ON scope.task_id = t.id
+    const rows = this.#db.prepare(`SELECT DISTINCT t.id FROM tasks t JOIN task_directory_scopes scope ON scope.task_id = t.id
       WHERE scope.directory_id IN (${placeholders}) AND t.uses_worktree = 0
-      AND ((t.status = 'running' OR (t.status = 'planning' AND t.waiting_for_slot = 0)) OR (t.status = 'waiting_approval' AND t.dispatch_lease IS NOT NULL)) ${exclusion} LIMIT 1`)
-      .get(...directoryIds, ...(excludingTaskId ? [excludingTaskId] : []));
-    return Boolean(row);
+      AND ((t.status = 'running' OR (t.status = 'planning' AND t.waiting_for_slot = 0)) OR (t.status = 'waiting_approval' AND t.dispatch_lease IS NOT NULL))`)
+      .all(...directoryIds) as Array<{ id: string }>;
+    const active = new Set(rows.map((row) => row.id));
+    const own = excludingTaskId ? this.#writeScopes.get(excludingTaskId)?.scope : undefined;
+    for (const id of this.heldWriteTaskIds()) {
+      // Two registered folders can be the same physical one under different paths.
+      if (this.#taskDirectoryIds(id).some((directoryId) => directoryIds.includes(directoryId)) ||
+        own && scopesOverlap(own, this.#writeScopes.get(id)!.scope)) active.add(id);
+    }
+    if (excludingTaskId) active.delete(excludingTaskId);
+    return [...active].some((id) => {
+      const other = this.#writeScopes.get(id)?.scope;
+      return !own || !other || scopesOverlap(own, other);
+    });
   }
+  /** Lives with the host: a restart ends the processes and the recovery fails their tasks, so nothing stays reserved. */
+  readonly #writeScopes = new Map<string, { scope: WriteScope; held: boolean }>();
+  reserveWriteScope(taskId: string, scope: WriteScope): void { this.#writeScopes.set(taskId, { scope, held: false }); }
+  holdWriteScope(taskId: string): void {
+    const entry = this.#writeScopes.get(taskId);
+    if (entry) entry.held = true;
+  }
+  releaseWriteScope(taskId: string): void { this.#writeScopes.delete(taskId); }
+  heldWriteTaskIds(): string[] { return [...this.#writeScopes].filter(([, entry]) => entry.held).map(([id]) => id); }
   hasActivePublicationForDirectories(directoryIds: readonly string[], excludingActionId?: string): boolean {
     const shared = this.sharedDirectoryIds(directoryIds);
     if (shared.some((id) => this.#projectPublications.has(id))) return true;
@@ -183,8 +203,8 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
     const createdImages: string[] = [];
     const directory = this.#taskImageDirectory();
     const create = this.#db.transaction(() => {
-      this.#db.prepare(`INSERT INTO tasks (id, project_id, area_id, target_directory_id, uses_worktree, title, prompt, priority, status, kind, worktree_path, dispatch_lease, comparison_id, agent_profile_id, profile_guidance_only, skill_ids_json, created_at, updated_at)
-        VALUES (@id, @projectId, @areaId, @targetDirectoryId, @usesWorktree, @title, @prompt, @priority, @status, @kind, @worktreePath, @dispatchLease, @comparisonId, @agentProfileId, @profileGuidanceOnly, @skillIdsJson, @createdAt, @updatedAt)`).run({ ...task, areaId: task.areaId ?? null, comparisonId: task.comparisonId ?? null,
+      this.#db.prepare(`INSERT INTO tasks (id, project_id, area_id, target_directory_id, uses_worktree, title, prompt, priority, status, kind, worktree_path, dispatch_lease, comparison_id, agent_profile_id, profile_guidance_only, skill_ids_json, coordination_run_id, created_at, updated_at)
+        VALUES (@id, @projectId, @areaId, @targetDirectoryId, @usesWorktree, @title, @prompt, @priority, @status, @kind, @worktreePath, @dispatchLease, @comparisonId, @agentProfileId, @profileGuidanceOnly, @skillIdsJson, @coordinationRunId, @createdAt, @updatedAt)`).run({ ...task, areaId: task.areaId ?? null, coordinationRunId: task.coordinationRunId ?? null, comparisonId: task.comparisonId ?? null,
         agentProfileId: task.agentProfileId ?? null, profileGuidanceOnly: task.profileGuidanceOnly ? 1 : 0, skillIdsJson: task.skillIds?.length ? JSON.stringify(task.skillIds) : null, usesWorktree: task.usesWorktree ? 1 : 0 });
       this.#replaceTaskDirectoryScope(task.id, task.directoryIds);
       if (imageInput?.images.length) {
@@ -754,6 +774,7 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
     this.#addColumnIfMissing("tasks", "agent_profile_id", "TEXT");
     this.#addColumnIfMissing("tasks", "profile_guidance_only", "INTEGER NOT NULL DEFAULT 0");
     this.#addColumnIfMissing("tasks", "skill_ids_json", "TEXT");
+    this.#addColumnIfMissing("tasks", "coordination_run_id", "TEXT");
     this.#addColumnIfMissing("executions", "lease_id", "TEXT");
     this.#addColumnIfMissing("executions", "output", "TEXT");
     this.#addColumnIfMissing("executions", "usage_json", "TEXT");
@@ -1030,6 +1051,7 @@ function mapTask(row: unknown, directoryIds: string[], branch: string | null): C
     kind: stringValue(item, "kind") as ControlRoomTask["kind"], worktreePath: nullableString(item, "worktree_path"), branch, dispatchLease: nullableString(item, "dispatch_lease"),
     ...(item.status === "planning" && item.waiting_for_slot === 1 ? { waitingForSlot: true as const } : {}),
     ...(typeof item.area_id === "string" ? { areaId: item.area_id } : {}),
+    ...(typeof item.coordination_run_id === "string" ? { coordinationRunId: item.coordination_run_id } : {}),
     ...(item.comparison_id ? { comparisonId: stringValue(item, "comparison_id") } : {}),
     ...(item.pinned_at ? { pinnedAt: stringValue(item, "pinned_at") } : {}),
     ...(item.agent_profile_id ? { agentProfileId: stringValue(item, "agent_profile_id") } : {}),

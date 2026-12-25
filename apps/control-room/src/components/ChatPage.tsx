@@ -510,7 +510,7 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
               onDismiss={(proposal) => conversationId && void act(() => client.dismissProposal(conversationId, proposal.id))}
               onPermission={(executionId, permissionId, optionId) => void act(async () => { await client.respondPermission(executionId, permissionId, optionId); setPermissionVersion((value) => value + 1); })} />
           ))}
-          {conversationId && canCoordinate && <CoordinationPanel key={conversationId} client={client} conversationId={conversationId} version={listVersion} onError={onError} />}
+          {conversationId && canCoordinate && <CoordinationPanel key={conversationId} client={client} conversationId={conversationId} projectId={selectedProjectId ?? undefined} areaId={areaId ?? undefined} version={listVersion} onError={onError} />}
           <div ref={end} />
         </div>
         <form className="chat-composer" onSubmit={(event) => void send(event)}>
@@ -553,7 +553,7 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
                   <option value="manual">Eu escrevo, sem enviar nada agora</option>
                 </select></label>
             </div>
-            <p className="chat-composer-hint">Você revisa e edita o plano antes de aprovar. Os participantes respondem somente em texto, sem editar arquivos. O contexto inclui o pedido e o conteúdo dos arquivos selecionados pelo +. Pastas são enviadas apenas como caminho, e o histórico da conversa fica de fora.</p>
+            <p className="chat-composer-hint">Você revisa e edita o plano antes de aprovar. Os participantes respondem somente em texto, a menos que você permita, no plano, que uma subtarefa edite caminhos de uma Área. O contexto inclui o pedido e o conteúdo dos arquivos selecionados pelo +. Pastas são enviadas apenas como caminho, e o histórico da conversa fica de fora.</p>
             {coordinationProblem && <p role="alert" className="chat-composer-hint">{coordinationProblem}</p>}
             {groupOptions && !eligibleProviders(coordinationProviders).length && <p role="alert" className="chat-composer-hint">Nenhum modelo com sessão de texto isolada está disponível agora.</p>}
             <ul aria-label="Provedores não elegíveis">{coordinationProviders.filter((provider) => !eligibleProviders([provider]).length).map((provider) =>

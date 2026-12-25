@@ -1,9 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { AutonomySummary } from "./AutonomySummary.js";
 import { chatReferenceLabel } from "./ChatReferences.js";
+import { PermissionCard } from "./ExecutionSession.js";
 import type { ChatReference } from "../services/chat-reference-types.js";
+import { useProjectAreas } from "../services/project-areas.js";
 import type {
-  ControlRoomClient, CoordinationParticipant, CoordinationPlan, CoordinationReport, CoordinationResult, CoordinationRun, CoordinationView, GroupCliProviderOption
+  ControlRoomClient, CoordinationParticipant, CoordinationPlan, CoordinationReport, CoordinationResult, CoordinationRun, CoordinationView,
+  CoordinationWrite, CoordinationWriteGrant, CoordinationWriteRecord, ExecutionPermission, GroupCliProviderOption, ProjectArea
 } from "../services/contracts.js";
 import "./coordination.css";
 
@@ -19,8 +23,11 @@ const runLabel: Record<CoordinationRun["status"], string> = {
   running: "Em execução", consolidating: "Consolidando", done: "Concluída", partial: "Concluída com ressalvas", failed: "Sem respostas", cancelled: "Cancelada", interrupted: "Interrompida"
 };
 const resultLabel: Record<CoordinationResult["status"], string> = {
-  pending: "Na fila", running: "Respondendo", done: "Concluída", failed: "Falhou", cancelled: "Cancelada", blocked: "Não iniciada", interrupted: "Interrompida"
+  pending: "Na fila", running: "Respondendo", done: "Concluída", failed: "Falhou", cancelled: "Cancelada", blocked: "Não iniciada", interrupted: "Interrompida", conflict: "Parada por conflito"
 };
+const editPolicyLabel: Record<CoordinationWrite["editPolicy"], string> = { scope: "Editar no escopo aprovado", review: "Perguntar antes de cada escrita" };
+const fileLabel: Record<CoordinationWriteRecord["files"][number]["kind"], string> = { created: "Criado", modified: "Alterado", deleted: "Removido" };
+const pathLabel = (path: string) => path === "." ? "toda a Área" : path;
 const criterionLabel: Record<CoordinationReport["criteria"][number]["status"], string> = { met: "Atendido", unmet: "Não atendido", unverified: "Não verificado" };
 
 export const eligibleProviders = (providers: readonly GroupCliProviderOption[] = []) => providers.filter((item) => item.available === true && Boolean(item.models?.length));
@@ -51,9 +58,13 @@ function References({ items }: { items: readonly ChatReference[] }) {
 }
 
 /** Plans of one conversation. State lives on the host, so reopening the page resumes from there. */
-export function CoordinationPanel({ client, conversationId, version, onError }: {
+export function CoordinationPanel({ client, conversationId, projectId, areaId, version, onError }: {
   client: ControlRoomClient;
   conversationId: string;
+  /** Needed to offer write subtasks. */
+  projectId?: string | undefined;
+  /** An Area conversation can only write in its own Area. */
+  areaId?: string | undefined;
   /** Changes when the composer creates a plan. */
   version: number;
   onError(message: string): void;
@@ -65,6 +76,7 @@ export function CoordinationPanel({ client, conversationId, version, onError }: 
   // A response requested before an action must not overwrite the state the action returned.
   const generation = useRef(0);
   const active = items.some(inProgress);
+  const areas = (useProjectAreas(client, items.length ? projectId : undefined)?.areas ?? []).filter((area) => !areaId || area.id === areaId);
 
   const load = useCallback(async () => {
     if (!client.listCoordinations) return;
@@ -113,16 +125,20 @@ export function CoordinationPanel({ client, conversationId, version, onError }: 
   if (!items.length) return loadError ? <p className="chat-note" role="status">{loadError}</p> : null;
   return <section className="coordination-list" aria-label="Planos de coordenação">
     {loadError && <p className="chat-note" role="status">{loadError}</p>}
-    {items.map((item) => <CoordinationCard key={item.id} item={item} providers={providers} busy={busy}
+    {items.map((item) => <CoordinationCard key={item.id} item={item} providers={providers} busy={busy} client={client} projectId={projectId} areas={areas} onError={onError}
       onSave={(plan, refreshContext) => act(() => client.saveCoordinationPlan?.(conversationId, item.id, { expectedRevision: item.revision, plan, ...(refreshContext ? { refreshContext } : {}) }))}
-      onApprove={() => act(() => client.approveCoordination?.(conversationId, item.id, { revision: item.revision, confirmExternal: true }))}
+      onApprove={() => act(() => client.approveCoordination?.(conversationId, item.id, { revision: item.revision, confirmExternal: true, ...(item.grants?.length ? { confirmWrites: true as const } : {}) }))}
       onCancel={(subtaskId) => act(() => client.cancelCoordination?.(conversationId, item.id, subtaskId))} />)}
   </section>;
 }
 
-function CoordinationCard({ item, providers, busy, onSave, onApprove, onCancel }: {
+/** What a run needs to show writes: pending permissions and the way to the Area's Git view. */
+interface WriteContext { client: ControlRoomClient; projectId: string | undefined; onError(message: string): void }
+
+function CoordinationCard({ item, providers, busy, client, projectId, areas, onError, onSave, onApprove, onCancel }: WriteContext & {
   item: CoordinationView;
   providers: readonly GroupCliProviderOption[];
+  areas: readonly ProjectArea[];
   busy: boolean;
   onSave(plan: CoordinationPlan, refreshContext: boolean): void;
   onApprove(): void;
@@ -133,6 +149,7 @@ function CoordinationCard({ item, providers, busy, onSave, onApprove, onCancel }
   const [latest, ...older] = item.runs;
   const showLatest = item.status === "running" || item.status === "finished";
   const previous = showLatest ? older : item.runs;
+  const writes: WriteContext = { client, projectId, onError };
   return <article className="chat-card coordination-card" aria-label={`Coordenação: ${item.request.slice(0, 80)}`}>
     <div className="proposal-heading">
       <strong>Coordenação de modelos</strong>
@@ -143,8 +160,8 @@ function CoordinationCard({ item, providers, busy, onSave, onApprove, onCancel }
     <References items={item.references} />
     {item.notice && <p role="status">{item.notice}</p>}
     {item.status === "planning" && <p role="status">O coordenador está preparando um plano. Nenhuma subtarefa foi enviada.</p>}
-    {(item.status === "draft" || revising) && <PlanEditor key={`${item.revision}-${item.status}`} item={item} providers={providers} busy={busy} onSave={onSave} onApprove={onApprove} />}
-    {showLatest && latest && <RunDetails run={latest} busy={busy} onCancel={onCancel} />}
+    {(item.status === "draft" || revising) && <PlanEditor key={`${item.revision}-${item.status}`} item={item} providers={providers} areas={areas} busy={busy} onSave={onSave} onApprove={onApprove} />}
+    {showLatest && latest && <RunDetails run={latest} busy={busy} writes={writes} onCancel={onCancel} />}
     {inProgress(item) && <div className="chat-card-actions">
       <small>Cancelar não desfaz o consumo de um pedido já recebido pelo provedor.</small>
       <button type="button" className="secondary" disabled={busy} onClick={() => onCancel()}>{item.status === "planning" ? "Cancelar planejamento" : "Cancelar coordenação"}</button>
@@ -152,17 +169,52 @@ function CoordinationCard({ item, providers, busy, onSave, onApprove, onCancel }
     {item.status === "finished" && !revising && <div className="chat-card-actions">
       <button type="button" className="secondary" disabled={busy} onClick={() => setRevising(true)}>Preparar nova revisão</button>
     </div>}
-    {previous.map((run) => <details key={run.id}><summary>Execução da revisão {run.revision}: {runLabel[run.status]}</summary><RunDetails run={run} busy={busy} /></details>)}
+    {previous.map((run) => <details key={run.id}><summary>Execução da revisão {run.revision}: {runLabel[run.status]}</summary><RunDetails run={run} busy={busy} writes={writes} /></details>)}
   </article>;
 }
 
-type DraftSubtask = Omit<CoordinationPlan["subtasks"][number], "criteria" | "participant"> & { criteria: string; participant: CoordinationParticipant | null };
-const toDraft = (plan: CoordinationPlan): DraftSubtask[] => plan.subtasks.map((item) => ({ ...item, criteria: item.criteria.join("\n") }));
-const criteriaOf = (text: string) => text.split("\n").map((line) => line.trim()).filter(Boolean);
+type DraftWrite = Omit<CoordinationWrite, "paths"> & { paths: string };
+type DraftSubtask = Omit<CoordinationPlan["subtasks"][number], "criteria" | "participant" | "write"> & { criteria: string; participant: CoordinationParticipant | null; write: DraftWrite | null };
+const toDraft = (plan: CoordinationPlan): DraftSubtask[] => plan.subtasks.map(({ write, ...item }) => ({ ...item, criteria: item.criteria.join("\n"),
+  write: write ? { ...write, paths: write.paths.join("\n") } : null }));
+const linesOf = (text: string) => text.split("\n").map((line) => line.trim()).filter(Boolean);
 
-function PlanEditor({ item, providers, busy, onSave, onApprove }: {
+/** Opt-in of one subtask: Area, relative paths and how each write is approved. */
+function WriteOptions({ number, value, areas, onChange }: { number: number; value: DraftWrite | null; areas: readonly ProjectArea[]; onChange(next: DraftWrite | null): void }) {
+  if (!value && !areas.length) return null;
+  return <div role="group" aria-label={`Escrita da subtarefa ${number}`} className="coordination-write">
+    <label className="coordination-toggle"><input type="checkbox" aria-label={`Permitir que a subtarefa ${number} edite arquivos`} checked={value !== null}
+      onChange={(event) => onChange(event.target.checked ? { areaId: areas[0]?.id ?? "", paths: "", editPolicy: "review" } : null)} /> Permitir que esta subtarefa edite arquivos</label>
+    {value && <>
+      <label>Área<select aria-label={`Área da subtarefa ${number}`} value={areas.some((area) => area.id === value.areaId) ? value.areaId : ""} onChange={(event) => onChange({ ...value, areaId: event.target.value })}>
+        {!areas.some((area) => area.id === value.areaId) && <option value="">Selecione uma Área</option>}
+        {areas.map((area) => <option key={area.id} value={area.id}>{area.name} · {area.path}</option>)}
+      </select></label>
+      <label>Autorização<select aria-label={`Autorização de escrita da subtarefa ${number}`} value={value.editPolicy} onChange={(event) => onChange({ ...value, editPolicy: event.target.value === "scope" ? "scope" : "review" })}>
+        <option value="review">{editPolicyLabel.review}</option><option value="scope">{editPolicyLabel.scope}</option>
+      </select></label>
+      <label>Arquivos ou pastas, um por linha<textarea aria-label={`Caminhos de escrita da subtarefa ${number}`} rows={2} value={value.paths} placeholder={"componentes\nindex.ts"}
+        onChange={(event) => onChange({ ...value, paths: event.target.value })} /><small>Relativos à Área, até 20. Use . para a Área inteira.</small></label>
+    </>}
+  </div>;
+}
+
+function GrantList({ grants, plan }: { grants: readonly CoordinationWriteGrant[]; plan: CoordinationPlan }) {
+  return <section aria-label="Escopos de escrita desta revisão">
+    <h3>Escopos de escrita desta revisão</h3>
+    <ul>{grants.map((grant) => <li key={grant.subtaskId}>
+      <strong>{plan.subtasks.find((subtask) => subtask.id === grant.subtaskId)?.title ?? grant.subtaskId}</strong>: {grant.areaName} (<code>{grant.folder}</code>)
+      <ul>{grant.paths.map((path) => <li key={path}><code>{pathLabel(path)}</code></li>)}</ul>
+      <p>{editPolicyLabel[grant.editPolicy]}. {grant.fileCount} arquivo(s) existente(s) conferido(s).</p>
+      <AutonomySummary policy={grant.policy} review={grant.editPolicy === "review"} />
+    </li>)}</ul>
+  </section>;
+}
+
+function PlanEditor({ item, providers, areas, busy, onSave, onApprove }: {
   item: CoordinationView;
   providers: readonly GroupCliProviderOption[];
+  areas: readonly ProjectArea[];
   busy: boolean;
   onSave(plan: CoordinationPlan, refreshContext: boolean): void;
   onApprove(): void;
@@ -171,23 +223,28 @@ function PlanEditor({ item, providers, busy, onSave, onApprove }: {
   const [subtasks, setSubtasks] = useState(() => toDraft(item.plan));
   const [dirty, setDirty] = useState(false);
   const [consent, setConsent] = useState(false);
+  const [writeConsent, setWriteConsent] = useState(false);
+  const grants = item.grants ?? [];
+  const writes = subtasks.some((subtask) => subtask.write);
   const isEligible = (value: CoordinationParticipant | null) => Boolean(value) &&
     eligibleProviders(providers).some((provider) => provider.id === value!.provider && provider.models?.some((model) => model.id === value!.model));
   const eligible = isEligible(coordinator) && subtasks.every((subtask) => isEligible(subtask.participant));
-  const complete = subtasks.every((subtask) => subtask.title.trim() && subtask.objective.trim() && subtask.scope.trim() && criteriaOf(subtask.criteria).length);
-  const change = (next: DraftSubtask[]) => { setSubtasks(next); setDirty(true); setConsent(false); };
+  const complete = subtasks.every((subtask) => subtask.title.trim() && subtask.objective.trim() && subtask.scope.trim() && linesOf(subtask.criteria).length
+    && (!subtask.write || (subtask.write.areaId && linesOf(subtask.write.paths).length)));
+  const touch = () => { setDirty(true); setConsent(false); setWriteConsent(false); };
+  const change = (next: DraftSubtask[]) => { setSubtasks(next); touch(); };
   const update = (id: string, patch: Partial<DraftSubtask>) => change(subtasks.map((subtask) => subtask.id === id ? { ...subtask, ...patch } : subtask));
   const recipients = [...new Set([...subtasks.map((subtask) => subtask.participant), coordinator].filter((value) => value !== null).map(participantLabel))];
 
   function save(refreshContext: boolean) {
     if (!coordinator) return;
-    onSave({ coordinator, subtasks: subtasks.flatMap((subtask) => subtask.participant
-      ? [{ ...subtask, criteria: criteriaOf(subtask.criteria), participant: subtask.participant }] : []) }, refreshContext);
+    onSave({ coordinator, subtasks: subtasks.flatMap(({ write, participant, ...subtask }) => participant
+      ? [{ ...subtask, criteria: linesOf(subtask.criteria), participant, ...(write ? { write: { ...write, paths: linesOf(write.paths) } } : {}) }] : []) }, refreshContext);
   }
   function add() {
     let number = subtasks.length + 1;
     while (subtasks.some((subtask) => subtask.id === `s${number}`)) number += 1;
-    change([...subtasks, { id: `s${number}`, title: "", objective: "", scope: "", criteria: "", dependsOn: [], participant: coordinator }]);
+    change([...subtasks, { id: `s${number}`, title: "", objective: "", scope: "", criteria: "", dependsOn: [], participant: coordinator, write: null }]);
   }
   function remove(id: string) {
     change(subtasks.filter((subtask) => subtask.id !== id).map((subtask) => ({ ...subtask, dependsOn: subtask.dependsOn.filter((value) => value !== id) })));
@@ -196,7 +253,7 @@ function PlanEditor({ item, providers, busy, onSave, onApprove }: {
   return <div className="coordination-editor">
     <label>Coordenador e consolidação
       <ParticipantSelect label="Coordenador do plano" value={coordinator} providers={providers} disabled={busy}
-        onChange={(next) => { setCoordinator(next); setDirty(true); setConsent(false); }} /></label>
+        onChange={(next) => { setCoordinator(next); touch(); }} /></label>
     <ol>{subtasks.map((subtask, index) => {
       const number = index + 1;
       return <li key={subtask.id}><fieldset disabled={busy}>
@@ -207,6 +264,7 @@ function PlanEditor({ item, providers, busy, onSave, onApprove }: {
         <label>Objetivo<textarea aria-label={`Objetivo da subtarefa ${number}`} rows={2} maxLength={2000} value={subtask.objective} onChange={(event) => update(subtask.id, { objective: event.target.value })} /></label>
         <label>Escopo<textarea aria-label={`Escopo da subtarefa ${number}`} rows={2} maxLength={2000} value={subtask.scope} onChange={(event) => update(subtask.id, { scope: event.target.value })} /></label>
         <label>Critérios, um por linha (até 8)<textarea aria-label={`Critérios da subtarefa ${number}`} rows={2} value={subtask.criteria} onChange={(event) => update(subtask.id, { criteria: event.target.value })} /></label>
+        <WriteOptions number={number} value={subtask.write} areas={areas} onChange={(write) => update(subtask.id, { write })} />
         {subtasks.length > 1 && <div role="group" aria-label={`Dependências da subtarefa ${number}`} className="coordination-dependencies"><span>Depende de</span>
           {subtasks.filter((other) => other.id !== subtask.id).map((other) => <label key={other.id}><input type="checkbox" checked={subtask.dependsOn.includes(other.id)}
             onChange={(event) => update(subtask.id, { dependsOn: event.target.checked ? [...subtask.dependsOn, other.id] : subtask.dependsOn.filter((id) => id !== other.id) })} /> {other.title || other.id}</label>)}
@@ -217,21 +275,64 @@ function PlanEditor({ item, providers, busy, onSave, onApprove }: {
     {!eligible && <p role="status">Selecione participantes disponíveis em todas as subtarefas. Somente modelos com sessão de texto isolada são elegíveis.</p>}
     <div className="chat-card-actions">
       {subtasks.length < maxSubtasks && <button type="button" className="text-button" disabled={busy} onClick={add}>Adicionar subtarefa</button>}
-      {item.references.length > 0 && <button type="button" className="text-button" disabled={busy || !eligible || !complete} onClick={() => save(true)}>Atualizar contexto e salvar</button>}
+      {(item.references.length > 0 || writes) && <button type="button" className="text-button" disabled={busy || !eligible || !complete} onClick={() => save(true)}>{writes ? "Atualizar contexto e escopos e salvar" : "Atualizar contexto e salvar"}</button>}
       <button type="button" className="secondary" disabled={busy || !eligible || !complete || (!dirty && item.status === "draft")} onClick={() => save(false)}>Salvar nova revisão</button>
     </div>
     {item.status === "draft" && <>
+      {grants.length > 0 && !dirty && <GrantList grants={grants} plan={item.plan} />}
       <label className="chat-area-context"><input type="checkbox" checked={consent} disabled={busy || dirty || !eligible} onChange={(event) => setConsent(event.target.checked)} /> Aprovo
         a revisão {item.revision} e o envio do pedido, do contexto autorizado e das respostas das dependências para {recipients.join(", ")}. As respostas também vão ao coordenador. Pode haver consumo das assinaturas.</label>
+      {grants.length > 0 && <label className="chat-area-context"><input type="checkbox" checked={writeConsent} disabled={busy || dirty || !eligible} onChange={(event) => setWriteConsent(event.target.checked)} /> Autorizo
+        a escrita somente nos escopos acima, com as políticas apresentadas. As edições são feitas direto na pasta da Área, sem worktree, mesmo que o projeto use uma por tarefa. Nada é publicado.</label>}
       <div className="chat-card-actions">
         <small>{dirty ? "Salve a nova revisão antes de aprovar." : "Nenhuma subtarefa é enviada antes desta aprovação."}</small>
-        <button type="button" className="primary" disabled={busy || dirty || !consent || !eligible} onClick={onApprove}>Aprovar revisão {item.revision} e executar</button>
+        <button type="button" className="primary" disabled={busy || dirty || !consent || (grants.length > 0 && !writeConsent) || !eligible} onClick={onApprove}>Aprovar revisão {item.revision} e executar</button>
       </div>
     </>}
   </div>;
 }
 
-function RunDetails({ run, busy, onCancel }: { run: CoordinationRun; busy: boolean; onCancel?: (subtaskId: string) => void }) {
+/** Area tasks are not in the general inbox, so their questions are answered here. */
+function WritePermissions({ client, executionId, onError }: { client: ControlRoomClient; executionId: string; onError(message: string): void }) {
+  const [permissions, setPermissions] = useState<ExecutionPermission[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [version, setVersion] = useState(0);
+  useEffect(() => {
+    let alive = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    async function poll() {
+      const detail = await client.getExecutionDetail(executionId).catch(() => null);
+      if (!alive) return;
+      if (detail) setPermissions((detail.permissions ?? []).filter((permission) => permission.status === "pending"));
+      timer = setTimeout(() => void poll(), refreshMs);
+    }
+    void poll();
+    return () => { alive = false; clearTimeout(timer); };
+  }, [client, executionId, version]);
+  async function choose(permissionId: string, optionId: string) {
+    setBusy(true);
+    try { await client.respondPermission(executionId, permissionId, optionId); }
+    catch (error) { onError(error instanceof Error ? error.message : "Não foi possível responder à permissão."); }
+    finally { setBusy(false); setVersion((value) => value + 1); }
+  }
+  return <>{permissions.map((permission) => <PermissionCard key={permission.id} permission={permission} busy={busy} onChoose={(optionId) => void choose(permission.id, optionId)} />)}</>;
+}
+
+function WriteDetails({ record, live, client, projectId, onError }: WriteContext & { record: CoordinationWriteRecord; live: boolean }) {
+  return <section aria-label="Escrita na Área">
+    {live && record.executionId && <WritePermissions client={client} executionId={record.executionId} onError={onError} />}
+    {record.conflicts.length > 0 && <div role="alert"><strong>Mudanças não autorizadas encontradas</strong>
+      <ul>{record.conflicts.map((item) => <li key={item.path}><code>{pathLabel(item.path)}</code>: {item.reason}</li>)}</ul></div>}
+    <h4>Arquivos afetados</h4>
+    {record.files.length ? <ul>{record.files.map((file) => <li key={file.path}>{fileLabel[file.kind]}: <code>{file.path}</code></li>)}</ul>
+      : <p>{live ? "Nenhum arquivo alterado até agora." : "Nenhum arquivo alterado por escritas autorizadas."}</p>}
+    <details><summary>Providências ({record.steps.length})</summary><ol>{record.steps.map((step, index) => <li key={index}>
+      <time dateTime={step.at}>{new Date(step.at).toLocaleTimeString("pt-BR")}</time> {step.text}</li>)}</ol></details>
+    {projectId && <a className="text-button" href={`#/git?project=${encodeURIComponent(projectId)}&area=${encodeURIComponent(record.areaId)}`}>Revisar na Central Git</a>}
+  </section>;
+}
+
+function RunDetails({ run, busy, writes, onCancel }: { run: CoordinationRun; busy: boolean; writes: WriteContext; onCancel?: (subtaskId: string) => void }) {
   const subtaskOf = (id: string) => run.plan.subtasks.find((subtask) => subtask.id === id);
   const author = (id: string) => {
     const subtask = subtaskOf(id);
@@ -259,10 +360,11 @@ function RunDetails({ run, busy, onCancel }: { run: CoordinationRun; busy: boole
       const subtask = subtaskOf(result.subtaskId);
       const live = result.status === "running" || result.status === "pending";
       return <details key={result.subtaskId} open={result.status === "running"}>
-        <summary>{author(result.subtaskId)}: {resultLabel[result.status]}</summary>
+        <summary>{author(result.subtaskId)}: {result.write && result.status === "running" ? "Editando" : resultLabel[result.status]}</summary>
         {subtask && <p>{subtask.objective}</p>}
         {result.content && <p className="task-request-text">{result.content}</p>}
         {result.error && <p role="alert">{result.error}</p>}
+        {result.write && <WriteDetails record={result.write} live={result.status === "running"} {...writes} />}
         {live && onCancel && run.status === "running" && <button type="button" className="text-button" disabled={busy}
           aria-label={`Cancelar subtarefa ${subtask?.title ?? result.subtaskId}`} onClick={() => onCancel(result.subtaskId)}>Cancelar subtarefa</button>}
       </details>;

@@ -6,15 +6,19 @@ import type { ConversationStore } from "../core/conversations.js";
 import { CoordinationService, type CoordinationDeps } from "../core/coordination-service.js";
 import { coordinationError as failure, type CoordinationStore } from "../core/coordination.js";
 import type { GroupAcp } from "../core/group-chat.js";
+import { createAreaWriter } from "./area-write.js";
 import { readEditable, TaskFileExplorer } from "./file-explorer.js";
 import { eligible, ProjectAreas } from "./project-areas.js";
+import type { ControlRoomTaskExecutor } from "./task-executor.js";
 
 const maxReferences = 8;
 const maxContextBytes = 32 * 1024;
 
-/** Host wiring of the coordinator: the group's ACP transport and the project or Area context gate. */
-export function createCoordinationService(store: CoordinationStore & ConversationStore, service: ControlRoomService, groupAcp?: GroupAcp): CoordinationService {
-  return new CoordinationService(store, { context: coordinationContext(service), ...(groupAcp ? { groupAcp } : {}) });
+/** Host wiring of the coordinator: the group's ACP transport, the context gate and, with an executor, Area writes. */
+export function createCoordinationService(store: CoordinationStore & ConversationStore, service: ControlRoomService, groupAcp?: GroupAcp,
+  executor?: Pick<ControlRoomTaskExecutor, "runCoordinated" | "registry">): CoordinationService {
+  return new CoordinationService(store, { context: coordinationContext(service), ...(groupAcp ? { groupAcp } : {}),
+    ...(executor ? { writer: createAreaWriter(service, executor) } : {}) });
 }
 
 /** Contents of the selected files only. Folders are sent as paths, never listed. */

@@ -193,6 +193,7 @@ export class ControlRoomService {
       id: randomUUID(),
       projectId: input.projectId,
       ...(area ? { areaId: area.id } : {}),
+      ...(input.coordinationRunId ? { coordinationRunId: input.coordinationRunId } : {}),
       title: input.title.trim(),
       prompt: input.prompt.trim(),
       priority: input.priority ?? "normal",

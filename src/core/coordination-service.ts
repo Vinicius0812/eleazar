@@ -4,7 +4,8 @@ import type { ChatReference } from "./chat-reference-types.js";
 import { conversationTitle, type Conversation, type ConversationStore } from "./conversations.js";
 import {
   basicPlan, buildReport, consolidationTurn, coordinationError as failure, parseCoordinationPlan, parseParticipant, parsePlannerReply, planningTask, requestContext, subtaskTurn,
-  type Coordination, type CoordinationParticipant, type CoordinationResult, type CoordinationRun, type CoordinationStore, type CoordinationView
+  type Coordination, type CoordinationParticipant, type CoordinationPlan, type CoordinationResult, type CoordinationRun, type CoordinationStore, type CoordinationSubtask,
+  type CoordinationView, type CoordinationWriteGrant, type CoordinationWriteRecord
 } from "./coordination.js";
 import type { GroupAcp, GroupCliOption } from "./group-chat.js";
 
@@ -16,8 +17,24 @@ export interface CoordinationDeps {
    * "verify" fails when a reference changed since it was stamped; "refresh" stamps it again.
    */
   context(conversation: Conversation, references: unknown, mode: "verify" | "refresh"): Promise<{ references: ChatReference[]; context: string }>;
+  /** Runs write subtasks. Without it the coordination is text-only. */
+  writer?: CoordinationWriter;
   now?(): string;
   turnTimeoutMs?: number;
+}
+
+/** Host side of the write subtasks. Files, policies and providers stay behind this boundary. */
+export interface CoordinationWriter {
+  /** Resolves what each write subtask may touch now. This is what the operator reviews. */
+  stamp(conversation: Conversation, plan: CoordinationPlan): CoordinationWriteGrant[];
+  /** Fails when anything differs from the reviewed grants; otherwise their file state becomes the baseline of the run. */
+  open(conversation: Conversation, runId: string, plan: CoordinationPlan, grants: readonly CoordinationWriteGrant[]): CoordinationWriteSession;
+  recover(): void;
+}
+export interface CoordinationWriteSession {
+  overlaps(leftSubtaskId: string, rightSubtaskId: string): boolean;
+  /** Settles only after the agent process ended, also when cancelled. */
+  run(subtask: CoordinationSubtask, context: string, record: CoordinationWriteRecord, signal: AbortSignal, onChange: () => void): Promise<Outcome & { content: string }>;
 }
 
 interface Active {
@@ -27,7 +44,7 @@ interface Active {
   run?: CoordinationRun;
   timer?: ReturnType<typeof setTimeout> | undefined;
 }
-interface Outcome { status: "done" | "failed" | "cancelled"; error: string | null }
+export interface Outcome { status: "done" | "failed" | "cancelled" | "conflict"; error: string | null }
 
 const maxParallel = 3;
 const progressMs = 250;
@@ -40,8 +57,9 @@ function only(input: unknown, keys: readonly string[]): Record<string, unknown> 
 }
 
 /**
- * Plans, waits for an approval bound to one plan revision, runs the subtasks as isolated text turns and
- * consolidates them. It has no access to files, tasks or shells: the only outside effect is `GroupAcp.respond`.
+ * Plans, waits for an approval bound to one plan revision, runs the subtasks and consolidates them. Subtasks are
+ * isolated text turns through `GroupAcp.respond`, except the ones the operator marked for writing, which go to
+ * `CoordinationWriter`. It has no other access to files, tasks or shells.
  */
 export class CoordinationService {
   /** One entry per coordination that is reserving, planning or running. */
@@ -106,8 +124,11 @@ export class CoordinationService {
     this.assertIdle(conversationId);
     return this.#reserve(id, conversationId, async () => {
       const plan = parseCoordinationPlan(body.plan, await this.#options());
-      const references = body.refreshContext ? (await this.deps.context(this.#conversation(conversationId), current.references, "refresh")).references : current.references;
-      const next: Coordination = { ...current, plan, references, revision: current.revision + 1, status: "draft", notice: null, updatedAt: this.#now() };
+      const conversation = this.#conversation(conversationId);
+      const references = body.refreshContext ? (await this.deps.context(conversation, current.references, "refresh")).references : current.references;
+      const { grants: _previous, ...kept } = current;
+      const grants = plan.subtasks.some((item) => item.write) ? this.#writer().stamp(conversation, plan) : [];
+      const next: Coordination = { ...kept, plan, ...(grants.length ? { grants } : {}), references, revision: current.revision + 1, status: "draft", notice: null, updatedAt: this.#now() };
       if (!this.store.updateCoordination(next, current)) throw failure("O plano mudou durante a edição. Revise a versão atual.", 409);
       return null;
     });
@@ -116,26 +137,31 @@ export class CoordinationService {
   /** Approving the same revision again returns its run. A revision is never sent twice. */
   async approve(conversationId: string, id: string, input: unknown, localAccess: boolean): Promise<CoordinationView> {
     this.#requireLocal(localAccess);
-    const { revision, confirmExternal } = only(input, ["revision", "confirmExternal"]);
+    const { revision, confirmExternal, confirmWrites } = only(input, ["revision", "confirmExternal", "confirmWrites"]);
     if (typeof revision !== "number" || !Number.isSafeInteger(revision)) throw failure("Informe a revisão do plano aprovada.");
     if (confirmExternal !== true) throw failure("Confirme o envio aos participantes antes de executar.");
-    return this.#once(JSON.stringify(["approve", conversationId, id, revision]), async () => {
+    return this.#once(JSON.stringify(["approve", conversationId, id, revision, confirmWrites === true]), async () => {
       const current = this.#require(conversationId, id);
       if (this.store.listCoordinationRuns(id).some((run) => run.revision === revision)) return this.#view(current);
       if (current.revision !== revision) throw failure("A aprovação não corresponde à revisão atual do plano. Revise e aprove novamente.", 409);
       if (current.status !== "draft") throw failure("Este plano não está aguardando aprovação.", 409);
+      const writes = current.plan.subtasks.some((item) => item.write);
+      if (writes && confirmWrites !== true) throw failure("Este plano edita arquivos. Confirme os escopos de escrita apresentados antes de executar.");
       this.assertIdle(conversationId);
       return this.#reserve(id, conversationId, async (active) => {
         const plan = parseCoordinationPlan(current.plan, await this.#options());
-        const { references, context } = await this.deps.context(this.#conversation(conversationId), current.references, "verify");
+        const conversation = this.#conversation(conversationId);
+        const { references, context } = await this.deps.context(conversation, current.references, "verify");
         if (active.stop.signal.aborted) throw failure(cancelledBeforeSend, 409);
         const at = this.#now();
+        const runId = randomUUID();
+        const session = writes ? this.#writer().open(conversation, runId, plan, current.grants ?? []) : null;
         const running: Coordination = { ...current, status: "running", notice: null, updatedAt: at };
-        const run: CoordinationRun = { id: randomUUID(), coordinationId: id, revision, plan, references, status: "running", report: null, startedAt: at, finishedAt: null,
+        const run: CoordinationRun = { id: runId, coordinationId: id, revision, plan, ...(current.grants ? { grants: current.grants } : {}), references, status: "running", report: null, startedAt: at, finishedAt: null,
           results: plan.subtasks.map((item) => ({ subtaskId: item.id, status: "pending", content: "", error: null, startedAt: null, finishedAt: null })) };
         if (!this.store.startCoordinationRun(running, run)) throw failure("O plano mudou antes da execução. Nada foi enviado.", 409);
         active.run = run;
-        return () => this.#run(running, run, requestContext(current.request, context), active);
+        return () => this.#run(running, run, requestContext(current.request, context), active, session);
       });
     });
   }
@@ -158,6 +184,7 @@ export class CoordinationService {
   /** Runs once at startup, before any request. Nothing is sent again by itself. */
   recoverInterrupted(): void {
     const at = this.#now();
+    this.deps.writer?.recover();
     for (const item of this.store.listActiveCoordinations()) {
       if (item.status === "planning") {
         this.store.updateCoordination({ ...item, status: "draft", updatedAt: at,
@@ -167,7 +194,8 @@ export class CoordinationService {
       for (const run of this.store.listCoordinationRuns(item.id)) {
         if (run.status !== "running" && run.status !== "consolidating") continue;
         for (const result of run.results) {
-          if (result.status === "pending" || result.status === "running") Object.assign(result, { status: "interrupted", finishedAt: at });
+          if (result.status === "pending" || result.status === "running") Object.assign(result, { status: "interrupted", finishedAt: at,
+            ...(result.write ? { error: "O Eleazar foi reiniciado durante a escrita. A lista de arquivos pode estar incompleta; revise a Área na Central Git." } : {}) });
         }
         run.report = buildReport(run, null, "O Eleazar foi reiniciado antes da consolidação.");
         run.status = "interrupted";
@@ -194,9 +222,11 @@ export class CoordinationService {
     this.store.updateCoordination(next, coordination);
   }
 
-  async #run(coordination: Coordination, run: CoordinationRun, context: string, active: Active): Promise<void> {
+  async #run(coordination: Coordination, run: CoordinationRun, context: string, active: Active, session: CoordinationWriteSession | null): Promise<void> {
     const resultOf = (id: string) => run.results.find((item) => item.subtaskId === id)!;
     const inFlight = new Map<string, Promise<void>>();
+    const collides = (subtask: CoordinationSubtask) => Boolean(subtask.write && session) &&
+      run.plan.subtasks.some((other) => other.write && inFlight.has(other.id) && session!.overlaps(subtask.id, other.id));
     try {
       for (;;) {
         let blocked: boolean;
@@ -211,14 +241,17 @@ export class CoordinationService {
             if (missing.length) {
               this.#finish(result, { status: "blocked", error: `Não iniciada: sem a resposta de ${missing.map((item) => item.subtaskId).join(", ")}.` });
               blocked = true;
-            } else if (inFlight.size < maxParallel && dependencies.every((item) => item.status === "done")) {
+            } else if (inFlight.size < maxParallel && dependencies.every((item) => item.status === "done") && !collides(subtask)) {
               const controller = new AbortController();
               active.turns.set(subtask.id, controller);
               Object.assign(result, { status: "running", startedAt: this.#now() });
-              inFlight.set(subtask.id, this.#turn(controller, subtask.participant, subtaskTurn(run, subtask, context), (chunk) => {
-                result.content += chunk;
-                this.#progress(active);
-              }, active.stop.signal).then((outcome) => {
+              const turn = subtaskTurn(run, subtask, context);
+              const work = subtask.write ? this.#write(session, AbortSignal.any([controller.signal, active.stop.signal]), subtask, turn.text, result, active)
+                : this.#turn(controller, subtask.participant, turn, (chunk) => {
+                  result.content += chunk;
+                  this.#progress(active);
+                }, active.stop.signal);
+              inFlight.set(subtask.id, work.then((outcome) => {
                 this.#finish(result, outcome);
                 active.turns.delete(subtask.id);
                 inFlight.delete(subtask.id);
@@ -256,6 +289,20 @@ export class CoordinationService {
     run.finishedAt = this.#now();
     this.#flush(active);
     this.store.updateCoordination({ ...coordination, status: "finished", updatedAt: run.finishedAt }, coordination);
+  }
+
+  /** One write subtask. Its record is kept whatever the outcome, because files may already have changed. */
+  async #write(session: CoordinationWriteSession | null, signal: AbortSignal, subtask: CoordinationSubtask, context: string, result: CoordinationResult, active: Active): Promise<Outcome> {
+    const record: CoordinationWriteRecord = { areaId: subtask.write!.areaId, taskId: null, executionId: null, steps: [], files: [], conflicts: [] };
+    result.write = record;
+    try {
+      if (!session) throw failure("A execução de escrita não está disponível.", 409);
+      const { content, status, error } = await session.run(subtask, context, record, signal, () => this.#progress(active));
+      result.content = content;
+      return { status, error };
+    } catch (error) {
+      return signal.aborted ? { status: "cancelled", error: null } : { status: "failed", error: error instanceof Error ? error.message : "A escrita não foi iniciada." };
+    }
   }
 
   /** One isolated turn. It settles on timeout or cancellation even if the transport does not. */
@@ -335,6 +382,10 @@ export class CoordinationService {
   #acp(): GroupAcp {
     if (!this.deps.groupAcp) throw failure("CLI/ACP indisponível. Nada foi enviado.", 409);
     return this.deps.groupAcp;
+  }
+  #writer(): CoordinationWriter {
+    if (!this.deps.writer) throw failure("Este servidor não tem um executor para escrever em Áreas.", 409);
+    return this.deps.writer;
   }
   #requireLocal(localAccess: boolean): void {
     if (!localAccess) throw failure("Use a interface local direta para coordenar modelos.", 403);

@@ -371,7 +371,9 @@ export class TaskFileExplorer {
       throw conflict("Uma publicação ocupa esta pasta. Aguarde a conclusão antes de salvar.");
     }
     const target = realpathSync.native(directory.path);
-    for (const task of this.service.listTasks().filter((item) => item.dispatchLease)) {
+    // A cancelled coordinated writer keeps the folder until its process ends.
+    const held = this.service.store.heldWriteTaskIds();
+    for (const task of this.service.listTasks().filter((item) => item.dispatchLease || held.includes(item.id))) {
       for (const root of this.roots(task.id)) {
         let active: string;
         try { active = realpathSync.native(root.path); } catch { active = resolve(root.path); }

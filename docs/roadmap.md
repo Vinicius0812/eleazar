@@ -394,7 +394,7 @@ Estas são sugestões de expansão, além das pendências já identificadas.
 
 ### Coordenador de agentes
 
-Atualização da etapa 5.2: a coordenação textual com plano editável, aprovação por revisão e consolidação está disponível no espaço Code. Veja [uso e limites](coordenacao-de-modelos.md). A execução paralela com edição de arquivos continua pendente.
+Atualização da etapa 5.2: a coordenação textual com plano editável, aprovação por revisão e consolidação está disponível no espaço Code. Veja [uso e limites](coordenacao-de-modelos.md). A etapa 5.3 acrescenta subtarefas que editam caminhos aprovados de uma Área, em paralelo quando os escopos são independentes.
 
 Permitir que o Eleazar decomponha uma solicitação em tarefas menores, distribua responsabilidades e consolide os resultados.
 

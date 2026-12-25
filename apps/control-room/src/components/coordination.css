@@ -15,4 +15,10 @@
 }
 .coordination-dependencies { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; font-size: var(--type-meta); }
 .coordination-editor .coordination-dependencies label { display: inline-flex; align-items: center; }
+.coordination-write {
+  grid-column: 1 / -1; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: 8px;
+  padding-block-start: 8px; border-block-start: 1px solid var(--border-strong);
+}
+.coordination-editor .coordination-write .coordination-toggle { grid-column: 1 / -1; display: inline-flex; align-items: center; gap: 6px; }
+.coordination-editor section ul { margin: 0; padding-inline-start: 18px; font-size: var(--type-support); }
 .coordination-dependencies button { margin-inline-start: auto; }
