@@ -180,6 +180,8 @@ Cada item traz o plano pendente e a última execução, com estados, dependênci
 
 `totals` e `items` vêm da mesma leitura. Em `totals.tokens`, `total` é nulo quando nenhuma execução informou o campo. As tarefas vêm de `executions`; os turnos de texto, dos registros da coordenação. O banco não ganha tabelas nem contadores, então dados anteriores são lidos como estão.
 
+`#/orchestration?view=routing` abre a [Inteligência de roteamento](#inteligência-de-roteamento).
+
 ### Sugestão de edição por seleção
 
 No explorador do projeto ou da tarefa, selecione um trecho já salvo e descreva a edição. O Eleazar envia ao provedor somente o trecho e o pedido, além das instruções de formato. Selecione apenas texto que possa compartilhar. O caminho, o restante do arquivo, a revisão e a conversa da tarefa ficam de fora. A sugestão não altera o arquivo. Revise a substituição no rascunho e use **Salvar** para gravar.
@@ -301,6 +303,43 @@ npm run control-room
 - `POST /providers/:id/settings` também aceita `dailyTokenBudget` (inteiro positivo ou `null`), salvo em `provider_settings.daily_token_budget`.
 - `usage.quota` em `GET /providers/status` traz `{ usedPercent, source, dailyTokenBudget, todayTokens, state }`: o limite da conta quando o provedor o informa (Codex), ou os tokens das execuções encerradas hoje contra o orçamento, valendo o mais apertado.
 - O roteador lê a cota sem abrir processos: a partir de 80% o provedor perde 40 pontos e, com 100%, o Automático deixa de escolhê-lo. A escolha explícita de um provedor continua valendo.
+
+### Inteligência de roteamento
+
+Em **Orquestração → Inteligência de roteamento**, veja quem o Automático escolheria agora, por quê, e as escolhas já feitas. A decisão é local: usa o SQLite e nunca envia prompts. Se for preciso confirmar os modelos anunciados, o host abre uma sessão sem prompt.
+
+Quando vale:
+
+- Só em tarefas sem provedor definido. Escolha explícita, agente, padrão por finalidade, imagens, continuação e retomada têm prioridade, e as políticas, permissões e limites continuam iguais.
+- Cada participante é um provedor ACP com um modelo. Ele precisa estar apto no Automático e o modelo precisa ser anunciado. Fora de Áreas, um modelo padrão salvo em Provedores é o único participante daquele provedor.
+- São comparadas execuções do mesmo projeto, da mesma Área (ou de nenhuma) e da mesma finalidade, dentro do período. Ficam fora as interrompidas, as canceladas, as escritas de coordenações e as que não registraram provedor ou modelo.
+- São necessários ao menos dois participantes com a amostra mínima. Sem isso, vale a afinidade de sempre, e o motivo fica registrado.
+
+Como a nota é calculada, de 0 a 100:
+
+| Critério | Peso inicial | Medida |
+|---|---|---|
+| Sucesso | 30 | Execuções concluídas sobre concluídas e falhas |
+| Qualidade | 25 | Suas avaliações: excelente 100%, boa 75%, regular 50%, ruim 25%, retrabalho 0% |
+| Consumo | 20 | Mediana dos tokens informados nas concluídas; o menor recebe a maior nota |
+| Duração | 15 | Mediana das concluídas, sem as que pediram permissão a você |
+| Disponibilidade | 10 | O menor entre a folga da cota e as vagas livres do provedor |
+
+- Sucesso e qualidade são puxados para o meio quando a amostra é pequena. Um participante sem dado em um critério recebe 50 pontos nele; se ninguém tiver o dado, o critério sai e os outros assumem o peso.
+- O orçamento diário é projetado com os tokens de hoje, as execuções em andamento ou na fila e a próxima. A partir de 80% de cota, a nota perde 40 pontos.
+- Empates seguem afinidade, tamanho da amostra, provedor e modelo, nesta ordem.
+- **Econômica** triplica o peso do consumo, **Rapidez** triplica o da duração e **Desempenho** multiplica sucesso por 1,5 e qualidade por 2. **Manual** mantém a comparação na tela, mas o Automático volta a usar só a afinidade.
+
+A configuração de um projeto substitui a global por inteiro. Avalie uma execução na página da rodada ou no histórico de escolhas. Cada escolha guarda a versão do algoritmo, a configuração, os pesos, os indicadores e as execuções usadas; mudanças posteriores não a alteram. Decisões anteriores a esta versão não têm esse registro e não aparecem no histórico.
+
+Limites: combinações sem amostra não são testadas automaticamente; para incluí-las, execute-as por escolha explícita. Provedores podem contar tokens de formas diferentes. Excluir uma tarefa remove as execuções, avaliações e escolhas dela.
+
+Rotas em `/api/control-room`:
+
+- `GET /routing/settings?projectId=` devolve `{ global, project, effective, source }`. `POST` com `{ "settings": { strategy, weights, minSamples, periodDays } }` substitui o escopo; `null` remove.
+- `GET /routing/ranking?projectId=&kind=` aceita `areaId` e devolve a comparação atual, sem iniciar nem registrar nada.
+- `GET /routing/decisions` aceita `projectId`, `areaId`, `kind` e `limit` (1 a 200, padrão 20).
+- `POST /executions/:id/feedback` recebe `{ "rating": "excellent" | "good" | "regular" | "poor" | "rework" | null }`. A execução precisa ter começado e terminado.
 
 ### Tela do projeto e terminal
 

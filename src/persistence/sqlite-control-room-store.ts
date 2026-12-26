@@ -34,6 +34,7 @@ import type { ConversationImage, ImageMime } from "../core/conversation-attachme
 import {
   maxCoordinationSubtasks, type Coordination, type CoordinationIndexRow, type CoordinationRun, type CoordinationStatus, type CoordinationStore, type IndexedCoordinationRun
 } from "../core/coordination.js";
+import type { ExecutionFeedback, RoutingDecision, RoutingDecisionFilter, RoutingEvidence, RoutingSettings, RoutingStore } from "../core/routing-intelligence-types.js";
 import type { UsageExecutionRow, UsagePlanningRow, UsageRunRow, UsageScope } from "../core/usage-history-types.js";
 import { scopesOverlap, type WriteScope } from "../core/write-scope.js";
 import { prunePrivateImages, readPrivateImage, removePrivateImage, writePrivateImage } from "./private-image-files.js";
@@ -375,9 +376,10 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
     return this.#db.prepare("SELECT * FROM execution_logs WHERE execution_id = ? ORDER BY rowid").all(executionId).map(mapLog).filter(isPresent);
   }
   recordDelegation(decision: DelegationDecision): void {
-    this.#db.prepare(`INSERT INTO delegation_decisions (id, task_id, selected_provider, reason, candidates_json, actions_json, created_at)
-      VALUES (@id, @taskId, @selectedProvider, @reason, @candidatesJson, @actionsJson, @createdAt)`).run({
-      ...decision, candidatesJson: JSON.stringify(decision.candidates), actionsJson: JSON.stringify(decision.requestedActions)
+    const { routing, ...values } = decision;
+    this.#db.prepare(`INSERT INTO delegation_decisions (id, task_id, selected_provider, reason, candidates_json, actions_json, created_at, routing_json)
+      VALUES (@id, @taskId, @selectedProvider, @reason, @candidatesJson, @actionsJson, @createdAt, @routingJson)`).run({
+      ...values, candidatesJson: JSON.stringify(decision.candidates), actionsJson: JSON.stringify(decision.requestedActions), routingJson: routing ? JSON.stringify(routing) : null
     });
   }
   listDelegations(taskId: string): DelegationDecision[] {
@@ -630,7 +632,7 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
     const removed = this.#db.transaction(() => {
       const images = this.#db.prepare("SELECT image_id FROM task_input_images WHERE task_id = ?").all(taskId) as Array<{ image_id: string }>;
       const executions = "SELECT id FROM executions WHERE task_id = @taskId";
-      for (const table of ["execution_events", "execution_logs", "execution_permissions", "execution_file_changes"]) {
+      for (const table of ["execution_events", "execution_logs", "execution_permissions", "execution_file_changes", "execution_feedback"]) {
         this.#db.prepare(`DELETE FROM ${table} WHERE execution_id IN (${executions})`).run({ taskId });
       }
       for (const table of ["executions", "delegation_decisions", "task_transitions", "task_worktrees", "task_pull_requests", "task_outbound_actions", "task_directory_scopes"]) {
@@ -767,6 +769,11 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
       CREATE TABLE IF NOT EXISTS project_memory_versions (
       memory_id TEXT NOT NULL REFERENCES project_memories(id) ON DELETE CASCADE, version INTEGER NOT NULL, data_json TEXT NOT NULL,
       PRIMARY KEY (memory_id, version))`);
+    // Additive: decisions recorded before the routing intelligence keep a null record and are never reinterpreted.
+    this.#db.exec(`CREATE TABLE IF NOT EXISTS routing_settings (scope TEXT PRIMARY KEY, project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,
+      settings_json TEXT NOT NULL, CHECK (scope = COALESCE(project_id, '')));
+      CREATE TABLE IF NOT EXISTS execution_feedback (execution_id TEXT PRIMARY KEY REFERENCES executions(id), rating TEXT NOT NULL, updated_at TEXT NOT NULL)`);
+    this.#addColumnIfMissing("delegation_decisions", "routing_json", "TEXT");
     // Never clear the area on a conversation; a missing binding must fail closed.
     this.#addColumnIfMissing("conversations", "area_id", "TEXT");
     this.#addColumnIfMissing("conversation_messages", "model", "TEXT");
@@ -1061,6 +1068,68 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
     return rows.map((row) => ({ ...coordinationOrigin(row), run: JSON.parse(stringValue(row, "run_json")) as UsageRunRow["run"] }));
   }
 
+  getRoutingSettings(projectId: string | null): RoutingSettings | null {
+    const row = this.#db.prepare("SELECT settings_json FROM routing_settings WHERE scope = ?").get(projectId ?? "") as { settings_json: string } | undefined;
+    return row ? JSON.parse(row.settings_json) as RoutingSettings : null;
+  }
+  saveRoutingSettings(projectId: string | null, settings: RoutingSettings | null): void {
+    if (settings === null) {
+      this.#db.prepare("DELETE FROM routing_settings WHERE scope = ?").run(projectId ?? "");
+      return;
+    }
+    this.#db.prepare(`INSERT INTO routing_settings (scope, project_id, settings_json) VALUES (?, ?, ?)
+      ON CONFLICT(scope) DO UPDATE SET settings_json = excluded.settings_json`).run(projectId ?? "", projectId, JSON.stringify(settings));
+  }
+  listRoutingEvidence({ projectId, areaId, kind, since }: Parameters<RoutingStore["listRoutingEvidence"]>[0]): RoutingEvidence[] {
+    // Coordinated writes follow a plan and a model the operator approved, so they are another kind of work.
+    const rows = this.#db.prepare(`SELECT e.id, e.provider, e.model, e.status, e.started_at, e.finished_at, e.usage_json, f.rating,
+        EXISTS (SELECT 1 FROM execution_permissions p WHERE p.execution_id = e.id) AS asked
+      FROM executions e JOIN tasks t ON t.id = e.task_id LEFT JOIN execution_feedback f ON f.execution_id = e.id
+      WHERE t.project_id = @projectId AND t.area_id IS @areaId AND t.kind = @kind AND t.coordination_run_id IS NULL
+        AND e.status IN ('completed', 'failed') AND e.started_at >= @since AND e.finished_at IS NOT NULL
+        AND e.provider IS NOT NULL AND e.model IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM execution_events v WHERE v.execution_id = e.id AND v.kind = 'interrupted')
+      ORDER BY e.started_at DESC, e.id`).all({ projectId, areaId, kind, since }) as Row[];
+    return rows.map((row) => {
+      const elapsed = Date.parse(stringValue(row, "finished_at")) - Date.parse(stringValue(row, "started_at"));
+      const total = parseUsage(nullableString(row, "usage_json"))?.total;
+      return { executionId: stringValue(row, "id"), provider: stringValue(row, "provider"), model: stringValue(row, "model"),
+        status: stringValue(row, "status") as RoutingEvidence["status"], durationMs: row.asked === 1 || !(elapsed >= 0) ? null : elapsed,
+        tokens: typeof total === "number" && total >= 0 ? total : null, rating: nullableString(row, "rating") as RoutingEvidence["rating"] };
+    });
+  }
+  tokensFinishedSince(since: string): Map<string, number> {
+    const rows = this.#db.prepare(`SELECT provider, SUM(json_extract(usage_json, '$.total')) AS total FROM executions
+      WHERE finished_at >= ? AND provider IS NOT NULL AND json_valid(usage_json) GROUP BY provider`).all(since) as Row[];
+    return new Map(rows.map((row) => [stringValue(row, "provider"), Number(row.total ?? 0)]));
+  }
+  listRoutingDecisions({ projectId, areaId, kind, limit }: RoutingDecisionFilter): RoutingDecision[] {
+    const rows = this.#db.prepare(`SELECT d.id, d.task_id, d.created_at, d.routing_json, t.title, t.project_id, t.area_id, e.status, f.rating, f.updated_at
+      FROM delegation_decisions d JOIN tasks t ON t.id = d.task_id
+      LEFT JOIN executions e ON e.id = json_extract(d.routing_json, '$.executionId') LEFT JOIN execution_feedback f ON f.execution_id = e.id
+      WHERE d.routing_json IS NOT NULL AND (@projectId IS NULL OR t.project_id = @projectId) AND (@areaId IS NULL OR t.area_id = @areaId)
+        AND (@kind IS NULL OR json_extract(d.routing_json, '$.kind') = @kind)
+      ORDER BY d.created_at DESC, d.rowid DESC LIMIT @limit`).all({ projectId: projectId ?? null, areaId: areaId ?? null, kind: kind ?? null, limit }) as Row[];
+    return rows.map((row) => {
+      const { executionId, ...record } = JSON.parse(stringValue(row, "routing_json")) as NonNullable<DelegationDecision["routing"]>;
+      return { id: stringValue(row, "id"), executionId, taskId: stringValue(row, "task_id"), taskTitle: stringValue(row, "title"), projectId: stringValue(row, "project_id"),
+        areaId: nullableString(row, "area_id"), createdAt: stringValue(row, "created_at"), executionStatus: nullableString(row, "status") as RoutingDecision["executionStatus"],
+        feedback: mapFeedback(row), record };
+    });
+  }
+  getExecutionFeedback(executionId: string): ExecutionFeedback | null {
+    const row = this.#db.prepare("SELECT rating, updated_at FROM execution_feedback WHERE execution_id = ?").get(executionId) as Row | undefined;
+    return row ? mapFeedback(row) : null;
+  }
+  saveExecutionFeedback(executionId: string, feedback: ExecutionFeedback | null): void {
+    if (feedback === null) {
+      this.#db.prepare("DELETE FROM execution_feedback WHERE execution_id = ?").run(executionId);
+      return;
+    }
+    this.#db.prepare(`INSERT INTO execution_feedback (execution_id, rating, updated_at) VALUES (?, ?, ?)
+      ON CONFLICT(execution_id) DO UPDATE SET rating = excluded.rating, updated_at = excluded.updated_at`).run(executionId, feedback.rating, feedback.updatedAt);
+  }
+
   listProjectMemories(projectId: string): ProjectMemory[] {
     return this.#documents(`SELECT data_json FROM project_memories WHERE project_id = ?
       ORDER BY CASE status WHEN 'pending' THEN 0 WHEN 'approved' THEN 1 ELSE 2 END, rowid DESC`, projectId);
@@ -1108,7 +1177,7 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
     return (this.#db.prepare(sql).all(...values) as Array<{ data_json: string }>).map((row) => JSON.parse(row.data_json) as T);
   }
 
-  #addColumnIfMissing(table: "projects" | "tasks" | "executions" | "task_transitions" | "provider_settings" | "conversations" | "conversation_messages", column: string, definition: string): void {
+  #addColumnIfMissing(table: "projects" | "tasks" | "executions" | "task_transitions" | "provider_settings" | "conversations" | "conversation_messages" | "delegation_decisions", column: string, definition: string): void {
     const columns = this.#db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
     if (!columns.some((item) => item.name === column)) this.#db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
   }
@@ -1125,6 +1194,9 @@ const coordinationOrigin = (row: Row) => ({ coordinationId: stringValue(row, "id
   projectId: nullableString(row, "project_id"), areaId: nullableString(row, "area_id") });
 const memoryRow = (item: ProjectMemory) => ({ id: item.id, projectId: item.projectId, areaId: item.areaId, fingerprint: memoryFingerprint(item.text),
   status: item.status, version: item.version, data: JSON.stringify(item) });
+
+const mapFeedback = (row: Row): ExecutionFeedback | null => typeof row.rating === "string"
+  ? { rating: row.rating as ExecutionFeedback["rating"], updatedAt: stringValue(row, "updated_at") } : null;
 
 function mapConversation(row: unknown): Conversation | null {
   if (!row) return null;
@@ -1214,7 +1286,8 @@ function mapLog(row: unknown): ExecutionLog | null {
 }
 function mapDelegation(row: unknown): DelegationDecision | null {
   if (!row) return null; const item = row as Row;
-  return { id: stringValue(item, "id"), taskId: stringValue(item, "task_id"), selectedProvider: nullableString(item, "selected_provider") as DelegationDecision["selectedProvider"], reason: stringValue(item, "reason"), candidates: JSON.parse(stringValue(item, "candidates_json")) as DelegationDecision["candidates"], requestedActions: JSON.parse(stringValue(item, "actions_json")) as DelegationDecision["requestedActions"], createdAt: stringValue(item, "created_at") };
+  return { id: stringValue(item, "id"), taskId: stringValue(item, "task_id"), selectedProvider: nullableString(item, "selected_provider") as DelegationDecision["selectedProvider"], reason: stringValue(item, "reason"), candidates: JSON.parse(stringValue(item, "candidates_json")) as DelegationDecision["candidates"], requestedActions: JSON.parse(stringValue(item, "actions_json")) as DelegationDecision["requestedActions"], createdAt: stringValue(item, "created_at"),
+    ...(typeof item.routing_json === "string" ? { routing: JSON.parse(item.routing_json) as NonNullable<DelegationDecision["routing"]> } : {}) };
 }
 function mapTransition(row: unknown): TaskTransition | null {
   if (!row) return null; const item = row as Row;

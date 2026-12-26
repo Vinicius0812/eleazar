@@ -215,6 +215,8 @@ export interface RouteCandidate {
   score: number;
   reasons: string[];
   health: AgentHealth;
+  /** Could run this request now: installed, signed in, able to do the task and with quota left. */
+  eligible?: boolean;
 }
 
 export interface RouteDecision {

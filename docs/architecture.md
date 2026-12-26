@@ -28,7 +28,7 @@ Coordena uma execucao e mantem a interface publica independente dos provedores. 
 
 Classifica a tarefa com regras deterministicas e pontua cada provedor. A afinidade vem do descritor de cada provedor. O Automatico so escolhe provedores ativos com autenticacao confirmada, e uma escolha explicita nunca e trocada por outro provedor.
 
-O roteamento deterministico e intencional no inicio: ele e barato, auditavel e pode ser testado sem consumir creditos. Telemetria e avaliacao historica poderao ajustar as pontuacoes no futuro.
+O roteamento deterministico e intencional no inicio: ele e barato, auditavel e pode ser testado sem consumir creditos. No Control Room, `RoutingSelector` escolhe entre os candidatos que o Router aceitou, usando o historico do SQLite, tambem sem chamar modelos. Veja [Inteligencia de roteamento](control-room.md#inteligência-de-roteamento).
 
 ### Adapters
 

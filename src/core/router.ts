@@ -1,4 +1,4 @@
-import type { AgentAdapter, AgentHealth, ProviderQuotaReader, RouteCandidate, RouteDecision, RouteRequest, TaskKind } from "./contracts.js";
+import type { AgentAdapter, AgentHealth, ProviderQuotaReader, ProviderQuotaSignal, RouteCandidate, RouteDecision, RouteRequest, TaskKind } from "./contracts.js";
 import type { ProviderRegistration, ProviderRegistry } from "./provider-registry.js";
 
 const taskPatterns: ReadonlyArray<readonly [TaskKind, RegExp]> = [
@@ -20,6 +20,7 @@ const taskPatterns: ReadonlyArray<readonly [TaskKind, RegExp]> = [
 const neutralScore = 50;
 /** From this share of the allowance on, Automatico prefers the other providers. */
 export const quotaWarningPercent = 80;
+export const quotaWarningPenalty = 40;
 
 export function classifyTask(prompt: string): TaskKind {
   const normalizedPrompt = prompt.normalize("NFD").replace(/\p{Diacritic}/gu, "");
@@ -56,18 +57,18 @@ export class Router {
       const preferences = this.registry.preferences(descriptor.id);
       return preferences.enabled && preferences.automatic && descriptor.roles.implementer;
     });
-    const candidates = (await Promise.all(pool.map(async (registration) =>
-      this.#score(registration, await this.#health(registration), taskKind, explicit))))
-      .sort((left, right) => right.score - left.score);
-    const selected = candidates.find((candidate) => {
-      const adapter = this.registry.get(candidate.provider)!.adapter;
-      return candidate.health.available && adapter.supportedTasks.has(taskKind) && loginAccepted(candidate.health, adapter, explicit)
-        && !this.quotaExhausted(candidate.provider);
-    });
-    return { taskKind, selected: selected?.provider ?? null, candidates };
+    const candidates = (await Promise.all(pool.map(async (registration): Promise<RouteCandidate> => {
+      const { adapter, descriptor } = registration;
+      const health = await this.#health(registration);
+      return { ...this.#score(registration, health, taskKind, explicit), eligible: health.available && adapter.supportedTasks.has(taskKind) &&
+        loginAccepted(health, adapter, explicit) && !this.quotaExhausted(descriptor.id) };
+    }))).sort((left, right) => right.score - left.score);
+    return { taskKind, selected: candidates.find((candidate) => candidate.eligible)?.provider ?? null, candidates };
   }
 
-  quotaExhausted(provider: string): boolean { return (this.#quota(provider)?.usedPercent ?? 0) >= 100; }
+  quota(provider: string): ProviderQuotaSignal | null { return this.#quota(provider); }
+
+  quotaExhausted(provider: string): boolean { return (this.quota(provider)?.usedPercent ?? 0) >= 100; }
 
   async #health({ descriptor, adapter }: ProviderRegistration): Promise<AgentHealth> {
     if (!this.registry.preferences(descriptor.id).enabled) {
@@ -100,8 +101,8 @@ export class Router {
       score -= 200;
       reasons.push(`cota esgotada (${Math.round(quota.usedPercent)}% ${quota.source === "account" ? "do limite da conta" : "do orcamento diario"})`);
     } else if (quota && quota.usedPercent >= quotaWarningPercent) {
-      score -= 40;
-      reasons.push(`cota em ${Math.round(quota.usedPercent)}%: -40`);
+      score -= quotaWarningPenalty;
+      reasons.push(`cota em ${Math.round(quota.usedPercent)}%: -${quotaWarningPenalty}`);
     }
 
     if (!health.available) {

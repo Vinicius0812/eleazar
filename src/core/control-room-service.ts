@@ -34,6 +34,7 @@ import {
   taskPriorities
 } from "./control-room.js";
 import { taskKinds, type AgentPermissionRequest, type AgentRunResult, type AgentUpdate, type ProviderName } from "./contracts.js";
+import { feedbackRatings, type ExecutionFeedback, type RoutingRecord } from "./routing-intelligence-types.js";
 
 export interface WorktreeProvisioner {
   /**
@@ -53,6 +54,8 @@ export interface DispatchRequest {
   fromStatus?: "queued" | "completed" | "failed";
   /** Follow-up message for this turn; omitted when the turn runs the task's own prompt. */
   prompt?: string;
+  /** Audit record of a choice made by Automatico. */
+  routing?: RoutingRecord;
 }
 
 /** When disabled, dispatches run in the selected directory and are protected by its lease. */
@@ -340,7 +343,8 @@ export class ControlRoomService {
     const claimedAt = now();
     const leaseId = randomUUID();
     const execution = { id: randomUUID(), taskId, leaseId, provider: request.selectedProvider, status: "planned" as const, startedAt: null, finishedAt: null, summary: null, prompt: request.prompt?.trim() || null };
-    const decision: DelegationDecision = { id: randomUUID(), taskId, selectedProvider: request.selectedProvider, reason: request.reason.trim(), candidates: request.candidates, requestedActions: request.requestedActions, createdAt: claimedAt };
+    const decision: DelegationDecision = { id: randomUUID(), taskId, selectedProvider: request.selectedProvider, reason: request.reason.trim(), candidates: request.candidates, requestedActions: request.requestedActions, createdAt: claimedAt,
+      ...(request.routing ? { routing: { ...request.routing, executionId: execution.id } } : {}) };
     const attempt: DispatchAttempt = {
       ...(waitForSlot ? { waitingForSlot: true } : {}),
       leaseId,
@@ -436,8 +440,23 @@ export class ControlRoomService {
     if (!execution) return null;
     const task = this.requireTask(execution.taskId);
     const project = this.requireProject(task.projectId);
+    const feedback = this.store.getExecutionFeedback(execution.id);
     return { execution, task, project, logs: this.store.listLogs(execution.id), files: this.store.listExecutionFiles(execution.id), history: this.store.listExecutions(task.id),
-      events: this.store.listExecutionEvents(execution.id), permissions: this.store.listExecutionPermissions(execution.id) };
+      events: this.store.listExecutionEvents(execution.id), permissions: this.store.listExecutionPermissions(execution.id), ...(feedback ? { feedback } : {}) };
+  }
+
+  /** The operator's opinion of one finished turn; null removes it. */
+  rateExecution(executionId: string, rating: unknown): ExecutionFeedback | null {
+    const execution = this.store.getExecution(executionId);
+    if (!execution) throw Object.assign(new Error("Execução não encontrada."), { statusCode: 404 });
+    const known = feedbackRatings.find((item) => item === rating);
+    if (rating !== null && !known) throw new Error("Avaliação inválida.");
+    if (!execution.startedAt || (execution.status !== "completed" && execution.status !== "failed")) {
+      throw conflict("Só é possível avaliar uma execução que começou e terminou.");
+    }
+    const feedback = known ? { rating: known, updatedAt: now() } : null;
+    this.store.saveExecutionFeedback(executionId, feedback);
+    return feedback;
   }
 
   onExecutionEvent(executionId: string, listener: (event: ExecutionEvent) => void): () => void {

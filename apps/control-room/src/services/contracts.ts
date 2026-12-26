@@ -50,7 +50,7 @@ export interface AgentProfileInput { name: string; role?: string; instructions?:
 export interface Run { id: string; taskId: string; provider: string | null; status: ExecutionStatus; startedAt: string | null; finishedAt: string | null; summary: string | null; prompt?: string | null; output?: string | null; usage?: TokenUsage | null; transport?: "acp" | "legacy" | null; model?: string | null; sessionId?: string | null; }
 export interface LogEntry { id: string; executionId: string; level: LogLevel; message: string; createdAt: string; }
 export interface ExecutionFileChange { id: string; executionId: string; directoryId: string; path: string; kind: "added" | "modified" | "deleted" | "untracked" | "preexisting"; additions: number | null; deletions: number | null; }
-export interface ExecutionDetail { execution: Run; task: Task; project: Project; logs: LogEntry[]; files: ExecutionFileChange[]; history: Run[]; events?: ExecutionEvent[]; permissions?: ExecutionPermission[]; }
+export interface ExecutionDetail { execution: Run; task: Task; project: Project; logs: LogEntry[]; files: ExecutionFileChange[]; history: Run[]; events?: ExecutionEvent[]; permissions?: ExecutionPermission[]; feedback?: import("../../../../src/core/routing-intelligence-types.js").ExecutionFeedback; }
 export interface ExecutionEvent { executionId: string; sequence: number; id: string; kind: string; payload: Record<string, unknown>; createdAt: string; }
 export const terminalEventKinds: readonly string[] = ["completed", "failed", "cancelled", "interrupted"];
 /**
@@ -198,6 +198,10 @@ export type {
   MemoryKind, MemoryRef, MemoryStatus, MemorySuggestionResult, ProjectMemoryView, SaveMemoryInput, UsedMemory
 } from "../../../../src/core/project-memory-types.js";
 export type { TokenField, UsageGroup, UsageHistory, UsageHistoryFilter, UsageItem, UsagePeriod, UsageRole, UsageState } from "../../../../src/core/usage-history-types.js";
+export type {
+  ExecutionFeedback, FeedbackRating, RoutingCriterion, RoutingDecision, RoutingIndicator, RoutingParticipant, RoutingRecord, RoutingSettings, RoutingSettingsView, RoutingStrategy
+} from "../../../../src/core/routing-intelligence-types.js";
+export interface RoutingFilter { projectId?: string; areaId?: string; kind?: string; limit?: number }
 export interface ConversationDetail { conversation: Conversation; messages: ConversationMessage[]; active: boolean; lastEventId: string | null; }
 export interface ConversationEvent { conversationId: string; sequence: number; id: string; kind: "message" | "chunk" | "updated"; payload: { message?: ConversationMessage; messageId?: string; text?: string }; createdAt: string; }
 export interface ConversationStreamOptions { afterId?: string | undefined; signal: AbortSignal; onEvent(event: ConversationEvent): void; }
@@ -232,6 +236,13 @@ export interface ControlRoomClient {
   listCoordinationIndex?(filter: import("../../../../src/core/coordination-types.js").CoordinationIndexFilter): Promise<import("../../../../src/core/coordination-types.js").CoordinationIndex>;
   /** Executions of tasks and coordinations with their reported usage: totals and the items behind one of them. */
   getUsageHistory?(filter: import("../../../../src/core/usage-history-types.js").UsageHistoryFilter): Promise<import("../../../../src/core/usage-history-types.js").UsageHistory>;
+  /** Routing intelligence. The ranking is the choice Automático would make now; nothing is started. */
+  getRoutingSettings?(projectId?: string): Promise<import("../../../../src/core/routing-intelligence-types.js").RoutingSettingsView>;
+  /** Null removes the choice of the scope: the project inherits, the global returns to the initial values. */
+  saveRoutingSettings?(settings: import("../../../../src/core/routing-intelligence-types.js").RoutingSettings | null, projectId?: string): Promise<import("../../../../src/core/routing-intelligence-types.js").RoutingSettingsView>;
+  getRoutingRanking?(filter: RoutingFilter): Promise<import("../../../../src/core/routing-intelligence-types.js").RoutingRecord>;
+  listRoutingDecisions?(filter: RoutingFilter): Promise<{ items: import("../../../../src/core/routing-intelligence-types.js").RoutingDecision[] }>;
+  rateExecution?(executionId: string, rating: import("../../../../src/core/routing-intelligence-types.js").FeedbackRating | null): Promise<{ feedback: import("../../../../src/core/routing-intelligence-types.js").ExecutionFeedback | null }>;
   /** Multi-agent plans of a Code conversation. Optional for older hosts and offline fixtures. */
   listCoordinations?(conversationId: string): Promise<import("../../../../src/core/coordination-types.js").CoordinationView[]>;
   createCoordination?(conversationId: string, input: import("../../../../src/core/coordination-types.js").CreateCoordinationInput): Promise<import("../../../../src/core/coordination-types.js").CoordinationView>;

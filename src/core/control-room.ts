@@ -1,5 +1,6 @@
 import type { AgentVerification, ProviderDescriptor, ProviderName, ProviderPreferences, TaskKind, TokenUsage } from "./contracts.js";
 import type { ProjectMemoryStore } from "./project-memory-types.js";
+import type { ExecutionFeedback, RoutingRecord, RoutingStore } from "./routing-intelligence-types.js";
 import type { UsageHistoryStore } from "./usage-history-types.js";
 
 export const taskPriorities = ["low", "normal", "high", "critical"] as const;
@@ -330,6 +331,8 @@ export interface ExecutionDetail {
   history: TaskExecution[];
   events: ExecutionEvent[];
   permissions: ExecutionPermission[];
+  /** Absent while the operator did not rate this execution. */
+  feedback?: ExecutionFeedback;
 }
 
 export type LogLevel = "debug" | "info" | "warn" | "error";
@@ -356,6 +359,8 @@ export interface DelegationDecision {
   candidates: readonly DelegationCandidate[];
   requestedActions: readonly TaskAction[];
   createdAt: string;
+  /** Only for choices made by Automatico; older decisions do not have it. */
+  routing?: RoutingRecord & { executionId: string };
 }
 
 export interface TaskTransition {
@@ -509,7 +514,7 @@ export interface TaskImageInput {
   images: readonly import("./conversation-attachments.js").AgentImage[];
 }
 
-export interface ControlRoomStore extends ProjectMemoryStore, UsageHistoryStore {
+export interface ControlRoomStore extends ProjectMemoryStore, UsageHistoryStore, RoutingStore {
   createArea(area: import("./project-area.js").StoredProjectArea): void;
   listAreas(projectId: string): import("./project-area.js").StoredProjectArea[];
   getArea(id: string): import("./project-area.js").StoredProjectArea | null;

@@ -419,8 +419,7 @@ Incluindo controle de dependências, conflitos de arquivos, orçamento de tokens
 
 ### Memória inteligente por projeto
 
-Atualização da etapa 6.1: a [memória revisável](coordenacao-de-modelos.md#memória-revisável) registra sugestões das coordenações por projeto e Área, com aprovação, versões e seleção explícita nos próximos planos. O roteamento por histórico continua pendente.
-
+Atualização da etapa 6.1: a [memória revisável](coordenacao-de-modelos.md#memória-revisável) registra sugestões das coordenações por projeto e Área, com aprovação, versões e seleção explícita nos próximos planos.
 Aproveitar a memória existente para registrar, com revisão do usuário:
 
 - Padrões de código.
@@ -432,7 +431,7 @@ Aproveitar a memória existente para registrar, com revisão do usuário:
 
 ### Central de consumo
 
-Atualização da etapa 6.2: o [histórico de execuções e consumo](coordenacao-de-modelos.md#execuções-e-consumo) no painel de orquestração reúne tarefas e coordenações por período, projeto, Área, provedor e modelo, com duração, falhas, cancelamentos, tokens informados e cobertura. Limites das contas continuam em Provedores. Custos não são calculados, e o roteamento por histórico fica para outra entrega.
+Atualização da etapa 6.2: o [histórico de execuções e consumo](coordenacao-de-modelos.md#execuções-e-consumo) no painel de orquestração reúne tarefas e coordenações por período, projeto, Área, provedor e modelo, com duração, falhas, cancelamentos, tokens informados e cobertura. Limites das contas continuam em Provedores. Custos não são calculados.
 
 Consolidar informações disponíveis dos provedores:
 
@@ -447,6 +446,8 @@ Consolidar informações disponíveis dos provedores:
 Custos financeiros e cotas devem ser apresentados somente quando houver dados confiáveis para calculá-los.
 
 ### Roteamento inteligente
+
+Atualização da etapa 6.3: o Automático compara provedores e modelos pelo histórico local de execuções da mesma finalidade, projeto e Área, com estratégias, pesos, avaliações e registro de cada escolha. Sem amostra suficiente, vale a afinidade anterior. Veja [uso e limites](control-room.md#inteligência-de-roteamento). A linguagem do projeto ainda não entra na comparação.
 
 Evoluir o roteamento existente para aproveitar o histórico das execuções.
 

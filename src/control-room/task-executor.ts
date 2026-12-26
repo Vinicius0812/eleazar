@@ -36,6 +36,8 @@ import { GitChangeCollector } from "./git-change-collector.js";
 import { buildResumeMessage } from "../core/resume-context.js";
 import { SkillCatalog } from "../core/skill-catalog.js";
 import type { WriteScope } from "../core/write-scope.js";
+import type { RoutingRecord, RoutingScope } from "../core/routing-intelligence-types.js";
+import { RoutingSelector } from "./routing-selector.js";
 
 /** Host control over one approved write subtask. The executor calls it; the coordination owns the expected file state. */
 export interface CoordinatedTurn {
@@ -75,7 +77,7 @@ interface CoordinatedEntry { turn: CoordinatedTurn; end(): void; result: AgentRu
 
 /** Minimal boundary for the live provider runner; tests can use a deterministic substitute. */
 export interface ControlRoomTaskRunner {
-  readonly router: Pick<Orchestrator["router"], "route"> & Partial<Pick<Orchestrator["router"], "quotaExhausted">>;
+  readonly router: Pick<Orchestrator["router"], "route"> & Partial<Pick<Orchestrator["router"], "quotaExhausted" | "quota">>;
   run(request: AgentRunRequest, preferredProvider?: ProviderName): Promise<OrchestratorRun>;
 }
 
@@ -95,6 +97,7 @@ export class ControlRoomTaskExecutor {
   private readonly pendingPermissions = new Map<string, { executionId: string; resolve: (optionId: string | null) => void }>();
   private readonly configCache = new Map<string, { expires: number; value: ProviderConfig }>();
   private readonly catalog: SkillCatalog;
+  private readonly selector: RoutingSelector;
   isActive(executionId: string): boolean { return this.active.has(executionId); }
   hasActiveRuns(): boolean { return this.active.size > 0 || this.queue.size > 0; }
   hasTask(taskId: string): boolean { return this.service.getTask(taskId) !== null; }
@@ -103,7 +106,35 @@ export class ControlRoomTaskExecutor {
     private readonly runner: ControlRoomTaskRunner,
     readonly registry: ProviderRegistry,
     private readonly changes = new GitChangeCollector()
-  ) { this.catalog = new SkillCatalog(service.store); }
+  ) {
+    this.catalog = new SkillCatalog(service.store);
+    this.selector = new RoutingSelector(service.store, registry);
+  }
+
+  /** The choice Automatico would make now for a new task of this scope. Nothing is started or recorded. */
+  async previewRouting(scope: RoutingScope): Promise<RoutingRecord> {
+    const project = this.service.getProject(scope.projectId);
+    if (!project) throw Object.assign(new Error("Projeto não encontrado."), { statusCode: 404 });
+    const area = scope.areaId === null ? undefined : new ProjectAreas(this.service).require(scope.projectId, scope.areaId);
+    const route = await this.runner.router.route({
+      prompt: "", taskKind: scope.kind,
+      ...(area ? { requireAreaExecution: true } : {}),
+      ...(turnAutonomy(this.service.store, scope.projectId, "scope", area?.id) ? { requireAutonomy: true } : {})
+    });
+    return this.selectByHistory(scope, route, area?.directoryId ?? project.directories[0]!.id, true);
+  }
+
+  private selectByHistory(scope: RoutingScope, route: RouteDecision, directoryId: string, preview = false): Promise<RoutingRecord> {
+    const limits = this.executionLimits();
+    return this.selector.decide(scope, route, {
+      quota: (provider) => this.runner.router.quota?.(provider) ?? null,
+      load: (provider) => ({ limit: providerLimit(limits, provider),
+        reserved: (this.slots.get(provider) ?? 0) + [...this.queue.values()].filter((entry) => entry.provider === provider).length }),
+      // An Area never opens a catalog session in the project folder; the verification uses a temporary one.
+      models: async (provider) => (scope.areaId === null ? (await this.providerConfig(provider, directoryId)).models
+        : (await this.registry.get(provider)?.adapter.verify?.())?.models ?? []).map(({ id }) => id)
+    }, preview);
+  }
 
   executionLimits(): ExecutionLimits { return this.service.store.getExecutionLimits(); }
 
@@ -124,8 +155,7 @@ export class ControlRoomTaskExecutor {
 
   private hasSlot(provider: ProviderName, limits = this.executionLimits()): boolean {
     const total = [...this.slots.values()].reduce((sum, count) => sum + count, 0);
-    const providerLimit = Object.hasOwn(limits.providers, provider) ? limits.providers[provider]! : defaultProviderExecutionLimit;
-    return total < limits.global && (this.slots.get(provider) ?? 0) < providerLimit;
+    return total < limits.global && (this.slots.get(provider) ?? 0) < providerLimit(limits, provider);
   }
 
   private occupy(provider: ProviderName): void {
@@ -416,25 +446,30 @@ export class ControlRoomTaskExecutor {
     }
     if (!route.selected) throw new Error(this.unavailableReason(route, preferredProvider));
     if (model && route.selected !== preferredProvider) throw conflict("O modelo selecionado pertence a outro provedor.");
-    if (imageInput && route.selected !== imageInput.provider) throw conflict("O roteador não selecionou o provedor autorizado para as imagens.");
-    if (area && !supportsArea(route.selected)) throw conflict("Nenhum provedor ACP compatível pode executar esta Área.");
-    const isAcp = this.usesAcp(route.selected);
+    // Only a choice nobody made is open to the history. It picks among the candidates the router accepted.
+    const routing = preferredProvider || sessionId ? undefined
+      : await this.selectByHistory({ projectId: task.projectId, areaId: task.areaId ?? null, kind: task.kind }, route, directory.id);
+    const chosen = routing?.mode === "history" ? routing.selected : null;
+    const provider = chosen?.provider ?? route.selected;
+    if (chosen?.model) model = chosen.model;
+    if (imageInput && provider !== imageInput.provider) throw conflict("O roteador não selecionou o provedor autorizado para as imagens.");
+    if (area && !supportsArea(provider)) throw conflict("Nenhum provedor ACP compatível pode executar esta Área.");
+    const isAcp = this.usesAcp(provider);
     if ((model || sessionId) && !isAcp) throw new Error("Modelo e sessao requerem um provedor ACP.");
-    if (sessionId && !this.authorizedSession(task, route.selected, sessionId)) throw new Error("Sessao ACP nao pertence ao provedor e escopo desta tarefa, ou nao possui registro das raizes atuais. Inicie uma sessao nova.");
-    if (imageInput) await this.requireImageSupport(route.selected, directory.id);
+    if (sessionId && !this.authorizedSession(task, provider, sessionId)) throw new Error("Sessao ACP nao pertence ao provedor e escopo desta tarefa, ou nao possui registro das raizes atuais. Inicie uma sessao nova.");
+    if (imageInput) await this.requireImageSupport(provider, directory.id);
     if (model && !area) {
-      const config = await this.providerConfig(route.selected, directory.id);
-      if (!config.models.some((item) => item.id === model)) throw new Error(`Modelo ${route.selected} nao anunciado: ${model}`);
+      const config = await this.providerConfig(provider, directory.id);
+      if (!config.models.some((item) => item.id === model)) throw new Error(`Modelo ${provider} nao anunciado: ${model}`);
     }
     // The saved default only applies to new sessions, and only while the provider still announces it.
-    const preferredModel = !area && isAcp && !model && !sessionId ? this.registry.preferences(route.selected).defaultModel : null;
+    const preferredModel = !area && isAcp && !model && !sessionId ? this.registry.preferences(provider).defaultModel : null;
     if (preferredModel) {
-      const config = await this.providerConfig(route.selected, directory.id).catch(() => null);
+      const config = await this.providerConfig(provider, directory.id).catch(() => null);
       if (config?.models.some((item) => item.id === preferredModel)) model = preferredModel;
     }
-    if (sessionId && !(await this.providerConfig(route.selected, directory.id)).capabilities?.loadSession) throw new Error("O provedor ACP não anuncia retomada de sessão.");
+    if (sessionId && !(await this.providerConfig(provider, directory.id)).capabilities?.loadSession) throw new Error("O provedor ACP não anuncia retomada de sessão.");
 
-    const provider = route.selected;
     checkPolicy();
     if (this.runner.router.quotaExhausted?.(provider)) throw conflict(this.quotaMessage(provider));
     const queued = this.queue.size > 0 || !this.hasSlot(provider);
@@ -442,8 +477,9 @@ export class ControlRoomTaskExecutor {
     if (occupied) this.occupy(provider);
     let waiting: ControlRoomTask | undefined;
     const preparation = this.service.dispatch(task.id, {
-      selectedProvider: route.selected,
-      reason: routeReason(route),
+      selectedProvider: provider,
+      reason: chosen && routing ? routing.reason : routeReason(route),
+      ...(routing ? { routing: { ...routing, selected: { provider, model: model ?? null } } } : {}),
       candidates: route.candidates.map(toDelegationCandidate),
       requestedActions: !coordinated && this.service.isolatesTask(task.id) ? ["read_project", "create_worktree"] : ["read_project"],
       ...(followUp !== undefined ? { fromStatus: task.status as "completed" | "failed", prompt: followUp } : {})
@@ -691,6 +727,9 @@ function assertSeparateRoots(directories: LocalProjectDirectory[]): void {
 function normalizedRoot(path: string): string { const root = resolve(path); return process.platform === "win32" ? root.toLowerCase() : root; }
 function canonicalRoot(path: string): string { try { return normalizedRoot(realpathSync.native(path)); } catch { return normalizedRoot(path); } }
 
+function providerLimit(limits: ExecutionLimits, provider: ProviderName): number {
+  return Object.hasOwn(limits.providers, provider) ? limits.providers[provider]! : defaultProviderExecutionLimit;
+}
 function validLimit(value: unknown): value is number { return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 100; }
 
 function conflict(message: string): Error { return Object.assign(new Error(message), { statusCode: 409 }); }

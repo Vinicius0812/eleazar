@@ -64,6 +64,7 @@ export function createHttpControlRoomClient(baseUrl = apiBase): ControlRoomClien
       { method: "POST", redirect: "error", body: JSON.stringify(input) }, "coordination");
   };
   const scopeQuery = (projectId?: string, areaId?: string) => projectId ? "?projectId=" + encodeURIComponent(projectId) + (areaId ? "&areaId=" + encodeURIComponent(areaId) : "") : "";
+  const filterQuery = (filter: object) => new URLSearchParams(Object.entries(filter).map(([name, value]) => [name, String(value)]));
   const areaQuery = (areaId?: string) => areaId ? "?areaId=" + encodeURIComponent(areaId) : "";
   const inArea = (query: string, areaId?: string) => query + (areaId ? "&areaId=" + encodeURIComponent(areaId) : "");
   const purposeDefaults = (projectId?: string) => "/purpose-defaults" + scopeQuery(projectId);
@@ -128,9 +129,13 @@ export function createHttpControlRoomClient(baseUrl = apiBase): ControlRoomClien
       return request(`/coordinations?${query}`, { cache: "no-store" });
     },
     getUsageHistory(filter) {
-      const query = new URLSearchParams(Object.entries(filter).map(([name, value]) => [name, String(value)]));
-      return request(`/usage-history?${query}`, { cache: "no-store" });
+      return request(`/usage-history?${filterQuery(filter)}`, { cache: "no-store" });
     },
+    getRoutingSettings(projectId) { return request("/routing/settings" + scopeQuery(projectId), { cache: "no-store" }); },
+    saveRoutingSettings(settings, projectId) { return request("/routing/settings" + scopeQuery(projectId), { method: "POST", body: JSON.stringify({ settings }) }); },
+    getRoutingRanking(filter) { return request(`/routing/ranking?${filterQuery(filter)}`, { cache: "no-store" }); },
+    listRoutingDecisions(filter) { return request(`/routing/decisions?${filterQuery(filter)}`, { cache: "no-store" }); },
+    rateExecution(executionId, rating) { return request(`/executions/${encodeURIComponent(executionId)}/feedback`, { method: "POST", body: JSON.stringify({ rating }) }); },
     listCoordinations(id) { return request(`${conversation(id)}/coordinations`, { cache: "no-store" }); },
     createCoordination(id, input) { return coordinate(id, "", input); },
     saveCoordinationPlan(id, coordinationId, input) { return coordinate(id, `/${encodeURIComponent(coordinationId)}/plan`, input); },

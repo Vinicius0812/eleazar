@@ -1,5 +1,6 @@
-import { ArrowLeft, FileCode2, FolderTree, History, Terminal } from "lucide-react";
+import { ArrowLeft, FileCode2, FolderTree, History, Star, Terminal } from "lucide-react";
 
+import { ExecutionRating } from "./ExecutionRating.js";
 import { ExecutionSession } from "./ExecutionSession.js";
 import { LoadingOverlay } from "./LoadingOverlay.js";
 import { fileExplorerHash } from "./FileExplorerPage.js";
@@ -57,6 +58,11 @@ export function ExecutionResultPage({ client, onSessionChanged, detail, loading,
           </section>
         </article>
         <aside className="execution-history" aria-label="Histórico da tarefa">
+          {client.rateExecution && execution.startedAt && (execution.status === "completed" || execution.status === "failed") && <>
+            <div className="result-document-heading"><Star size={17} /><h2>Avaliação</h2></div>
+            <p>Ajuda o Automático a escolher provedor e modelo em tarefas parecidas.</p>
+            <ExecutionRating key={execution.id} client={client} executionId={execution.id} feedback={detail.feedback ?? null} label="Avaliação desta rodada" {...(onSessionChanged ? { onSaved: onSessionChanged } : {})} />
+          </>}
           <div className="result-document-heading"><History size={17} /><h2>Histórico</h2></div>
           <p>{history.length} rodada{history.length === 1 ? "" : "s"} desta tarefa</p>
           <div className="history-list">

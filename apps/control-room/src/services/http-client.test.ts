@@ -85,6 +85,19 @@ describe("HTTP Control Room client", () => {
     await createHttpControlRoomClient("/api/control-room").getUsageHistory!({ period: "7d", projectId: "a/b", model: "x&y", group: "tokens:total", limit: 50 });
     expect(fetch.mock.calls[0]?.[0]).toBe("/api/control-room/usage-history?period=7d&projectId=a%2Fb&model=x%26y&group=tokens%3Atotal&limit=50");
   });
+  it("addresses the routing settings, ranking and ratings", async () => {
+    const fetch = vi.fn(async (..._input: unknown[]) => Response.json({}));
+    stubApi(fetch as unknown as typeof globalThis.fetch);
+    const api = createHttpControlRoomClient("/api/control-room");
+    await api.getRoutingSettings!();
+    await api.saveRoutingSettings!(null, "a/b");
+    await api.getRoutingRanking!({ projectId: "a/b", areaId: "x&y", kind: "review" });
+    await api.rateExecution!("e/1", "good");
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual(["/api/control-room/routing/settings", "/api/control-room/routing/settings?projectId=a%2Fb",
+      "/api/control-room/routing/ranking?projectId=a%2Fb&areaId=x%26y&kind=review", "/api/control-room/executions/e%2F1/feedback"]);
+    expect(fetch.mock.calls[1]?.[1]).toMatchObject({ method: "POST", body: '{"settings":null}' });
+    expect(fetch.mock.calls[3]?.[1]).toMatchObject({ method: "POST", body: '{"rating":"good"}' });
+  });
   it("keeps Area scope on file, suggestion, Git and PR requests", async () => {
     const fetch = vi.fn(async () => Response.json({}));
     stubApi(fetch);

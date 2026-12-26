@@ -24,6 +24,8 @@ import { resolveProposalChatReferences } from "./chat-references.js";
 import { getProjectBrief, saveProjectBrief } from "../core/project-brief.js";
 import { listProjectMemories, memoryHistory, saveProjectMemory, usableMemories } from "../core/project-memory.js";
 import { usageHistory, type UsageHistoryFilter } from "../core/usage-history.js";
+import { parseRoutingSettings, routingSettings } from "../core/routing-intelligence.js";
+import { maxRoutingDecisions } from "../core/routing-intelligence-types.js";
 import { conversationModes, type ConversationEvent, type ConversationMode, type ConversationSpace } from "../core/conversations.js";
 import { ProjectAreas } from "./project-areas.js";
 import { ProjectGit } from "./project-git.js";
@@ -77,6 +79,7 @@ export function createControlRoomServer(service: ControlRoomService, executor?: 
       }
       await host.request(async () => {
         if (routeUsageHistory(service, request, response)) return;
+        if (await routeRoutingIntelligence(service, executor, areas, request, response)) return;
         if (await routeMemories(service, areas, request, response)) return;
         if (await routeCoordinations(coordinations, areas, request, response)) return;
         if (await routeConversations(conversations, executor, service, explorer, request, response, coordinations)) return;
@@ -634,6 +637,49 @@ function routeUsageHistory(service: ControlRoomService, request: IncomingMessage
   const history = usageHistory(service.store, filter as UsageHistoryFilter);
   response.setHeader("cache-control", "no-store");
   json(response, 200, history);
+  return true;
+}
+
+/** Settings, ranking and audit of the choices made by Automatico, plus the operator's rating of an execution. */
+async function routeRoutingIntelligence(service: ControlRoomService, executor: ControlRoomTaskExecutor | undefined, areas: ProjectAreas, request: IncomingMessage, response: ServerResponse): Promise<boolean> {
+  const { pathname, searchParams } = new URL(request.url ?? "/", "http://127.0.0.1");
+  const rated = /^\/api\/control-room\/executions\/([^/]+)\/feedback$/.exec(pathname);
+  if (rated?.[1] && request.method === "POST") {
+    const body = await readBody(request, 1_024);
+    if (Object.keys(body).length !== 1 || !Object.hasOwn(body, "rating")) throw new Error("Informe somente o campo rating.");
+    json(response, 200, { feedback: service.rateExecution(decodeURIComponent(rated[1]), body.rating) });
+    return true;
+  }
+  const view = /^\/api\/control-room\/routing\/(settings|ranking|decisions)$/.exec(pathname)?.[1];
+  if (!view || (request.method !== "GET" && !(view === "settings" && request.method === "POST"))) return false;
+  const accepted = { settings: ["projectId"], ranking: ["projectId", "areaId", "kind"], decisions: ["projectId", "areaId", "kind", "limit"] }[view as "settings" | "ranking" | "decisions"];
+  const filter: Record<string, string | undefined> = {};
+  for (const [name, value] of searchParams) {
+    if (!accepted.includes(name) || !value || Object.hasOwn(filter, name)) throw new Error("Filtro do roteamento inválido.");
+    filter[name] = value;
+  }
+  const { projectId, areaId } = filter;
+  const kind = taskKinds.find((item) => item === filter.kind);
+  if (filter.kind !== undefined && !kind) throw new Error("Finalidade inválida.");
+  if (projectId !== undefined && !service.getProject(projectId)) throw Object.assign(new Error("Projeto não encontrado."), { statusCode: 404 });
+  if (areaId !== undefined) areas.require(projectId ?? "", areaId);
+  response.setHeader("cache-control", "no-store");
+  if (view === "settings") {
+    if (request.method === "POST") {
+      const body = await readBody(request, 4_096);
+      if (Object.keys(body).length !== 1 || !Object.hasOwn(body, "settings")) throw new Error("Informe somente o campo settings.");
+      service.store.saveRoutingSettings(projectId ?? null, body.settings === null ? null : parseRoutingSettings(body.settings));
+    }
+    json(response, 200, routingSettings(service.store, projectId ?? null));
+  } else if (view === "ranking") {
+    if (!executor) throw new Error("Executor nao configurado.");
+    if (!projectId || !kind) throw new Error("Informe o projeto e a finalidade.");
+    json(response, 200, await executor.previewRouting({ projectId, areaId: areaId ?? null, kind }));
+  } else {
+    const limit = filter.limit === undefined ? 20 : Number(filter.limit);
+    if (!Number.isInteger(limit) || limit < 1 || limit > maxRoutingDecisions) throw new Error(`Informe um limite entre 1 e ${maxRoutingDecisions}.`);
+    json(response, 200, { items: service.store.listRoutingDecisions({ ...(projectId ? { projectId } : {}), ...(areaId ? { areaId } : {}), ...(kind ? { kind } : {}), limit }) });
+  }
   return true;
 }
 
