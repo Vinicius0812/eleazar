@@ -8,7 +8,7 @@
   display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: 8px;
   min-width: 0; margin: 0; padding: 10px; border: 1px solid var(--border-strong); border-radius: 12px; background: var(--surface);
 }
-.coordination-editor label:not(.chat-area-context) { display: grid; gap: 4px; min-width: 0; font-size: var(--type-meta); color: var(--text); }
+.coordination-editor label:not(.chat-area-context, .project-brief-opt-in) { display: grid; gap: 4px; min-width: 0; font-size: var(--type-meta); color: var(--text); }
 .coordination-editor :is(select, textarea, input:not([type="checkbox"])) {
   width: 100%; min-width: 0; padding: 6px; font: inherit; font-size: var(--type-support); color: var(--text-strong);
   border: 1px solid var(--border-strong); border-radius: var(--control-radius); background: var(--surface);

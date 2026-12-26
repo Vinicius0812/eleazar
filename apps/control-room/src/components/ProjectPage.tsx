@@ -4,6 +4,7 @@ import { BookOpen, FolderTree, ListTodo, MessageSquare, Pin, Plus, TerminalSquar
 import { AgentGlyph } from "./AgentGlyph.js";
 import { ProjectIcon } from "./ProjectIcon.js";
 import { ProjectBriefEditor } from "./ProjectBrief.js";
+import { ProjectMemoryReview } from "./ProjectMemory.js";
 import { FileExplorerPage, projectExplorerSource, type FileExplorerLocation } from "./FileExplorerPage.js";
 import { Select } from "./Select.js";
 import { useProjectAreas } from "../services/project-areas.js";
@@ -132,7 +133,10 @@ export function ProjectPage({ client, project, cards, section, location, statusL
       </>}
       {section === "terminal" && terminal}
       {section === "chat" && chat}
-      {section === "brief" && <ProjectBriefEditor key={project.id} client={client} projectId={project.id} tasks={cards.map(({ task }) => task)} />}
+      {section === "brief" && <>
+        <ProjectBriefEditor key={project.id} client={client} projectId={project.id} tasks={cards.map(({ task }) => task)} />
+        <ProjectMemoryReview key={`${project.id}:memories`} client={client} projectId={project.id} areas={areas?.areas ?? []} />
+      </>}
     </section>
   );
 }

@@ -9,7 +9,9 @@ import {
   type CoordinationReviewStatus, type CoordinationStep, type CoordinationSummary, type CoordinationView, type CoordinationWriteGrant, type CoordinationWriteRecord, type IndexedCoordinationRun
 } from "./coordination.js";
 import { captureProblem, diffHashOf, newReview, parseReviewReply, reviewTurn, testEvidence, type ReviewCapture } from "./coordination-review.js";
+import type { ControlRoomStore } from "./control-room.js";
 import type { GroupAcp, GroupCliOption } from "./group-chat.js";
+import { memoryContext, selectMemories, suggestProjectMemories, type MemorySuggestionResult, type ProjectMemoryStore, type UsedMemory } from "./project-memory.js";
 
 export interface CoordinationDeps {
   /** The text-only transport of the group chat. Its isolation checks decide who is eligible. */
@@ -63,6 +65,8 @@ const maxIndexItems = 100;
 const timedOut = Symbol("coordinationTimeout");
 const cancelledBeforeSend = "Cancelado antes do envio. Nenhuma subtarefa foi iniciada.";
 
+const withMemories = (context: string, memories: readonly UsedMemory[]) => [memoryContext(memories), context].filter(Boolean).join("\n\n");
+
 function only(input: unknown, keys: readonly string[]): Record<string, unknown> {
   if (!input || typeof input !== "object" || Array.isArray(input) || Object.keys(input).some((key) => !keys.includes(key))) throw failure("Pedido de coordenação inválido.");
   return input as Record<string, unknown>;
@@ -80,7 +84,8 @@ export class CoordinationService {
   /** Repeated clicks join the request already in flight. */
   readonly #pending = new Map<string, Promise<CoordinationView>>();
 
-  constructor(private readonly store: CoordinationStore & Pick<ConversationStore, "getConversation" | "updateConversation">, private readonly deps: CoordinationDeps) {}
+  constructor(private readonly store: CoordinationStore & ProjectMemoryStore & Pick<ControlRoomStore, "getProject" | "getArea"> &
+    Pick<ConversationStore, "getConversation" | "updateConversation">, private readonly deps: CoordinationDeps) {}
 
   list(conversationId: string): CoordinationView[] {
     this.#conversation(conversationId);
@@ -103,7 +108,7 @@ export class CoordinationService {
 
   async create(conversationId: string, input: unknown, localAccess: boolean): Promise<CoordinationView> {
     this.#requireLocal(localAccess);
-    const body = only(input, ["id", "text", "references", "coordinator", "draft", "confirmExternal"]);
+    const body = only(input, ["id", "text", "references", "memories", "coordinator", "draft", "confirmExternal"]);
     const { id, draft } = body;
     const request = typeof body.text === "string" ? body.text.trim() : "";
     if (typeof id !== "string" || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)) throw failure("Identificador da coordenação inválido.");
@@ -124,12 +129,14 @@ export class CoordinationService {
         const coordinator = parseParticipant(body.coordinator, options);
         const { references, context } = await this.deps.context(conversation, body.references, "verify");
         if (active.stop.signal.aborted) throw failure(cancelledBeforeSend, 409);
+        const memories = this.#memories(conversation, body.memories);
         const at = this.#now();
-        const coordination: Coordination = { id, conversationId, request, references, revision: 1, status: draft === "model" ? "planning" : "draft",
+        const coordination: Coordination = { id, conversationId, request, references, ...(memories.length ? { memories, ...(draft === "model" ? { planningMemories: memories } : {}) } : {}),
+          revision: 1, status: draft === "model" ? "planning" : "draft",
           plan: basicPlan(request, coordinator), notice: null, createdAt: at, updatedAt: at };
         if (!this.store.createCoordination(coordination)) throw failure("Esta coordenação já existe. Recarregue a conversa.", 409);
         this.store.updateConversation({ ...conversation, title: conversation.title === "Nova conversa" ? conversationTitle(request) : conversation.title, updatedAt: at });
-        return draft === "model" ? () => this.#plan(coordination, context, options, active) : null;
+        return draft === "model" ? () => this.#plan(coordination, withMemories(context, memories), options, active) : null;
       });
     });
   }
@@ -137,7 +144,7 @@ export class CoordinationService {
   /** Every save is a new revision, which cancels any earlier approval by definition. */
   async save(conversationId: string, id: string, input: unknown, localAccess: boolean): Promise<CoordinationView> {
     this.#requireLocal(localAccess);
-    const body = only(input, ["expectedRevision", "plan", "refreshContext"]);
+    const body = only(input, ["expectedRevision", "plan", "refreshContext", "memories"]);
     if (body.refreshContext !== undefined && typeof body.refreshContext !== "boolean") throw failure("Opção de contexto inválida.");
     const current = this.#require(conversationId, id);
     if (current.status !== "draft" && current.status !== "finished") throw failure("Aguarde a etapa atual terminar antes de editar o plano.", 409);
@@ -147,9 +154,10 @@ export class CoordinationService {
       const plan = parseCoordinationPlan(body.plan, await this.#options());
       const conversation = this.#conversation(conversationId);
       const references = body.refreshContext ? (await this.deps.context(conversation, current.references, "refresh")).references : current.references;
-      const { grants: _previous, ...kept } = current;
+      const { grants: _previous, memories: selected, ...kept } = current;
+      const memories = body.memories === undefined ? selected ?? [] : this.#memories(conversation, body.memories);
       const grants = plan.subtasks.some((item) => item.write) ? this.#writer().stamp(conversation, plan) : [];
-      const next: Coordination = { ...kept, plan, ...(grants.length ? { grants } : {}), references, revision: current.revision + 1, status: "draft", notice: null, updatedAt: this.#now() };
+      const next: Coordination = { ...kept, plan, ...(grants.length ? { grants } : {}), ...(memories.length ? { memories } : {}), references, revision: current.revision + 1, status: "draft", notice: null, updatedAt: this.#now() };
       if (!this.store.updateCoordination(next, current)) throw failure("O plano mudou durante a edição. Revise a versão atual.", 409);
       return null;
     });
@@ -177,16 +185,18 @@ export class CoordinationService {
         const conversation = this.#conversation(conversationId);
         const { references, context } = await this.deps.context(conversation, current.references, "verify");
         if (active.stop.signal.aborted) throw failure(cancelledBeforeSend, 409);
+        // The operator approved these exact versions, so a later edit or removal stops the run before anything is sent.
+        const memories = this.#memories(conversation, current.memories?.map(({ id: memoryId, version }) => ({ id: memoryId, version })));
         const at = this.#now();
         const runId = randomUUID();
         const session = writes ? this.#writer().open(conversation, runId, plan, current.grants ?? []) : null;
         const running: Coordination = { ...current, status: "running", notice: null, updatedAt: at };
-        const run: CoordinationRun = { id: runId, coordinationId: id, revision, plan, ...(current.grants ? { grants: current.grants } : {}), references, status: "running", report: null, startedAt: at, finishedAt: null,
+        const run: CoordinationRun = { id: runId, coordinationId: id, revision, plan, ...(current.grants ? { grants: current.grants } : {}), references, ...(memories.length ? { memories } : {}), status: "running", report: null, startedAt: at, finishedAt: null,
           results: plan.subtasks.map((item) => ({ subtaskId: item.id, status: "pending", content: "", error: null, startedAt: null, finishedAt: null,
             ...(item.reviewer ? { review: newReview(item.reviewer) } : {}) })) };
         if (!this.store.startCoordinationRun(running, run)) throw failure("O plano mudou antes da execução. Nada foi enviado.", 409);
         active.run = run;
-        return () => this.#run(running, run, requestContext(current.request, context), active, session);
+        return () => this.#run(running, run, requestContext(current.request, withMemories(context, memories)), active, session);
       });
     });
   }
@@ -230,6 +240,18 @@ export class CoordinationService {
       this.store.saveCoordinationRun(run);
     }
     return this.#view(current);
+  }
+
+  /** Records what a finished run suggests for the project memory, always pending. Nothing is sent to a model. */
+  suggestMemories(conversationId: string, id: string, input: unknown, localAccess: boolean): MemorySuggestionResult {
+    this.#requireLocal(localAccess);
+    const { runId } = only(input, ["runId"]);
+    this.#require(conversationId, id);
+    const { projectId, areaId } = this.#conversation(conversationId);
+    const run = this.store.listCoordinationRuns(id).find((item) => item.id === runId);
+    if (!run || !projectId) throw failure("Execução não encontrada nesta coordenação.", 404);
+    if (run.status === "running" || run.status === "consolidating") throw failure("Aguarde a coordenação terminar antes de sugerir memórias.", 409);
+    return suggestProjectMemories(this.store, { projectId, areaId: areaId ?? null, conversationId }, run);
   }
 
   /** Finished reviews of an Area for its Git view, newest run first, without the diffs. */
@@ -488,6 +510,9 @@ export class CoordinationService {
   #writer(): CoordinationWriter {
     if (!this.deps.writer) throw failure("Este servidor não tem um executor para escrever em Áreas.", 409);
     return this.deps.writer;
+  }
+  #memories(conversation: Conversation, input: unknown): UsedMemory[] {
+    return selectMemories(this.store, conversation.projectId ?? "", conversation.areaId ?? null, input);
   }
   #requireLocal(localAccess: boolean): void {
     if (!localAccess) throw failure("Use a interface local direta para coordenar modelos.", 403);

@@ -7,6 +7,7 @@ import { ChatReferenceChips, ChatReferences, chatMention, chatReferenceLabel } f
 import { ProjectIcon } from "./ProjectIcon.js";
 import { Select } from "./Select.js";
 import { ProjectBriefPicker, type ProjectBriefSelection } from "./ProjectBrief.js";
+import { MemoryPicker } from "./ProjectMemory.js";
 import type { ChatReference } from "../services/chat-reference-types.js";
 import { PermissionCard } from "./ExecutionSession.js";
 import { usePendingPermissions } from "./PendingPermissions.js";
@@ -23,7 +24,7 @@ import { submitOnShortcut } from "./TaskComposer.js";
 import { placeTask } from "../services/board.js";
 import { taskStatusLabel } from "../services/labels.js";
 import { lastChatKey } from "../services/startup.js";
-import type { ControlRoomClient, Conversation, ConversationMessage, ConversationMode, ConversationSendContext, ConversationSpace, ConversationSpaceSettings, CoordinationParticipant, CreateCoordinationInput, GroupChatMode, GroupChatOptions, GroupCliProvider, GroupProvider, Project, ProjectArea, ProviderStatus, Run, Task, TaskOutboundAction, TaskProposal, TaskPullRequest } from "../services/contracts.js";
+import type { ControlRoomClient, Conversation, ConversationMessage, ConversationMode, ConversationSendContext, ConversationSpace, ConversationSpaceSettings, CoordinationParticipant, CreateCoordinationInput, GroupChatMode, GroupChatOptions, GroupCliProvider, GroupProvider, MemoryRef, Project, ProjectArea, ProviderStatus, Run, Task, TaskOutboundAction, TaskProposal, TaskPullRequest } from "../services/contracts.js";
 import { effectiveLabel, usePurposeDefaults } from "../services/purpose-defaults.js";
 
 /** `#/chat` (new conversation) or `#/chat/:id`; the start page `#/` is the chat too. */
@@ -133,6 +134,7 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
   const coordinating = canCoordinate && coordinationKey === key;
   const [coordinator, setCoordinator] = useState<CoordinationParticipant | null>(null);
   const [coordinationDraft, setCoordinationDraft] = useState<CreateCoordinationInput["draft"]>("model");
+  const [memories, setMemories] = useState<MemoryRef[]>([]);
   const coordinationRequest = useRef<{ signature: string; id: string } | null>(null);
   const [cliPicks, setCliPicks] = useState<CliPick[]>([emptyPick]);
   const cliEnabled = groupOptions?.cli?.state === "available" ? groupOptions.cli.providers.filter((provider) =>
@@ -241,6 +243,8 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
   }, [compactList, listId, listOpen, setCompactListOpen]);
 
   const selectedProjectId = general ? null : projectId ?? (conversationId ? current?.projectId ?? null : draftProject ?? context.projectId);
+  // A selection belongs to one project and Area; it never follows the operator to another one.
+  useEffect(() => { setMemories([]); setExternalConsent(false); }, [key, selectedProjectId]);
   const allowsOverride = knownSpace && !general && !areaId;
   const defaults = usePurposeDefaults(allowsOverride ? client : undefined, selectedProjectId ?? undefined);
   const messageKey = JSON.stringify([key, selectedProjectId, areaId]);
@@ -346,13 +350,14 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
       }
       if (coordinating) {
         if (!coordinator || !client.createCoordination) throw new Error("Escolha o modelo coordenador. Nada foi enviado.");
-        const input = { text: message, references: context.references, coordinator, draft: coordinationDraft };
+        const input = { text: message, references: context.references, ...(memories.length ? { memories } : {}), coordinator, draft: coordinationDraft };
         // The same draft keeps its id, so trying again after a lost response cannot plan twice.
         const signature = JSON.stringify([id, input]);
         if (coordinationRequest.current?.signature !== signature) coordinationRequest.current = { signature, id: crypto.randomUUID() };
         await client.createCoordination(id, { id: coordinationRequest.current.id, ...input, ...(externalConsent ? { confirmExternal: true as const } : {}) });
         coordinationRequest.current = null;
         setCoordinationKey(null);
+        setMemories([]);
         setExternalConsent(false);
       } else if (groupMode) {
         if (!selectedGroupAvailable || (groupMode !== "cli" && !client.sendGroupMessage)) throw new Error("Modo de grupo indisponível. Nada foi enviado.");
@@ -553,15 +558,17 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
                   <option value="manual">Eu escrevo, sem enviar nada agora</option>
                 </select></label>
             </div>
-            <p className="chat-composer-hint">Você revisa e edita o plano antes de aprovar. Os participantes respondem somente em texto, a menos que você permita, no plano, que uma subtarefa edite caminhos de uma Área. O contexto inclui o pedido e o conteúdo dos arquivos selecionados pelo +. Pastas são enviadas apenas como caminho, e o histórico da conversa fica de fora.</p>
+            <p className="chat-composer-hint">Você revisa e edita o plano antes de aprovar. Os participantes respondem somente em texto, a menos que você permita, no plano, que uma subtarefa edite caminhos de uma Área. O contexto inclui o pedido, o conteúdo dos arquivos selecionados pelo + e as memórias que você marcar. Pastas são enviadas apenas como caminho, e o histórico da conversa fica de fora.</p>
             {coordinationProblem && <p role="alert" className="chat-composer-hint">{coordinationProblem}</p>}
             {groupOptions && !eligibleProviders(coordinationProviders).length && <p role="alert" className="chat-composer-hint">Nenhum modelo com sessão de texto isolada está disponível agora.</p>}
             <ul aria-label="Provedores não elegíveis">{coordinationProviders.filter((provider) => !eligibleProviders([provider]).length).map((provider) =>
               <li key={provider.id}><strong>{provider.label}:</strong> {provider.reason ?? "Indisponível."}</li>)}</ul>
           </fieldset>}
+          {coordinating && selectedProjectId && !areaBlocked && <MemoryPicker client={client} projectId={selectedProjectId} areaId={areaId} selected={memories} disabled={sending}
+            onChange={(next) => { setMemories(next); setExternalConsent(false); }} />}
           {coordinating && coordinationDraft === "model" && <label className="chat-area-context">
             <input type="checkbox" checked={externalConsent} disabled={sending || Boolean(coordinationProblem) || !coordinator || !text.trim()}
-              onChange={(event) => setExternalConsent(event.target.checked)} /> Confirmo o envio do pedido e de {context.references.length} referência(s) selecionada(s) ao coordenador para propor o plano. Pode haver consumo da assinatura.
+              onChange={(event) => setExternalConsent(event.target.checked)} /> Confirmo o envio do pedido, de {context.references.length} referência(s) e de {memories.length} memória(s) selecionada(s) ao coordenador para propor o plano. Pode haver consumo da assinatura.
           </label>}
           {groupMode === "cli" && <fieldset className="chat-group-assignments chat-group-cli">
             <legend>Participantes e modelos (CLI/ACP)</legend>

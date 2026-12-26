@@ -10,9 +10,10 @@ export type * from "./coordination-types.js";
 export const maxCoordinationSubtasks = 6;
 const maxCriteria = 8;
 const maxWritePaths = 20;
+const maxMemoryCandidates = 8;
 
 /** A run as the index reads it: answers, diffs, report and references are left in the database. */
-export type IndexedCoordinationRun = Omit<CoordinationRun, "results" | "report" | "references"> & {
+export type IndexedCoordinationRun = Omit<CoordinationRun, "results" | "report" | "references" | "memories"> & {
   results: Array<Omit<CoordinationResult, "content" | "review"> & { review?: Omit<CoordinationReview, "patch"> }>;
 };
 export interface CoordinationIndexRow {
@@ -219,8 +220,9 @@ export function consolidationTurn(run: CoordinationRun, request: string): { text
       "Você é o coordenador. Consolide as respostas concluídas. Cite as subtarefas ao atribuir ideias, aponte divergências reais sem escondê-las e não invente conteúdo para subtarefas sem resposta.",
       "Avalie cada critério só pelo texto recebido. Use \"unverified\" quando o texto não permitir concluir.",
       ...(reviewed ? ["O campo parecer é de outro modelo, que revisou o diff. Quando ele discordar da resposta do executor, registre a divergência com as duas posições do mesmo subtaskId e acrescente \"review\":true na posição do revisor. Não decida pelo usuário."] : []),
+      `Em memories, sugira até ${maxMemoryCandidates} decisões, convenções ou comandos de validação das respostas que valham para próximos pedidos, cada um em uma frase autônoma e com a subtarefa de origem. Use uma lista vazia se não houver e nunca inclua credenciais. O usuário revisa cada sugestão.`,
       "Responda SOMENTE com um objeto JSON neste formato:",
-      '{"summary":"síntese em texto","divergences":[{"topic":"assunto","positions":[{"subtaskId":"s1","position":"..."},{"subtaskId":"s2","position":"..."}]}],"criteria":[{"subtaskId":"s1","index":0,"status":"met|unmet|unverified","note":"motivo curto"}]}'
+      '{"summary":"síntese em texto","divergences":[{"topic":"assunto","positions":[{"subtaskId":"s1","position":"..."},{"subtaskId":"s2","position":"..."}]}],"criteria":[{"subtaskId":"s1","index":0,"status":"met|unmet|unverified","note":"motivo curto"}],"memories":[{"kind":"decision|convention|validation","text":"...","subtaskId":"s1"}]}'
     ].join("\n")
   };
 }
@@ -249,7 +251,11 @@ export function buildReport(run: CoordinationRun, raw: string | null, error: str
     return typeof item.topic === "string" && item.topic.trim() && new Set(positions.map((entry) => `${entry.review ? "review:" : ""}${entry.subtaskId}`)).size > 1
       ? [{ topic: item.topic.trim(), positions }] : [];
   });
+  const memories = rows(value?.memories).slice(0, maxMemoryCandidates).flatMap(({ kind, text, subtaskId }) =>
+    (kind === "decision" || kind === "convention" || kind === "validation") && typeof text === "string" && text.trim() && typeof subtaskId === "string" && done.has(subtaskId)
+      ? [{ kind, text: text.trim(), subtaskId } as const] : []);
   return {
+    ...(memories.length ? { memories } : {}),
     source: fromModel ? "model" : "local",
     author: fromModel ? run.plan.coordinator : null,
     summary: fromModel ? summary : `${done.size} de ${run.results.length} subtarefas concluídas. As respostas estão preservadas por autor, sem comparação entre elas.`,

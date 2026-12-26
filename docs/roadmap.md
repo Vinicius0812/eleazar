@@ -419,6 +419,8 @@ Incluindo controle de dependências, conflitos de arquivos, orçamento de tokens
 
 ### Memória inteligente por projeto
 
+Atualização da etapa 6.1: a [memória revisável](coordenacao-de-modelos.md#memória-revisável) registra sugestões das coordenações por projeto e Área, com aprovação, versões e seleção explícita nos próximos planos. Métricas, consumo e roteamento por histórico continuam pendentes.
+
 Aproveitar a memória existente para registrar, com revisão do usuário:
 
 - Padrões de código.

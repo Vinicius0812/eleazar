@@ -1,6 +1,7 @@
 import { turnAutonomy } from "../core/autonomy.js";
 import { autonomyAllowsRead } from "../core/autonomy-rules.js";
 import type { ChatReference } from "../core/chat-reference-types.js";
+import type { ControlRoomStore } from "../core/control-room.js";
 import type { ControlRoomService } from "../core/control-room-service.js";
 import type { ConversationStore } from "../core/conversations.js";
 import { CoordinationService, type CoordinationDeps } from "../core/coordination-service.js";
@@ -15,7 +16,7 @@ const maxReferences = 8;
 const maxContextBytes = 32 * 1024;
 
 /** Host wiring of the coordinator: the group's ACP transport, the context gate and, with an executor, Area writes. */
-export function createCoordinationService(store: CoordinationStore & ConversationStore, service: ControlRoomService, groupAcp?: GroupAcp,
+export function createCoordinationService(store: CoordinationStore & ConversationStore & ControlRoomStore, service: ControlRoomService, groupAcp?: GroupAcp,
   executor?: Pick<ControlRoomTaskExecutor, "runCoordinated" | "registry">): CoordinationService {
   return new CoordinationService(store, { context: coordinationContext(service), ...(groupAcp ? { groupAcp } : {}),
     areaName: (areaId) => service.store.getArea(areaId)?.name ?? null,

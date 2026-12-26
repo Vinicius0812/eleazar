@@ -22,6 +22,7 @@ import type { CoordinationIndexState } from "../core/coordination.js";
 import { maxMessageBodyBytes } from "../core/conversation-attachments.js";
 import { resolveProposalChatReferences } from "./chat-references.js";
 import { getProjectBrief, saveProjectBrief } from "../core/project-brief.js";
+import { listProjectMemories, memoryHistory, saveProjectMemory, usableMemories } from "../core/project-memory.js";
 import { conversationModes, type ConversationEvent, type ConversationMode, type ConversationSpace } from "../core/conversations.js";
 import { ProjectAreas } from "./project-areas.js";
 import { ProjectGit } from "./project-git.js";
@@ -74,6 +75,7 @@ export function createControlRoomServer(service: ControlRoomService, executor?: 
         return json(response, 202, { restarting: true });
       }
       await host.request(async () => {
+        if (await routeMemories(service, areas, request, response)) return;
         if (await routeCoordinations(coordinations, areas, request, response)) return;
         if (await routeConversations(conversations, executor, service, explorer, request, response, coordinations)) return;
         await route(service, executor, providers, actions, pullRequests, explorer, terminals, request, response, projectGit, suggestions);
@@ -617,6 +619,30 @@ function conversationSpace(value: unknown): ConversationSpace {
   throw Object.assign(new Error("Espaço de conversa inválido."), { statusCode: 400 });
 }
 
+/** Reviewable memories of a project. Only the direct local UI can edit, approve or discard them. */
+async function routeMemories(service: ControlRoomService, areas: ProjectAreas, request: IncomingMessage, response: ServerResponse): Promise<boolean> {
+  const { pathname, searchParams } = new URL(request.url ?? "/", "http://127.0.0.1");
+  const match = /^\/api\/control-room\/projects\/([^/]+)\/memories(?:\/([^/]+))?$/.exec(pathname);
+  if (!match?.[1]) return false;
+  const projectId = decodeURIComponent(match[1]);
+  const id = match[2] === undefined ? undefined : decodeURIComponent(match[2]);
+  if (request.method === "GET") {
+    response.setHeader("cache-control", "no-store");
+    if (id !== undefined) { json(response, 200, memoryHistory(service.store, projectId, id)); return true; }
+    const areaIds = searchParams.getAll("areaId");
+    const usable = searchParams.get("usable") === "true";
+    if (areaIds.length > 1 || areaIds[0] === "" || (areaIds.length && !usable)) throw new Error("Filtro de memórias inválido.");
+    if (areaIds[0]) areas.require(projectId, areaIds[0]);
+    json(response, 200, usable ? usableMemories(service.store, projectId, areaIds[0] ?? null) : listProjectMemories(service.store, projectId));
+    return true;
+  }
+  if (request.method !== "POST" || id === undefined) { json(response, 404, { error: "Rota nao encontrada." }); return true; }
+  const body = await readBody(request, 32_000);
+  if (!isDirectGroupUi(request)) throw Object.assign(new Error("Use a interface local direta para revisar memórias."), { statusCode: 403 });
+  json(response, 200, saveProjectMemory(service.store, projectId, id, body));
+  return true;
+}
+
 /** Multi-agent plans of a conversation. Anything that may reach a provider requires the direct local UI. */
 async function routeCoordinations(coordinations: CoordinationService | undefined, areas: ProjectAreas, request: IncomingMessage, response: ServerResponse): Promise<boolean> {
   const { pathname, searchParams } = new URL(request.url ?? "/", "http://127.0.0.1");
@@ -640,7 +666,7 @@ async function routeCoordinations(coordinations: CoordinationService | undefined
     json(response, 200, coordinations?.areaReviews(decodeURIComponent(areaReviews[1]), decodeURIComponent(areaReviews[2])) ?? []);
     return true;
   }
-  const match = /^\/api\/control-room\/conversations\/([^/]+)\/coordinations(?:\/([^/]+)\/(plan|approve|cancel|decision))?$/.exec(pathname);
+  const match = /^\/api\/control-room\/conversations\/([^/]+)\/coordinations(?:\/([^/]+)\/(plan|approve|cancel|decision|memories))?$/.exec(pathname);
   if (!match?.[1]) return false;
   if (!coordinations) throw Object.assign(new Error("Coordenação de modelos não configurada neste host local."), { statusCode: 404 });
   const conversationId = decodeURIComponent(match[1]);
@@ -653,6 +679,7 @@ async function routeCoordinations(coordinations: CoordinationService | undefined
   else if (match[3] === "plan") json(response, 200, await coordinations.save(conversationId, id, body, direct));
   else if (match[3] === "approve") json(response, 202, await coordinations.approve(conversationId, id, body, direct));
   else if (match[3] === "decision") json(response, 200, coordinations.decide(conversationId, id, body, direct));
+  else if (match[3] === "memories") json(response, 200, coordinations.suggestMemories(conversationId, id, body, direct));
   else json(response, 200, coordinations.cancel(conversationId, id, body.subtaskId));
   return true;
 }

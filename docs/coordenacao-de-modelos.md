@@ -78,9 +78,33 @@ Limites do painel:
 - São exibidas até 100 coordenações ativas e 100 encerradas por filtro.
 - O índice traz só a primeira linha do pedido, de até 60 caracteres. Respostas, achados do parecer, motivo de falhas e diffs ficam na conversa. As permissões pendentes mostram os caminhos pedidos pelo agente.
 
+## Memória revisável
+
+1. No resultado de uma coordenação encerrada, use **Sugerir memórias**. O Eleazar reúne decisões, convenções e comandos de validação daquela execução como sugestões pendentes, com links para a conversa de origem.
+2. Em **Projetos → Memória**, edite o texto, escolha o tipo e o escopo (projeto inteiro ou uma Área) e aprove ou descarte.
+3. No próximo plano, marque as memórias aprovadas que devem entrar, na criação ou no editor do plano. Nenhuma vem marcada. Mudar a seleção cria outra revisão do plano e exige nova confirmação de envio.
+
+De onde vêm as sugestões:
+
+- Da consolidação já aprovada: o coordenador pode propor até oito itens, cada um ligado a uma subtarefa concluída.
+- De comandos de teste ou verificação citados entre crases nas respostas.
+- Das observações que você escreveu ao decidir sobre um parecer.
+
+O botão não envia nada a um modelo. Textos com aparência de credencial são ignorados.
+
+Garantias e limites da memória:
+
+- O escopo é exato. Uma memória de Área só aparece em conversas daquela Área, e uma do projeto inteiro só em conversas sem Área. O que uma subtarefa de escrita produziu começa no escopo da Área dela. As demais sugestões começam no escopo da conversa, então confira se uma resposta de texto cita conteúdo de uma Área antes de aprová-la para o projeto inteiro.
+- O plano e a execução guardam as versões e os textos usados. Se uma memória selecionada mudar ou for descartada antes da aprovação, nada é enviado até você rever a seleção.
+- Os provedores recebem só o tipo e o texto, como dados. As fontes ficam na interface. O Eleazar não executa os comandos registrados.
+- Cada alteração cria uma versão, e as anteriores ficam no histórico. Salvar sobre uma versão antiga é recusado.
+- Um texto repetido no mesmo escopo não é registrado de novo, mesmo que a sugestão tenha sido editada ou descartada. A comparação ignora espaços, maiúsculas e ponto final, mas não reconhece textos equivalentes com outras palavras.
+- Excluir a conversa de origem não apaga a memória. A fonte passa a aparecer como removida.
+- A memória entra apenas em planos de coordenação. As outras mensagens continuam usando as [notas do projeto](control-room.md#memória-do-projeto).
+
 ## Garantias e limites
 
-- O contexto inclui o pedido e o conteúdo dos arquivos selecionados, até 32 KB no total. Pastas são enviadas apenas como caminho. O histórico da conversa fica de fora. Arquivos ocultos, credenciais conhecidas pelo nome e caminhos bloqueados pela política são recusados.
+- O contexto inclui o pedido, as memórias marcadas (até 10, com até 1.000 caracteres cada) e o conteúdo dos arquivos selecionados, até 32 KB no total de arquivos. Pastas são enviadas apenas como caminho. O histórico da conversa fica de fora. Arquivos ocultos, credenciais conhecidas pelo nome e caminhos bloqueados pela política são recusados.
 - A aprovação vale para uma revisão e uma execução. Repetir a aprovação não envia nada de novo. Se um arquivo do contexto mudar, use **Atualizar contexto e salvar** e aprove a nova revisão.
 - Uma falha ou um cancelamento impede o início das subtarefas dependentes. As respostas já recebidas são preservadas. Sem uma consolidação válida, o painel mostra um resumo local sem comparação entre as respostas.
 - Depois de reiniciar o Eleazar, um planejamento interrompido volta como plano básico editável. Uma execução interrompida é encerrada com as respostas salvas, sem reenvio automático.

@@ -1,4 +1,5 @@
 import type { AgentVerification, ProviderDescriptor, ProviderName, ProviderPreferences, TaskKind, TokenUsage } from "./contracts.js";
+import type { ProjectMemoryStore } from "./project-memory-types.js";
 
 export const taskPriorities = ["low", "normal", "high", "critical"] as const;
 export type TaskPriority = (typeof taskPriorities)[number];
@@ -507,7 +508,7 @@ export interface TaskImageInput {
   images: readonly import("./conversation-attachments.js").AgentImage[];
 }
 
-export interface ControlRoomStore {
+export interface ControlRoomStore extends ProjectMemoryStore {
   createArea(area: import("./project-area.js").StoredProjectArea): void;
   listAreas(projectId: string): import("./project-area.js").StoredProjectArea[];
   getArea(id: string): import("./project-area.js").StoredProjectArea | null;

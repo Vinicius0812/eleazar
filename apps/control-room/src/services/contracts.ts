@@ -194,6 +194,9 @@ export type {
   CoordinationRun, CoordinationSeverity, CoordinationSubtask, CoordinationView, CoordinationWrite, CoordinationWriteGrant, CoordinationWriteRecord, CreateCoordinationInput,
   DecideCoordinationInput, SaveCoordinationInput
 } from "../../../../src/core/coordination-types.js";
+export type {
+  MemoryKind, MemoryRef, MemoryStatus, MemorySuggestionResult, ProjectMemoryView, SaveMemoryInput, UsedMemory
+} from "../../../../src/core/project-memory-types.js";
 export interface ConversationDetail { conversation: Conversation; messages: ConversationMessage[]; active: boolean; lastEventId: string | null; }
 export interface ConversationEvent { conversationId: string; sequence: number; id: string; kind: "message" | "chunk" | "updated"; payload: { message?: ConversationMessage; messageId?: string; text?: string }; createdAt: string; }
 export interface ConversationStreamOptions { afterId?: string | undefined; signal: AbortSignal; onEvent(event: ConversationEvent): void; }
@@ -236,6 +239,14 @@ export interface ControlRoomClient {
   /** Records the operator's decision about one reviewed diff. It never publishes. */
   decideCoordination?(conversationId: string, id: string, input: import("../../../../src/core/coordination-types.js").DecideCoordinationInput): Promise<import("../../../../src/core/coordination-types.js").CoordinationView>;
   listAreaReviews?(projectId: string, areaId: string): Promise<import("../../../../src/core/coordination-types.js").CoordinationAreaReview[]>;
+  /** Records pending suggestions from a finished run. Repeating it never duplicates them. */
+  suggestMemories?(conversationId: string, coordinationId: string, runId: string): Promise<import("../../../../src/core/project-memory-types.js").MemorySuggestionResult>;
+  /** Every memory of the project, in any status and scope, for review. */
+  listProjectMemories?(projectId: string): Promise<import("../../../../src/core/project-memory-types.js").ProjectMemoryView[]>;
+  /** Approved memories of exactly one scope; null is the whole project. */
+  listUsableMemories?(projectId: string, areaId: string | null): Promise<import("../../../../src/core/project-memory-types.js").ProjectMemoryView[]>;
+  getProjectMemoryHistory?(projectId: string, memoryId: string): Promise<import("../../../../src/core/project-memory-types.js").ProjectMemoryView[]>;
+  saveProjectMemory?(projectId: string, memoryId: string, input: import("../../../../src/core/project-memory-types.js").SaveMemoryInput): Promise<import("../../../../src/core/project-memory-types.js").ProjectMemoryView>;
   cancelConversation(conversationId: string, messageId?: string): Promise<void>;
   deleteConversation(conversationId: string): Promise<void>;
   /** Sends the request behind a redirect card to the coordinator, with the conversation as context. */

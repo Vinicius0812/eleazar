@@ -27,6 +27,7 @@ import type { ProviderPreferences } from "../core/contracts.js";
 import type { PurposeDefaults } from "../core/purpose-defaults.js";
 import { parseAutonomy, type AutonomyPolicy } from "../core/autonomy.js";
 import type { ProjectBrief } from "../core/project-brief.js";
+import { memoryFingerprint, type MemorySource, type ProjectMemory } from "../core/project-memory.js";
 import type { StoredProjectArea } from "../core/project-area.js";
 import type { Conversation, ConversationEvent, ConversationEventKind, ConversationMessage, ConversationSpace, ConversationSpaceSettings, ConversationStore, TaskProposal } from "../core/conversations.js";
 import type { ConversationImage, ImageMime } from "../core/conversation-attachments.js";
@@ -756,6 +757,15 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
       CREATE TABLE IF NOT EXISTS coordination_runs (
       id TEXT PRIMARY KEY, coordination_id TEXT NOT NULL REFERENCES coordinations(id) ON DELETE CASCADE,
       revision INTEGER NOT NULL, data_json TEXT NOT NULL, UNIQUE (coordination_id, revision))`);
+    // Additive: the notes in project_briefs are untouched. Every version of a memory stays in project_memory_versions.
+    this.#db.exec(`CREATE TABLE IF NOT EXISTS project_memories (
+      id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, area_id TEXT REFERENCES project_areas(id),
+      fingerprint TEXT NOT NULL, origin TEXT NOT NULL, status TEXT NOT NULL, version INTEGER NOT NULL, data_json TEXT NOT NULL,
+      UNIQUE (project_id, origin));
+      CREATE UNIQUE INDEX IF NOT EXISTS project_memories_by_text ON project_memories(project_id, COALESCE(area_id, ''), fingerprint);
+      CREATE TABLE IF NOT EXISTS project_memory_versions (
+      memory_id TEXT NOT NULL REFERENCES project_memories(id) ON DELETE CASCADE, version INTEGER NOT NULL, data_json TEXT NOT NULL,
+      PRIMARY KEY (memory_id, version))`);
     // Never clear the area on a conversation; a missing binding must fail closed.
     this.#addColumnIfMissing("conversations", "area_id", "TEXT");
     this.#addColumnIfMissing("conversation_messages", "model", "TEXT");
@@ -1002,7 +1012,7 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
   }
   listCoordinationIndex(query: Parameters<CoordinationStore["listCoordinationIndex"]>[0]): CoordinationIndexRow[] {
     // SQLite drops the large fields, so a polled index never loads answers or diffs.
-    const omitted = ["$.report", "$.references", ...Array.from({ length: maxCoordinationSubtasks }, (_, index) => [`$.results[${index}].content`, `$.results[${index}].review.patch`]).flat()]
+    const omitted = ["$.report", "$.references", "$.memories", ...Array.from({ length: maxCoordinationSubtasks }, (_, index) => [`$.results[${index}].content`, `$.results[${index}].review.patch`]).flat()]
       .map((path) => `'${path}'`).join(", ");
     const rows = this.#db.prepare(`SELECT c.data_json, v.project_id, v.area_id, json_remove(r.data_json, ${omitted}) AS run_json,
         (SELECT COUNT(*) FROM coordination_runs a WHERE a.coordination_id = c.id) AS runs
@@ -1020,6 +1030,50 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
     return rows.map((row) => ({ coordination: JSON.parse(row.data_json) as Coordination, projectId: row.project_id, areaId: row.area_id,
       run: row.run_json === null ? null : JSON.parse(row.run_json) as IndexedCoordinationRun, runs: row.runs }));
   }
+
+  listProjectMemories(projectId: string): ProjectMemory[] {
+    return this.#documents(`SELECT data_json FROM project_memories WHERE project_id = ?
+      ORDER BY CASE status WHEN 'pending' THEN 0 WHEN 'approved' THEN 1 ELSE 2 END, rowid DESC`, projectId);
+  }
+  getProjectMemory(id: string): ProjectMemory | null {
+    return this.#documents<ProjectMemory>("SELECT data_json FROM project_memories WHERE id = ?", id)[0] ?? null;
+  }
+  listProjectMemoryVersions(id: string): ProjectMemory[] {
+    return this.#documents("SELECT data_json FROM project_memory_versions WHERE memory_id = ? ORDER BY version DESC", id);
+  }
+  createProjectMemories(items: readonly ProjectMemory[]): number {
+    // Unique by current text and by the text first suggested, so neither a discarded nor an edited suggestion comes back.
+    const insert = this.#db.prepare(`INSERT INTO project_memories (id, project_id, area_id, fingerprint, origin, status, version, data_json)
+      VALUES (@id, @projectId, @areaId, @fingerprint, COALESCE(@areaId, '') || ':' || @fingerprint, @status, @version, @data) ON CONFLICT DO NOTHING`);
+    return this.#db.transaction(() => {
+      let created = 0;
+      for (const item of items) {
+        if (insert.run(memoryRow(item)).changes !== 1) continue;
+        this.#saveMemoryVersion(item);
+        created += 1;
+      }
+      return created;
+    }).immediate();
+  }
+  updateProjectMemory(item: ProjectMemory, expectedVersion: number): "saved" | "stale" | "duplicate" {
+    return this.#db.transaction((): "saved" | "stale" | "duplicate" => {
+      const row = memoryRow(item);
+      if (this.#db.prepare(`SELECT 1 FROM project_memories WHERE project_id = @projectId AND COALESCE(area_id, '') = COALESCE(@areaId, '')
+        AND fingerprint = @fingerprint AND id <> @id`).get({ projectId: row.projectId, areaId: row.areaId, fingerprint: row.fingerprint, id: row.id })) return "duplicate";
+      const { projectId: _project, ...values } = row;
+      if (this.#db.prepare(`UPDATE project_memories SET area_id = @areaId, fingerprint = @fingerprint, status = @status, version = @version, data_json = @data
+        WHERE id = @id AND version = @expectedVersion`).run({ ...values, expectedVersion }).changes !== 1) return "stale";
+      this.#saveMemoryVersion(item);
+      return "saved";
+    }).immediate();
+  }
+  memorySourceExists(source: MemorySource): boolean {
+    return Boolean(this.#db.prepare("SELECT 1 FROM coordination_runs WHERE id = ? AND coordination_id = ?").get(source.runId, source.coordinationId));
+  }
+  #saveMemoryVersion(item: ProjectMemory): void {
+    this.#db.prepare("INSERT INTO project_memory_versions (memory_id, version, data_json) VALUES (?, ?, ?)").run(item.id, item.version, JSON.stringify(item));
+  }
+
   #documents<T>(sql: string, ...values: string[]): T[] {
     return (this.#db.prepare(sql).all(...values) as Array<{ data_json: string }>).map((row) => JSON.parse(row.data_json) as T);
   }
@@ -1034,6 +1088,8 @@ type Row = Record<string, unknown>;
 const isPresent = <T>(value: T | null): value is T => value !== null;
 const stringValue = (row: Row, key: string): string => String(row[key]);
 const nullableString = (row: Row, key: string): string | null => row[key] === null ? null : String(row[key]);
+const memoryRow = (item: ProjectMemory) => ({ id: item.id, projectId: item.projectId, areaId: item.areaId, fingerprint: memoryFingerprint(item.text),
+  status: item.status, version: item.version, data: JSON.stringify(item) });
 
 function mapConversation(row: unknown): Conversation | null {
   if (!row) return null;

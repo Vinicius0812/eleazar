@@ -2,6 +2,7 @@ import type { EffectiveAutonomy } from "./autonomy-rules.js";
 import type { ChatReference } from "./chat-reference-types.js";
 import type { TokenUsage } from "./contracts.js";
 import type { ExecutionPermission } from "./control-room.js";
+import type { MemoryCandidate, MemoryRef, UsedMemory } from "./project-memory-types.js";
 
 /** JSON contracts of the multi-agent coordinator, shared with the browser. No Node imports here. */
 export interface CoordinationParticipant { provider: "claude" | "codex" | "antigravity"; model: string }
@@ -126,6 +127,10 @@ export interface Coordination {
   request: string;
   /** Stamped with the file revision the operator authorized. Contents are never stored here. */
   references: ChatReference[];
+  /** Approved memories the operator selected for this revision, by exact version. */
+  memories?: UsedMemory[];
+  /** The versions sent to the coordinator when it drafted the plan. Later selections never change it. */
+  planningMemories?: UsedMemory[];
   /** Grows with every change of plan or context. An approval names exactly one revision. */
   revision: number;
   status: CoordinationStatus;
@@ -161,6 +166,8 @@ export interface CoordinationReport {
   criteria: Array<{ subtaskId: string; criterion: string; status: "met" | "unmet" | "unverified"; note: string }>;
   /** Subtasks without a complete answer. Always derived by the host. */
   gaps: Array<{ subtaskId: string; status: CoordinationResultStatus; reason: string }>;
+  /** Proposed by the coordinator. They only become memories if the operator asks for the suggestions and approves them. */
+  memories?: MemoryCandidate[];
   error: string | null;
 }
 
@@ -175,6 +182,8 @@ export interface CoordinationRun {
   /** The write scopes the operator approved for this run. */
   grants?: CoordinationWriteGrant[];
   references: ChatReference[];
+  /** The memory versions sent to the participants of this run. */
+  memories?: UsedMemory[];
   status: CoordinationRunStatus;
   results: CoordinationResult[];
   report: CoordinationReport | null;
@@ -258,13 +267,15 @@ export interface CreateCoordinationInput {
   id: string;
   text: string;
   references: ChatReference[];
+  memories?: MemoryRef[];
   coordinator: CoordinationParticipant;
   /** "model" sends the request and context to the coordinator; "manual" sends nothing. */
   draft: "model" | "manual";
   confirmExternal?: true;
 }
 
-export interface SaveCoordinationInput { expectedRevision: number; plan: CoordinationPlan; refreshContext?: boolean }
+/** Without `memories` the current selection is kept; the approval checks it again anyway. */
+export interface SaveCoordinationInput { expectedRevision: number; plan: CoordinationPlan; refreshContext?: boolean; memories?: MemoryRef[] }
 /** `confirmWrites` is required when the revision has write subtasks, `confirmReviews` when it sends their diff to a reviewer. */
 export interface ApproveCoordinationInput { revision: number; confirmExternal: true; confirmWrites?: true; confirmReviews?: true }
 export interface DecideCoordinationInput { runId: string; subtaskId: string; diffHash: string; decision: CoordinationDecisionKind; note?: string }

@@ -57,9 +57,10 @@ export function createHttpControlRoomClient(baseUrl = apiBase): ControlRoomClien
     } catch { return false; }
   };
   const conversation = (id: string) => `/conversations/${encodeURIComponent(id)}`;
-  const coordinate = async (id: string, path: string, input: object, direct = true) => {
+  const memories = (projectId: string) => `/projects/${encodeURIComponent(projectId)}/memories`;
+  const coordinate = async <T = import("./contracts.js").CoordinationView>(id: string, path: string, input: object, direct = true) => {
     if (direct && !liveGroupIsLocal()) throw new Error("Use o Control Room local direto para coordenar modelos.");
-    return request<import("./contracts.js").CoordinationView>(`${conversation(id)}/coordinations${path}`,
+    return request<T>(`${conversation(id)}/coordinations${path}`,
       { method: "POST", redirect: "error", body: JSON.stringify(input) }, "coordination");
   };
   const scopeQuery = (projectId?: string, areaId?: string) => projectId ? "?projectId=" + encodeURIComponent(projectId) + (areaId ? "&areaId=" + encodeURIComponent(areaId) : "") : "";
@@ -135,6 +136,16 @@ export function createHttpControlRoomClient(baseUrl = apiBase): ControlRoomClien
     },
     decideCoordination(id, coordinationId, input) { return coordinate(id, `/${encodeURIComponent(coordinationId)}/decision`, input); },
     listAreaReviews(projectId, areaId) { return request(`${area({ projectId, areaId })}/reviews`, { cache: "no-store" }); },
+    suggestMemories(id, coordinationId, runId) {
+      return coordinate<import("./contracts.js").MemorySuggestionResult>(id, `/${encodeURIComponent(coordinationId)}/memories`, { runId });
+    },
+    listProjectMemories(projectId) { return request(memories(projectId), { cache: "no-store" }); },
+    listUsableMemories(projectId, areaId) { return request(`${memories(projectId)}?usable=true${areaId ? "&areaId=" + encodeURIComponent(areaId) : ""}`, { cache: "no-store" }); },
+    getProjectMemoryHistory(projectId, memoryId) { return request(`${memories(projectId)}/${encodeURIComponent(memoryId)}`, { cache: "no-store" }); },
+    async saveProjectMemory(projectId, memoryId, input) {
+      if (!liveGroupIsLocal()) throw new Error("Use o Control Room local direto para revisar memórias.");
+      return request<import("./contracts.js").ProjectMemoryView>(`${memories(projectId)}/${encodeURIComponent(memoryId)}`, { method: "POST", redirect: "error", body: JSON.stringify(input) });
+    },
     async cancelConversation(id, messageId) {
       await request<unknown>(`${conversation(id)}/cancel`, { method: "POST", body: JSON.stringify({ messageId }) });
     },
