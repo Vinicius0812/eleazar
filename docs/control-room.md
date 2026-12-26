@@ -158,6 +158,18 @@ A prévia vale apenas para a mesma Área e política. Selecione os dois caminhos
 
 Para consultar o PR da **branch inteira**, use `POST /api/control-room/projects/:id/git/pr?areaId=…` com `{ directoryId }`. A consulta sob demanda usa o GitHub CLI e retorna `{ branch, pullRequest }`. O campo `pullRequest` é nulo quando não há PR e contém apenas `number`, `url`, `state` e `isDraft` quando encontrado. O link abre a página da branch no GitHub, que pode conter informações de outras Áreas.
 
+### Orquestração
+
+`#/orchestration?project=<id>&area=<id>` reúne as coordenações de todas as conversas. Os dois filtros são opcionais. Veja [uso e limites](coordenacao-de-modelos.md#painel-de-orquestração).
+
+`GET /api/control-room/coordinations` retorna `{ items, more }` e só lê dados. Parâmetros:
+
+- `state`: `active` (padrão; em planejamento, aguardando aprovação ou em execução) ou `history` (encerradas).
+- `projectId` e `areaId`: filtros opcionais. `areaId` exige o `projectId` da mesma Área; caso contrário, a resposta é 404.
+- `limit`: de 1 a 100, com padrão 20. `more` indica que há itens além do limite.
+
+Cada item traz o plano pendente e a última execução, com estados, dependências, contagem de arquivos e conflitos, permissões pendentes, estado do parecer e `usage`. O campo `usage` é nulo quando o provedor não informou o consumo. O índice não inclui o pedido completo, objetivos, respostas, achados, notas de decisão nem diffs. O painel usa as rotas existentes para cancelar e para responder a permissões. A aprovação e as decisões continuam na conversa, aberta por `#/chat/<conversa>?coordination=<id>`.
+
 ### Sugestão de edição por seleção
 
 No explorador do projeto ou da tarefa, selecione um trecho já salvo e descreva a edição. O Eleazar envia ao provedor somente o trecho e o pedido, além das instruções de formato. Selecione apenas texto que possa compartilhar. O caminho, o restante do arquivo, a revisão e a conversa da tarefa ficam de fora. A sugestão não altera o arquivo. Revise a substituição no rascunho e use **Salvar** para gravar.

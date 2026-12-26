@@ -119,6 +119,13 @@ export function createHttpControlRoomClient(baseUrl = apiBase): ControlRoomClien
       await request(`${conversation(id)}/messages/group`, { method: "POST", redirect: "error",
         body: JSON.stringify({ text, mode: "cli", confirmExternal: true, assignments }) });
     },
+    listCoordinationIndex({ state, projectId, areaId, limit }) {
+      const query = new URLSearchParams({ state });
+      if (projectId) query.set("projectId", projectId);
+      if (areaId) query.set("areaId", areaId);
+      if (limit !== undefined) query.set("limit", String(limit));
+      return request(`/coordinations?${query}`, { cache: "no-store" });
+    },
     listCoordinations(id) { return request(`${conversation(id)}/coordinations`, { cache: "no-store" }); },
     createCoordination(id, input) { return coordinate(id, "", input); },
     saveCoordinationPlan(id, coordinationId, input) { return coordinate(id, `/${encodeURIComponent(coordinationId)}/plan`, input); },

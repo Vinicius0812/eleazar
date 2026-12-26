@@ -61,6 +61,23 @@ Limites da revisão:
 - Uma revisão bloqueada, cancelada ou com falha não muda o resultado da subtarefa, e a execução termina com ressalvas. Depois de reiniciar o Eleazar, ela não é reenviada.
 - As subtarefas dependentes não esperam o parecer.
 
+## Painel de orquestração
+
+Abra **Orquestração** no menu para acompanhar as coordenações de todas as conversas. Filtre por projeto e por Área. O filtro de Área inclui conversas da Área e planos que escrevem nela.
+
+- **Permissões pendentes:** responda às perguntas do agente com as mesmas opções da conversa.
+- **Planos aguardando aprovação:** veja as subtarefas e abra a conversa para aprovar. O painel não aprova planos, porque os escopos e as confirmações de envio são conferidos lá.
+- **Em andamento:** acompanhe o progresso, os participantes, as dependências, os bloqueios e os pareceres. Você pode cancelar uma subtarefa, um parecer ou a coordenação inteira.
+- **Pareceres sem decisão:** abra a conversa para ler o parecer e decidir. Pareceres obsoletos não entram nessa lista.
+- **Histórico:** consulte a última execução de cada coordenação encerrada. As anteriores ficam na conversa.
+
+Limites do painel:
+
+- O consumo aparece por participante e só com números informados pelo provedor. Hoje, isso ocorre nas subtarefas de escrita. Respostas em texto, pareceres, planejamento e consolidação não informam consumo, e nada é estimado.
+- O painel atualiza a cada 2 segundos enquanto há algo em andamento e a cada 15 segundos nos outros casos. Com a janela oculta, a atualização para.
+- São exibidas até 100 coordenações ativas e 100 encerradas por filtro.
+- O índice traz só a primeira linha do pedido, de até 60 caracteres. Respostas, achados do parecer, motivo de falhas e diffs ficam na conversa. As permissões pendentes mostram os caminhos pedidos pelo agente.
+
 ## Garantias e limites
 
 - O contexto inclui o pedido e o conteúdo dos arquivos selecionados, até 32 KB no total. Pastas são enviadas apenas como caminho. O histórico da conversa fica de fora. Arquivos ocultos, credenciais conhecidas pelo nome e caminhos bloqueados pela política são recusados.

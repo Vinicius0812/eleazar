@@ -1,5 +1,7 @@
 import type { EffectiveAutonomy } from "./autonomy-rules.js";
 import type { ChatReference } from "./chat-reference-types.js";
+import type { TokenUsage } from "./contracts.js";
+import type { ExecutionPermission } from "./control-room.js";
 
 /** JSON contracts of the multi-agent coordinator, shared with the browser. No Node imports here. */
 export interface CoordinationParticipant { provider: "claude" | "codex" | "antigravity"; model: string }
@@ -182,6 +184,75 @@ export interface CoordinationRun {
 
 /** Runs come newest first. */
 export interface CoordinationView extends Coordination { runs: CoordinationRun[] }
+
+/** "active": planning, waiting for approval or running. "history": finished. */
+export type CoordinationIndexState = "active" | "history";
+export interface CoordinationIndexFilter { state: CoordinationIndexState; projectId?: string; areaId?: string; limit?: number }
+
+/** State of a review without its findings, files, tests or diff. */
+export interface CoordinationStepReview {
+  reviewer: CoordinationParticipant;
+  status: CoordinationReviewStatus;
+  /** Why there is no opinion. Always written by the host. */
+  error: string | null;
+  verdict: CoordinationOpinion["verdict"] | null;
+  /** The decision in force, without the operator's note. */
+  decision: { decision: CoordinationDecisionKind; at: string } | null;
+  state: "current" | "stale" | null;
+}
+
+/** One subtask as the orchestration panel shows it. It never carries objectives, answers, paths of changed files or diffs. */
+export interface CoordinationStep {
+  id: string;
+  title: string;
+  participant: CoordinationParticipant;
+  dependsOn: string[];
+  /** Area this subtask writes in; null for a text-only turn. */
+  areaId: string | null;
+  /** "planned": belongs to a revision that was not approved. */
+  status: CoordinationResultStatus | "planned";
+  /** Host explanation of a blocked, conflicting or interrupted subtask. Provider failures are only shown in the conversation. */
+  reason: string | null;
+  files: number;
+  conflicts: number;
+  /** Questions of the running agent, with what the operator needs to answer them. */
+  permissions: Array<Omit<ExecutionPermission, "leaseId">>;
+  /** Reported by the provider for this execution. Null when it was not measured; never an estimate. */
+  usage: TokenUsage | null;
+  review: CoordinationStepReview | null;
+}
+
+export interface CoordinationRunSummary {
+  id: string;
+  revision: number;
+  status: CoordinationRunStatus;
+  startedAt: string;
+  finishedAt: string | null;
+  steps: CoordinationStep[];
+}
+
+export interface CoordinationSummary {
+  id: string;
+  conversationId: string;
+  projectId: string | null;
+  /** First line of the request, shortened like a conversation title. */
+  title: string;
+  status: CoordinationStatus;
+  revision: number;
+  coordinator: CoordinationParticipant;
+  notice: string | null;
+  createdAt: string;
+  updatedAt: string;
+  /** Areas of the conversation, of the current plan and of the latest run. */
+  areas: Array<{ id: string; name: string | null }>;
+  /** Subtasks of the revision waiting for approval; empty in any other state. */
+  plan: CoordinationStep[];
+  /** The latest approved run, also while a newer revision waits for approval. */
+  run: CoordinationRunSummary | null;
+  /** How many runs exist, including the latest one. */
+  runs: number;
+}
+export interface CoordinationIndex { items: CoordinationSummary[]; /** There are older items beyond the limit. */ more: boolean }
 
 export interface CreateCoordinationInput {
   id: string;

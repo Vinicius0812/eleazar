@@ -18,6 +18,7 @@ import { createZip, readZip } from "../adapters/zip.js";
 import type { CommitSuggestionService } from "./commit-suggestion.js";
 import type { ConversationService } from "../core/conversation-service.js";
 import type { CoordinationService } from "../core/coordination-service.js";
+import type { CoordinationIndexState } from "../core/coordination.js";
 import { maxMessageBodyBytes } from "../core/conversation-attachments.js";
 import { resolveProposalChatReferences } from "./chat-references.js";
 import { getProjectBrief, saveProjectBrief } from "../core/project-brief.js";
@@ -73,7 +74,7 @@ export function createControlRoomServer(service: ControlRoomService, executor?: 
         return json(response, 202, { restarting: true });
       }
       await host.request(async () => {
-        if (await routeCoordinations(coordinations, request, response)) return;
+        if (await routeCoordinations(coordinations, areas, request, response)) return;
         if (await routeConversations(conversations, executor, service, explorer, request, response, coordinations)) return;
         await route(service, executor, providers, actions, pullRequests, explorer, terminals, request, response, projectGit, suggestions);
       });
@@ -617,8 +618,23 @@ function conversationSpace(value: unknown): ConversationSpace {
 }
 
 /** Multi-agent plans of a conversation. Anything that may reach a provider requires the direct local UI. */
-async function routeCoordinations(coordinations: CoordinationService | undefined, request: IncomingMessage, response: ServerResponse): Promise<boolean> {
-  const { pathname } = new URL(request.url ?? "/", "http://127.0.0.1");
+async function routeCoordinations(coordinations: CoordinationService | undefined, areas: ProjectAreas, request: IncomingMessage, response: ServerResponse): Promise<boolean> {
+  const { pathname, searchParams } = new URL(request.url ?? "/", "http://127.0.0.1");
+  // The orchestration panel: one read-only index instead of one request per conversation.
+  if (request.method === "GET" && pathname === "/api/control-room/coordinations") {
+    if (!coordinations) throw Object.assign(new Error("Coordenação de modelos não configurada neste host local."), { statusCode: 404 });
+    for (const name of ["state", "projectId", "areaId", "limit"]) {
+      if (searchParams.getAll(name).length > 1 || searchParams.get(name) === "") throw new Error("Filtro de coordenações inválido.");
+    }
+    const projectId = searchParams.get("projectId");
+    const areaId = searchParams.get("areaId");
+    const limit = searchParams.get("limit");
+    if (areaId !== null) areas.require(projectId ?? "", areaId);
+    response.setHeader("cache-control", "no-store");
+    json(response, 200, coordinations.index({ state: (searchParams.get("state") ?? "active") as CoordinationIndexState,
+      ...(projectId === null ? {} : { projectId }), ...(areaId === null ? {} : { areaId }), ...(limit === null ? {} : { limit: Number(limit) }) }));
+    return true;
+  }
   const areaReviews = /^\/api\/control-room\/projects\/([^/]+)\/areas\/([^/]+)\/reviews$/.exec(pathname);
   if (request.method === "GET" && areaReviews?.[1] && areaReviews[2]) {
     json(response, 200, coordinations?.areaReviews(decodeURIComponent(areaReviews[1]), decodeURIComponent(areaReviews[2])) ?? []);

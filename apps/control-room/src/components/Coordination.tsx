@@ -18,13 +18,13 @@ const inProgress = (item: CoordinationView) => item.status === "planning" || ite
 /** Reviewed files can change at any time, so finished reviews are checked again more slowly. */
 const reviewRefreshMs = 5_000;
 const hasReview = (item: CoordinationView) => item.runs.some((run) => run.results.some((result) => result.review?.status === "done"));
-const statusLabel: Record<CoordinationView["status"], string> = {
+export const statusLabel: Record<CoordinationView["status"], string> = {
   planning: "Montando o plano", draft: "Aguardando sua aprovação", running: "Em execução", finished: "Encerrada"
 };
-const runLabel: Record<CoordinationRun["status"], string> = {
+export const runLabel: Record<CoordinationRun["status"], string> = {
   running: "Em execução", consolidating: "Consolidando", done: "Concluída", partial: "Concluída com ressalvas", failed: "Sem respostas", cancelled: "Cancelada", interrupted: "Interrompida"
 };
-const resultLabel: Record<CoordinationResult["status"], string> = {
+export const resultLabel: Record<CoordinationResult["status"], string> = {
   pending: "Na fila", running: "Respondendo", done: "Concluída", failed: "Falhou", cancelled: "Cancelada", blocked: "Não iniciada", interrupted: "Interrompida", conflict: "Parada por conflito"
 };
 const editPolicyLabel: Record<CoordinationWrite["editPolicy"], string> = { scope: "Editar no escopo aprovado", review: "Perguntar antes de cada escrita" };
@@ -102,6 +102,16 @@ export function CoordinationPanel({ client, conversationId, projectId, areaId, v
     const timer = setInterval(() => void load(), active ? refreshMs : reviewRefreshMs);
     return () => clearInterval(timer);
   }, [active, reviewed, load]);
+  // A link from the orchestration panel names one card. It is brought into view once, not on every refresh.
+  const located = useRef(false);
+  useEffect(() => {
+    if (located.current || !items.length) return;
+    located.current = true;
+    const id = new URLSearchParams(window.location.hash.split("?")[1]).get("coordination");
+    const card = id ? document.getElementById(`coordination-${id}`) : null;
+    card?.focus({ preventScroll: true });
+    card?.scrollIntoView?.({ block: "start" });
+  }, [items]);
   const needsOptions = items.length > 0 && !active;
   useEffect(() => {
     if (!needsOptions) return;
@@ -157,7 +167,7 @@ function CoordinationCard({ item, providers, busy, client, projectId, areas, onE
   const showLatest = item.status === "running" || item.status === "finished";
   const previous = showLatest ? older : item.runs;
   const writes: WriteContext = { client, projectId, onError };
-  return <article className="chat-card coordination-card" aria-label={`Coordenação: ${item.request.slice(0, 80)}`}>
+  return <article id={`coordination-${item.id}`} tabIndex={-1} className="chat-card coordination-card" aria-label={`Coordenação: ${item.request.slice(0, 80)}`}>
     <div className="proposal-heading">
       <strong>Coordenação de modelos</strong>
       <span className="chat-tag">{showLatest && latest ? runLabel[latest.status] : statusLabel[item.status]}</span>

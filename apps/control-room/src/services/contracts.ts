@@ -189,7 +189,8 @@ export interface GroupChatOptions {
   cli?: { state: "available" | "blocked"; providers: ReadonlyArray<GroupCliProviderOption> };
 }
 export type {
-  ApproveCoordinationInput, CoordinationAreaReview, CoordinationDecisionKind, CoordinationParticipant, CoordinationPlan, CoordinationReport, CoordinationResult, CoordinationReview,
+  ApproveCoordinationInput, CoordinationAreaReview, CoordinationDecisionKind, CoordinationIndex, CoordinationIndexFilter, CoordinationRunSummary, CoordinationStep, CoordinationSummary,
+  CoordinationParticipant,CoordinationPlan, CoordinationReport, CoordinationResult, CoordinationReview,
   CoordinationRun, CoordinationSeverity, CoordinationSubtask, CoordinationView, CoordinationWrite, CoordinationWriteGrant, CoordinationWriteRecord, CreateCoordinationInput,
   DecideCoordinationInput, SaveCoordinationInput
 } from "../../../../src/core/coordination-types.js";
@@ -223,6 +224,8 @@ export interface ControlRoomClient {
   getGroupChatOptions?(): Promise<GroupChatOptions>;
   sendGroupMessage?(conversationId: string, text: string, assignments: GroupAssignment[], confirmation?: { mode: "live"; confirmExternal: true }): Promise<void>;
   sendGroupCliMessage?(conversationId: string, text: string, assignments: GroupCliAssignment[], confirmation: { confirmExternal: true }): Promise<void>;
+  /** Coordinations of every conversation, without answers or diffs. Optional like the ones below. */
+  listCoordinationIndex?(filter: import("../../../../src/core/coordination-types.js").CoordinationIndexFilter): Promise<import("../../../../src/core/coordination-types.js").CoordinationIndex>;
   /** Multi-agent plans of a Code conversation. Optional for older hosts and offline fixtures. */
   listCoordinations?(conversationId: string): Promise<import("../../../../src/core/coordination-types.js").CoordinationView[]>;
   createCoordination?(conversationId: string, input: import("../../../../src/core/coordination-types.js").CreateCoordinationInput): Promise<import("../../../../src/core/coordination-types.js").CoordinationView>;

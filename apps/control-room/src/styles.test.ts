@@ -11,6 +11,13 @@ describe("Control Room typography", () => {
     expect(sizes.every((size) => size >= 12)).toBe(true);
   });
 
+  it("sizes the orchestration panel only through the type tokens", async () => {
+    const stylesheet = await readFile(resolve(process.cwd(), "src", "components", "orchestration.css"), "utf8");
+    const sizes = [...stylesheet.matchAll(/font(?:-size)?:\s*([^;]+);/g)].map((match) => match[1]!);
+    expect(sizes.length).toBeGreaterThan(0);
+    expect(sizes.every((size) => size.startsWith("var(--type-"))).toBe(true);
+  });
+
   it("centers the empty chat title despite the flex layout of every h1", async () => {
     const stylesheet = await readFile(resolve(process.cwd(), "src", "styles.css"), "utf8");
     expect(stylesheet).toMatch(/\.chat-empty h1 \{[^}]*justify-content: center;[^}]*text-align: center/);

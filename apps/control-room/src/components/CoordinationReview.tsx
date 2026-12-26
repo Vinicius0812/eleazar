@@ -6,12 +6,12 @@ import type {
 
 const names: Record<CoordinationParticipant["provider"], string> = { claude: "Claude", codex: "Codex", antigravity: "Antigravity" };
 export const participantLabel = ({ provider, model }: CoordinationParticipant) => `${names[provider]} · ${model}`;
-const statusLabel: Record<CoordinationReview["status"], string> = {
+export const statusLabel: Record<CoordinationReview["status"], string> = {
   pending: "Aguardando a escrita", running: "Revisando", done: "Parecer recebido", blocked: "Bloqueada", failed: "Falhou", cancelled: "Cancelada", interrupted: "Interrompida"
 };
 const severityLabel: Record<CoordinationSeverity, string> = { blocker: "Bloqueio", major: "Alta", minor: "Baixa", note: "Observação" };
-const verdictLabel = { approved: "Sem impedimentos", changes_requested: "Pede alterações" };
-const decisionLabel: Record<CoordinationDecisionKind, string> = { accepted: "Diff aceito", changes_requested: "Alterações solicitadas", rejected: "Diff recusado" };
+export const verdictLabel = { approved: "Sem impedimentos", changes_requested: "Pede alterações" };
+export const decisionLabel: Record<CoordinationDecisionKind, string> = { accepted: "Diff aceito", changes_requested: "Alterações solicitadas", rejected: "Diff recusado" };
 const testLabel = { sufficient: "suficiente", insufficient: "insuficiente", unverified: "não verificada" };
 const fileLabel = { created: "Criado", modified: "Alterado", deleted: "Removido" };
 const version = (hash: string | null) => hash ? hash.slice(0, 12) : "inexistente";

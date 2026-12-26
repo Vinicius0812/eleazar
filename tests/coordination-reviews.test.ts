@@ -209,7 +209,10 @@ it("records a decision for the current diff, over HTTP and after a restart, and 
   coordinations.recoverInterrupted();
   expect(results()[0]!.review).toMatchObject({ state: "current", decisions: [{ decision: "accepted" }] });
   expect(results()[0]!.review!.decisions).toHaveLength(1);
+  const indexed = () => coordinations.index({ state: "history", projectId, areaId }).items[0]!.run!.steps[0]!.review;
+  expect(indexed()).toMatchObject({ state: "current", verdict: "changes_requested", decision: { decision: "accepted" } });
   await writeFile(join(area, "a", "one.txt"), "mudou depois\n");
+  expect(indexed()).toMatchObject({ state: "stale", decision: { decision: "accepted" } });
   expect(results()[0]!.review!.state).toBe("stale");
   expect(coordinations.areaReviews(projectId, areaId)[0]!.review.state).toBe("stale");
   expect(() => decide({ decision: "rejected" })).toThrow(/obsoleto/);

@@ -1,0 +1,23 @@
+.orchestration-page { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; overflow-wrap: anywhere; font-size: var(--type-support); }
+.orchestration-page :is(h2, h3, p, ul, ol) { margin: 0; }
+.orchestration-page p { font-size: var(--type-support); }
+.orchestration-page h2 { font-size: var(--type-heading-sm); }
+.orchestration-page h3 { color: var(--text-strong); font-size: var(--type-support); }
+.orchestration-page summary { cursor: pointer; font-weight: 600; }
+.orchestration-page details > :not(summary) { margin-block-start: 10px; }
+.orchestration-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); gap: 16px; }
+.orchestration-filters label { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
+.orchestration-feedback:empty { display: none; }
+.orchestration-page .orchestration-counts { display: flex; flex-wrap: wrap; gap: 8px 20px; padding: 0; list-style: none; }
+.orchestration-counts strong { color: var(--text-strong); }
+.orchestration-page section, .orchestration-item, .orchestration-run, .orchestration-permission { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.orchestration-item { padding: 14px 16px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); }
+.orchestration-heading, .orchestration-actions, .orchestration-progress { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.orchestration-page .orchestration-meta { color: var(--text-muted); font-size: var(--type-meta); }
+.orchestration-progress progress { width: min(100%, 14rem); accent-color: var(--accent); }
+.orchestration-page .orchestration-steps { display: grid; gap: 10px; padding: 0; list-style: none; }
+.orchestration-steps > li { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-subtle); }
+.orchestration-review { display: grid; gap: 4px; padding-inline-start: 10px; border-inline-start: 2px solid var(--border-strong); }
+.orchestration-actions:empty { display: none; }
+.orchestration-warning { color: var(--warning); }
+.orchestration-page > [role="alert"], .orchestration-feedback [role="alert"] { color: var(--danger); }

@@ -18,6 +18,9 @@ const maxContextBytes = 32 * 1024;
 export function createCoordinationService(store: CoordinationStore & ConversationStore, service: ControlRoomService, groupAcp?: GroupAcp,
   executor?: Pick<ControlRoomTaskExecutor, "runCoordinated" | "registry">): CoordinationService {
   return new CoordinationService(store, { context: coordinationContext(service), ...(groupAcp ? { groupAcp } : {}),
+    areaName: (areaId) => service.store.getArea(areaId)?.name ?? null,
+    execution: (executionId) => ({ usage: service.store.getExecution(executionId)?.usage ?? null,
+      permissions: service.store.listExecutionPermissions(executionId).filter((item) => item.status === "pending").map(({ leaseId: _lease, ...item }) => item) }),
     ...(executor ? { writer: createAreaWriter(service, executor) } : {}) });
 }
 

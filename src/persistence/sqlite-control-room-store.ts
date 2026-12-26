@@ -30,7 +30,9 @@ import type { ProjectBrief } from "../core/project-brief.js";
 import type { StoredProjectArea } from "../core/project-area.js";
 import type { Conversation, ConversationEvent, ConversationEventKind, ConversationMessage, ConversationSpace, ConversationSpaceSettings, ConversationStore, TaskProposal } from "../core/conversations.js";
 import type { ConversationImage, ImageMime } from "../core/conversation-attachments.js";
-import type { Coordination, CoordinationRun, CoordinationStatus, CoordinationStore } from "../core/coordination.js";
+import {
+  maxCoordinationSubtasks, type Coordination, type CoordinationIndexRow, type CoordinationRun, type CoordinationStatus, type CoordinationStore, type IndexedCoordinationRun
+} from "../core/coordination.js";
 import { scopesOverlap, type WriteScope } from "../core/write-scope.js";
 import { prunePrivateImages, readPrivateImage, removePrivateImage, writePrivateImage } from "./private-image-files.js";
 
@@ -997,6 +999,26 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
       WHERE EXISTS (SELECT 1 FROM json_each(r.data_json, '$.grants') g WHERE json_extract(g.value, '$.areaId') = ?)
       ORDER BY r.rowid DESC LIMIT 20`).all(areaId) as Array<{ data_json: string; conversation_id: string }>;
     return rows.map((row) => ({ conversationId: row.conversation_id, run: JSON.parse(row.data_json) as CoordinationRun }));
+  }
+  listCoordinationIndex(query: Parameters<CoordinationStore["listCoordinationIndex"]>[0]): CoordinationIndexRow[] {
+    // SQLite drops the large fields, so a polled index never loads answers or diffs.
+    const omitted = ["$.report", "$.references", ...Array.from({ length: maxCoordinationSubtasks }, (_, index) => [`$.results[${index}].content`, `$.results[${index}].review.patch`]).flat()]
+      .map((path) => `'${path}'`).join(", ");
+    const rows = this.#db.prepare(`SELECT c.data_json, v.project_id, v.area_id, json_remove(r.data_json, ${omitted}) AS run_json,
+        (SELECT COUNT(*) FROM coordination_runs a WHERE a.coordination_id = c.id) AS runs
+      FROM coordinations c JOIN conversations v ON v.id = c.conversation_id
+      LEFT JOIN coordination_runs r ON r.coordination_id = c.id
+        AND r.revision = (SELECT MAX(l.revision) FROM coordination_runs l WHERE l.coordination_id = c.id)
+      WHERE c.status ${query.state === "history" ? "=" : "<>"} 'finished'
+        AND (@projectId IS NULL OR v.project_id = @projectId)
+        AND (@areaId IS NULL OR v.area_id = @areaId
+          OR EXISTS (SELECT 1 FROM json_each(c.data_json, '$.plan.subtasks') s WHERE json_extract(s.value, '$.write.areaId') = @areaId)
+          OR EXISTS (SELECT 1 FROM json_each(r.data_json, '$.grants') g WHERE json_extract(g.value, '$.areaId') = @areaId))
+      ORDER BY c.status = 'draft', json_extract(c.data_json, '$.updatedAt') DESC, c.rowid DESC LIMIT @limit`)
+      .all({ projectId: query.projectId, areaId: query.areaId, limit: query.limit }) as
+      Array<{ data_json: string; project_id: string | null; area_id: string | null; run_json: string | null; runs: number }>;
+    return rows.map((row) => ({ coordination: JSON.parse(row.data_json) as Coordination, projectId: row.project_id, areaId: row.area_id,
+      run: row.run_json === null ? null : JSON.parse(row.run_json) as IndexedCoordinationRun, runs: row.runs }));
   }
   #documents<T>(sql: string, ...values: string[]): T[] {
     return (this.#db.prepare(sql).all(...values) as Array<{ data_json: string }>).map((row) => JSON.parse(row.data_json) as T);

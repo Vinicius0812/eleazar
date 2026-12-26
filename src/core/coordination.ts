@@ -1,6 +1,7 @@
 import { extractJson } from "./conversations.js";
 import type {
-  Coordination, CoordinationParticipant, CoordinationPlan, CoordinationReport, CoordinationResult, CoordinationRun, CoordinationStatus, CoordinationSubtask, CoordinationWrite
+  Coordination, CoordinationIndexState, CoordinationParticipant, CoordinationPlan, CoordinationReport, CoordinationResult, CoordinationReview, CoordinationRun, CoordinationStatus,
+  CoordinationSubtask, CoordinationWrite
 } from "./coordination-types.js";
 import { planGroupParticipants, type GroupCliOption } from "./group-chat.js";
 
@@ -10,7 +11,22 @@ export const maxCoordinationSubtasks = 6;
 const maxCriteria = 8;
 const maxWritePaths = 20;
 
+/** A run as the index reads it: answers, diffs, report and references are left in the database. */
+export type IndexedCoordinationRun = Omit<CoordinationRun, "results" | "report" | "references"> & {
+  results: Array<Omit<CoordinationResult, "content" | "review"> & { review?: Omit<CoordinationReview, "patch"> }>;
+};
+export interface CoordinationIndexRow {
+  coordination: Coordination;
+  projectId: string | null;
+  areaId: string | null;
+  /** The latest run. */
+  run: IndexedCoordinationRun | null;
+  runs: number;
+}
+
 export interface CoordinationStore {
+  /** One read for every conversation. Active items list the ones in progress first; the rest is newest first. */
+  listCoordinationIndex(query: { state: CoordinationIndexState; projectId: string | null; areaId: string | null; limit: number }): CoordinationIndexRow[];
   /** False when the id is already taken. */
   createCoordination(coordination: Coordination): boolean;
   getCoordination(id: string): Coordination | null;

@@ -5,8 +5,8 @@ import { conversationTitle, type Conversation, type ConversationStore } from "./
 import {
   basicPlan, buildReport, consolidationTurn, coordinationError as failure, parseCoordinationPlan, parseParticipant, parsePlannerReply, planningTask, requestContext, subtaskTurn,
   type Coordination, type CoordinationParticipant, type CoordinationPlan, type CoordinationResult, type CoordinationRun, type CoordinationStore, type CoordinationSubtask,
-  type CoordinationAreaReview, type CoordinationDecision, type CoordinationReviewFile, type CoordinationReviewStatus, type CoordinationView, type CoordinationWriteGrant,
-  type CoordinationWriteRecord
+  type CoordinationAreaReview, type CoordinationDecision, type CoordinationIndex, type CoordinationIndexFilter, type CoordinationIndexRow, type CoordinationReviewFile,
+  type CoordinationReviewStatus, type CoordinationStep, type CoordinationSummary, type CoordinationView, type CoordinationWriteGrant, type CoordinationWriteRecord, type IndexedCoordinationRun
 } from "./coordination.js";
 import { captureProblem, diffHashOf, newReview, parseReviewReply, reviewTurn, testEvidence, type ReviewCapture } from "./coordination-review.js";
 import type { GroupAcp, GroupCliOption } from "./group-chat.js";
@@ -21,6 +21,10 @@ export interface CoordinationDeps {
   context(conversation: Conversation, references: unknown, mode: "verify" | "refresh"): Promise<{ references: ChatReference[]; context: string }>;
   /** Runs write subtasks. Without it the coordination is text-only. */
   writer?: CoordinationWriter;
+  /** Facts for the index that the coordination does not store. */
+  areaName?(areaId: string): string | null;
+  /** Pending questions and the usage the provider reported, if any. */
+  execution?(executionId: string): Pick<CoordinationStep, "permissions" | "usage">;
   now?(): string;
   turnTimeoutMs?: number;
 }
@@ -55,6 +59,7 @@ type WriteOutcome = Outcome & { capture?: ReviewCapture };
 
 const maxParallel = 3;
 const progressMs = 250;
+const maxIndexItems = 100;
 const timedOut = Symbol("coordinationTimeout");
 const cancelledBeforeSend = "Cancelado antes do envio. Nenhuma subtarefa foi iniciada.";
 
@@ -80,6 +85,14 @@ export class CoordinationService {
   list(conversationId: string): CoordinationView[] {
     this.#conversation(conversationId);
     return this.store.listCoordinations(conversationId).map((item) => this.#view(item));
+  }
+
+  /** Coordinations of every conversation the filter allows, in one read and without answers, opinions or diffs. */
+  index({ state, projectId, areaId, limit = 20 }: CoordinationIndexFilter): CoordinationIndex {
+    if (state !== "active" && state !== "history") throw failure("Escolha as coordenações ativas ou o histórico.");
+    if (!Number.isInteger(limit) || limit < 1 || limit > maxIndexItems) throw failure(`Informe um limite entre 1 e ${maxIndexItems}.`);
+    const rows = this.store.listCoordinationIndex({ state, projectId: projectId ?? null, areaId: areaId ?? null, limit: limit + 1 });
+    return { items: rows.slice(0, limit).map((row) => this.#summary(row)), more: rows.length > limit };
   }
 
   hasActive(): boolean { return this.#active.size > 0; }
@@ -481,6 +494,32 @@ export class CoordinationService {
   }
   #reviewState(areaId: string, files: readonly CoordinationReviewFile[]): "current" | "stale" {
     return this.deps.writer?.reviewState(areaId, files) ?? "stale";
+  }
+  #summary({ coordination, projectId, areaId, run, runs }: CoordinationIndexRow): CoordinationSummary {
+    const { id, conversationId, request, status, revision, plan, notice, createdAt, updatedAt } = coordination;
+    const areaIds = new Set([areaId, ...[...plan.subtasks, ...(run?.plan.subtasks ?? [])].map((subtask) => subtask.write?.areaId)]);
+    return { id, conversationId, projectId, title: conversationTitle(request), status, revision, coordinator: plan.coordinator, notice, createdAt, updatedAt,
+      areas: [...areaIds].flatMap((area) => area ? [{ id: area, name: this.deps.areaName?.(area) ?? null }] : []),
+      plan: status === "draft" ? plan.subtasks.map((subtask) => this.#step(subtask)) : [],
+      run: run && { id: run.id, revision: run.revision, status: run.status, startedAt: run.startedAt, finishedAt: run.finishedAt,
+        steps: run.plan.subtasks.map((subtask) => this.#step(subtask, run.results.find((result) => result.subtaskId === subtask.id))) },
+      runs };
+  }
+  #step(subtask: CoordinationSubtask, result?: IndexedCoordinationRun["results"][number]): CoordinationStep {
+    const write = result?.write;
+    const review = result?.review;
+    const facts = write?.executionId ? this.deps.execution?.(write.executionId) : undefined;
+    const last = review?.decisions.at(-1);
+    return { id: subtask.id, title: subtask.title, participant: subtask.participant, dependsOn: subtask.dependsOn, areaId: subtask.write?.areaId ?? null,
+      status: result?.status ?? "planned",
+      // The text of a provider failure may quote its answer, so it stays in the conversation.
+      reason: result && result.status !== "failed" ? result.error : null,
+      files: write?.files.length ?? 0, conflicts: write?.conflicts.length ?? 0,
+      permissions: result?.status === "running" ? facts?.permissions ?? [] : [], usage: facts?.usage ?? null,
+      review: review ? { reviewer: review.reviewer, status: review.status, error: review.error, verdict: review.opinion?.verdict ?? null,
+        decision: last ? { decision: last.decision, at: last.at } : null,
+        state: write && review.status === "done" ? this.#reviewState(write.areaId, review.files) : null }
+        : subtask.reviewer && !result ? { reviewer: subtask.reviewer, status: "pending", error: null, verdict: null, decision: null, state: null } : null };
   }
   #view(coordination: Coordination): CoordinationView {
     const runs = this.store.listCoordinationRuns(coordination.id);

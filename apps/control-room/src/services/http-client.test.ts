@@ -70,6 +70,15 @@ describe("HTTP Control Room client", () => {
     await expect(createHttpControlRoomClient("/api/control-room").getProjectGitHistory("a/b", "x&y")).resolves.toEqual(history);
     expect(fetch.mock.calls[0]?.[0]).toBe("/api/control-room/projects/a%2Fb/git-history?directoryId=x%26y");
   });
+  it("sends only the chosen filters to the coordination index", async () => {
+    const fetch = vi.fn(async (..._input: unknown[]) => Response.json({ items: [], more: false }));
+    stubApi(fetch as unknown as typeof globalThis.fetch);
+    const api = createHttpControlRoomClient("/api/control-room");
+    await api.listCoordinationIndex!({ state: "active" });
+    await api.listCoordinationIndex!({ state: "history", projectId: "a/b", areaId: "x&y", limit: 40 });
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual(["/api/control-room/coordinations?state=active",
+      "/api/control-room/coordinations?state=history&projectId=a%2Fb&areaId=x%26y&limit=40"]);
+  });
   it("keeps Area scope on file, suggestion, Git and PR requests", async () => {
     const fetch = vi.fn(async () => Response.json({}));
     stubApi(fetch);
