@@ -212,7 +212,9 @@ export type HostConnection =
   | { state: "ready"; info: import("../../../../src/core/control-room-host.js").ControlRoomHostInfo }
   | { state: "legacy" | "incompatible" | "unreachable"; serverVersion?: number };
 
+export interface BrainContextPreviewData { projectId: string; areaId: string; mode: "preview-only"; bytes: number; digest: string; context: string; items: Array<{ path: string; kind: "note" | "profile" | "skill"; revision: string; bytes: number; content: string }> }
 export interface ControlRoomClient {
+  previewBrainContext?(scope: AreaScope, references: readonly import("./chat-reference-types.js").ChatReference[]): Promise<BrainContextPreviewData>;
   checkHost?(): Promise<HostConnection>;
   restartHost?(): Promise<void>;
   pickPath?(options: { mode: "file" | "folder"; title: string; initial: string; extensions?: string[] }): Promise<string | null>;

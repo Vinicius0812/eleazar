@@ -89,6 +89,7 @@ export function createHttpControlRoomClient(baseUrl = apiBase): ControlRoomClien
       if (query) params.set("q", query);
       return request(`${area(scope)}/files?${params}`);
     },
+    previewBrainContext(scope, references) { return request(`${area(scope)}/brain-preview`, { method: "POST", body: JSON.stringify({ references }), cache: "no-store" }); },
     getAreaTasks(scope) { return request(`${area(scope)}/tasks`, { cache: "no-store" }); },
     getAreaFileDiff(taskId, executionId, fileId) {
       return request(`/tasks/${encodeURIComponent(taskId)}/area-review/${encodeURIComponent(executionId)}/${encodeURIComponent(fileId)}`, { cache: "no-store" });

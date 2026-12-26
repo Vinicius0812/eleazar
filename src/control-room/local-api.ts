@@ -28,6 +28,7 @@ import { parseRoutingSettings, routingSettings } from "../core/routing-intellige
 import { maxRoutingDecisions } from "../core/routing-intelligence-types.js";
 import { conversationModes, type ConversationEvent, type ConversationMode, type ConversationSpace } from "../core/conversations.js";
 import { ProjectAreas } from "./project-areas.js";
+import { previewBrainContext } from "./brain-context-preview.js";
 import { ProjectGit } from "./project-git.js";
 import { parsePurposeDefaults, purposeChoice } from "../core/purpose-defaults.js";
 import { autonomySettings, parseAutonomy } from "../core/autonomy.js";
@@ -140,6 +141,13 @@ async function route(service: ControlRoomService, executor: ControlRoomTaskExecu
     const tasks = service.listTasks(projectId).filter((task) => task.areaId === areaId);
     const runs = tasks.flatMap((task) => service.store.listExecutions(task.id).slice(0, 1)).map(({ output: _output, ...run }) => run);
     return json(response, 200, { tasks, runs });
+  }
+  const brainPreview = /^\/api\/control-room\/projects\/([^/]+)\/areas\/([^/]+)\/brain-preview$/.exec(url.pathname);
+  if (method === "POST" && brainPreview?.[1] && brainPreview[2]) {
+    const body = await readBody(request, 16_384);
+    if (Object.keys(body).length !== 1 || !Object.hasOwn(body, "references")) throw new Error("Informe somente referências selecionadas.");
+    response.setHeader("cache-control", "no-store");
+    return json(response, 200, previewBrainContext(new ProjectAreas(service), decodeURIComponent(brainPreview[1]), decodeURIComponent(brainPreview[2]), body.references));
   }
   const projectAreas = /^\/api\/control-room\/projects\/([^/]+)\/areas(?:\/([^/]+)\/files)?$/.exec(url.pathname);
   if (projectAreas && projectAreas[1]) {

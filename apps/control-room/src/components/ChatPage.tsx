@@ -14,6 +14,7 @@ import { usePendingPermissions } from "./PendingPermissions.js";
 import { useConversation } from "./useConversation.js";
 import { useChatArea } from "./useChatArea.js";
 import { ChatAreaPicker } from "./ChatAreaPicker.js";
+import { BrainContextPreview } from "./BrainContextPreview.js";
 import { ChatAreaTask } from "./ChatAreaTask.js";
 import { AutonomySummary } from "./AutonomySummary.js";
 import { useAutonomy } from "../services/autonomy.js";
@@ -636,6 +637,7 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
           {area && !coordinating && mode === "chat" && context.references.some((item) => item.kind === "file") && <label className="chat-area-context">
             <input type="checkbox" checked={includeAreaContents} onChange={(event) => setIncludeAreaContents(event.target.checked)} /> Incluir o conteúdo dos arquivos selecionados
           </label>}
+          {area && !coordinating && mode === "chat" && <BrainContextPreview key={area.id} client={client} area={area} references={context.references} />}
           {pinned && !areaId && !coordinating && <ProjectBriefPicker key={pinned.id} client={client} projectId={pinned.id} selection={brief} onSelectionChange={setBrief} />}
           {!general && (!areaId || area) && <ChatReferenceChips value={context.references} onChange={(references) => setDraftContext({ ...context, references })} />}
           <div className="chat-composer-footer">

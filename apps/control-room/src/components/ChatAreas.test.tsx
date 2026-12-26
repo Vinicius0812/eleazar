@@ -150,3 +150,31 @@ it("offers only Area-capable providers for execution after a tool-free consultat
   await user.click(screen.getByRole("button", { name: "Executar" }));
   expect(onExecute).toHaveBeenCalledWith({ provider: "claude" });
 });
+
+it("reviews selected Markdown in the actual Area chat without sending a message or altering the draft", async () => {
+  const user = userEvent.setup();
+  const previewBrainContext = vi.fn(async () => ({ projectId: project.id, areaId: area.id, mode: "preview-only" as const,
+    bytes: 70, digest: "b".repeat(64), context: "dados do piloto",
+    items: [{ path: "Skills/Revisar.md", kind: "skill" as const, revision: "a".repeat(64), bytes: 8, content: "FICTICIO" }] }));
+  const client = mockClient({
+    listAreaFiles: vi.fn(async () => ({ entries: [{ path: "Skills/Revisar.md", kind: "file" as const, revision: "a".repeat(64) }], truncated: false })),
+    previewBrainContext,
+  });
+  window.history.replaceState(null, "", "#/chat?space=code&project=p1&area=a1");
+  render(<Harness client={client} />);
+  await screen.findByText(/O coordenador prepara uma proposta/);
+  await chooseOption(user, "Modo da mensagem", "Perguntar sobre o projeto");
+  await user.type(screen.getByRole("textbox", { name: "Mensagem" }), "Rascunho preservado");
+  await user.click(screen.getByRole("button", { name: "Adicionar referência" }));
+  await user.click(await screen.findByRole("button", { name: /Skills\/Revisar\.md Arquivo/ }));
+  expect(previewBrainContext).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "Revisar pacote de contexto" }));
+  expect(await screen.findByText("Skill (nota): Skills/Revisar.md (8 bytes)")).toBeInTheDocument();
+  expect(previewBrainContext).toHaveBeenCalledWith({ projectId: project.id, areaId: area.id }, [
+    { projectId: project.id, areaId: area.id, directoryId: area.directoryId, kind: "file", path: "Skills/Revisar.md", revision: "a".repeat(64) }
+  ]);
+  expect(client.sendConversationMessage).not.toHaveBeenCalled();
+  expect(client.createConversation).not.toHaveBeenCalled();
+  expect(screen.getByRole("textbox", { name: "Mensagem" })).toHaveValue("Rascunho preservado");
+  expect(screen.getByRole("checkbox", { name: /Incluir o conteúdo/ })).not.toBeChecked();
+});
