@@ -22,6 +22,16 @@ it("only requests a preview when clicked and discards it after the selected revi
   expect(screen.queryByLabelText("Pacote revisado")).not.toBeInTheDocument();
   expect(previewBrainContext).toHaveBeenCalledTimes(1);
 });
+it("invalidates an old preview when an Area is relinked under the same id", async () => {
+  const previewBrainContext = vi.fn(async () => result);
+  const client = { previewBrainContext } as unknown as ControlRoomClient;
+  const { rerender } = render(<BrainContextPreview client={client} area={area} references={[note]} />);
+  await userEvent.click(screen.getByRole("button", { name: "Revisar pacote de contexto" }));
+  await waitFor(() => expect(screen.getByLabelText("Pacote revisado")).toBeInTheDocument());
+  rerender(<BrainContextPreview client={client} area={{ ...area, path: "aurora-relinked" }} references={[note]} />);
+  expect(screen.queryByLabelText("Pacote revisado")).not.toBeInTheDocument();
+  expect(previewBrainContext).toHaveBeenCalledTimes(1);
+});
 it("does not request a cross-area or non-Markdown reference and limits selection", async () => {
   const previewBrainContext = vi.fn(async () => result);
   const client = { previewBrainContext } as unknown as ControlRoomClient;

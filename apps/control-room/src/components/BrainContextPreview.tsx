@@ -11,8 +11,8 @@ function isNote(ref: ChatReference): ref is Extract<ChatReference, { kind: "file
 export function BrainContextPreview({ client, area, references }: {
   client: ControlRoomClient; area: ProjectArea; references: readonly ChatReference[];
 }) {
-  const notes = references.filter(isNote).filter(note => note.areaId === area.id && note.projectId === area.projectId);
-  const signature = JSON.stringify([area.projectId, area.id, notes.map(({ path, revision }) => [path, revision])]);
+  const notes = references.filter(isNote).filter(note => note.areaId === area.id && note.projectId === area.projectId && note.directoryId === area.directoryId);
+  const signature = JSON.stringify([area.projectId, area.id, area.directoryId, area.path, notes.map(({ path, revision }) => [path, revision])]);
   const [state, setState] = useState<{ signature: string; loading: boolean; result?: BrainContextPreviewData; error?: string }>();
   const active = state?.signature === signature ? state : undefined;
   if (!client.previewBrainContext || notes.length === 0) return null;

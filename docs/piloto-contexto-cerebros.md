@@ -29,3 +29,10 @@ Os testes HTTP com duas Áreas fictícias verificam seleção explícita (nota/a
 - Interface: ensaio direcionado do chat/prévia 8/8. Na suíte integral, 315/317 passaram na primeira tentativa; dois testes existentes expiraram em 5 s. Reexecução isolada dos dois arquivos com limite de 15 s: 12/12 passaram. Não se afirma uma única execução integral verde.
 - Teste UI via componentes React/fluxo real de seleção do chat, e API HTTP local com fixtures. Sessão de navegador real do Eleazar e provedores reais não usados. Nenhum cofre real registrado ou alterado pelo piloto.
 - TypeScript frontend e build Vite concluídos; apenas aviso de chunks grandes do build.
+
+## Integração com o trabalho paralelo (26/12/2026)
+
+- Base consolidada: `5a484cf` (isolamento, manutenção de Áreas e desktop). O piloto foi aplicado sem conflito e a prévia passa a invalidar a seleção quando muda a pasta/diretório da Área, inclusive religação com mesmo ID.
+- Teste de API: Área arquivada rejeitada, referência anterior rejeitada após religação em outra pasta, nova seleção limitada ao conteúdo da raiz substituta; nunca expõe o conteúdo anterior ou de outra Área.
+- Suíte consolidada: 481/481 testes backend (68 arquivos), 320/320 testes de interface (40 arquivos; timeout de 15 s para a execução), typecheck e os dois builds concluídos; 801 testes aprovados na mesma rodada.
+- Não executou provedores reais, não cadastrou cofres reais e não empacotou/reiniciou o desktop em uso. O portão de isolamento para envio e escrita permanece pendente.

@@ -63,6 +63,17 @@ it("previews only explicit Markdown notes in two fictitious brains without provi
     expect(result.digest).toBe(createHash("sha256").update(result.context).digest("hex"));
     expect(result.bytes).toBe(Buffer.byteLength(result.context));
     expect(await (await post(b.id, [bNote])).json()).toMatchObject({ items: [{ content: "B_ONLY" }] });
+    // The newly introduced Area lifecycle must also fail closed for brain previews.
+    areas.archive(project.id, b.id);
+    expect((await post(b.id, [bNote])).status).toBe(409);
+    await mkdir(join(root, "neblina-new"));
+    await writeFile(join(root, "neblina-new", "Inicio.md"), "B_RELINKED");
+    areas.relink(project.id, b.id, { path: "neblina-new" });
+    expect((await post(b.id, [bNote])).status).toBe(409);
+    const relinked = await ref(b.id, "Inicio.md");
+    const relinkedPayload = await (await post(b.id, [relinked])).json();
+    expect(relinkedPayload).toMatchObject({ items: [{ content: "B_RELINKED" }] });
+    expect(JSON.stringify(relinkedPayload)).not.toMatch(/B_ONLY|A_ONLY/);
     for (const bad of [bNote, { ...aNote, projectId: "wrong" }, { ...aNote, directoryId: "wrong" },
       { ...aNote, path: "../neblina/Inicio.md" }, { ...aNote, path: "linked/Inicio.md" },
       { ...aNote, path: "alias.md" }, { ...aNote, path: ".hidden.md" },
