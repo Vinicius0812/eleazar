@@ -162,6 +162,46 @@ describe("superviseProcesses", () => {
     expect(bystander.exitCode).toBeNull();
   });
 
+  it("lets a command that supports it finish on its own, without any forced kill", async () => {
+    const marker = join(workDir(), "api");
+    const script = `const { writeFileSync } = require("node:fs"); const marker = process.argv[1];
+      process.on("disconnect", () => setTimeout(() => { writeFileSync(marker + ".saved", "ok"); process.exit(0); }, 150));
+      setTimeout(() => process.exit(9), 15000);
+      writeFileSync(marker + ".ready", "ok");`;
+    const { emitter, source } = signalSource();
+    const terminate = vi.fn(terminateProcessTree);
+    const done = supervise({ commands: [{ name: "API", command: process.execPath, args: ["-e", script, marker], cwd: tmpdir(), gracefulExitMs: 8_000 }],
+      signals: source, log: () => undefined, stdio: "ignore", terminate });
+    await until(() => existsSync(`${marker}.ready`));
+
+    emitter.emit("SIGINT");
+    emitter.emit("SIGINT"); // an impatient second Ctrl+C does not cut the shutdown short
+    expect(await done).toBe(0);
+    expect(existsSync(`${marker}.saved`)).toBe(true);
+    expect(terminate).not.toHaveBeenCalled();
+  });
+
+  it("ends by force only its own tree when the command ignores the request past the limit", async () => {
+    const dir = workDir();
+    const file = join(dir, "stuck.json");
+    const bystanderFile = join(dir, "bystander.json");
+    startFixture(fixture, "run", bystanderFile); // not launched by the supervisor
+    const logs: string[] = [];
+    const { emitter, source } = signalSource();
+    const terminate = vi.fn(terminateProcessTree);
+    const done = supervise({ commands: [{ ...command("API", "run", file), gracefulExitMs: 200 }], signals: source, log: (line) => logs.push(line), stdio: "ignore", terminate });
+    const [pids, outside] = await Promise.all([readPids(file), readPids(bystanderFile)]);
+
+    emitter.emit("SIGINT");
+    expect(terminate).not.toHaveBeenCalled(); // the limit comes first
+    expect(await done).toBe(0);
+    expect(terminate).toHaveBeenCalledTimes(1);
+    expect(terminate.mock.calls[0]![0].pid).toBe(pids.parent);
+    await until(() => !alive(pids.parent) && !alive(pids.descendant));
+    expect([outside.parent, outside.descendant].map(alive)).toEqual([true, true]);
+    expect(logs.join("\n")).toMatch(/API nao encerrou em 200 ms/);
+  });
+
   it("keeps the signal handlers until cleanup finishes and never cleans up twice", async () => {
     const dir = workDir();
     const files = [join(dir, "a.json"), join(dir, "b.json")];

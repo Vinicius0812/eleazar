@@ -93,6 +93,56 @@ async function store() {
 const settled = (service: ConversationService, id: string) => vi.waitFor(() => expect(service.isActive(id)).toBe(false));
 
 describe("ConversationService", () => {
+  it("shows the text already received to a client that opens the conversation mid-answer, without repeating it", async () => {
+    const db = await store();
+    try {
+      let turn!: ConversationTurn;
+      let finish!: (text: string) => void;
+      const respond = (input: ConversationTurn) => { turn = input; return new Promise<{ text: string }>((resolve) => { finish = (text) => resolve({ text }); }); };
+      const service = new ConversationService(db, { respond }, { catalog: () => catalog, workspace: () => null });
+      const { id } = service.create();
+      const { assistant } = service.send(id, "Explique", "chat");
+      await vi.waitFor(() => expect(turn).toBeDefined());
+      for (const part of ["um ", "dois ", "três"]) turn.onText(part);
+
+      const opened = service.get(id);
+      expect(opened.messages.at(-1)).toMatchObject({ id: assistant.id, status: "streaming", content: "um dois três" });
+      const cursor = Number(opened.lastEventId!.split(":").at(-1));
+      expect(service.events(id, cursor)).toEqual([]);
+      turn.onText(" quatro");
+      expect(service.events(id, cursor).map((event) => event.payload.text)).toEqual([" quatro"]);
+      expect(service.get(id).messages.at(-1)?.content).toBe("um dois três quatro");
+      // What a crash of the host would leave on record.
+      await vi.waitFor(() => expect(db.listConversationMessages(id).at(-1)).toMatchObject({ status: "streaming", content: "um dois três quatro" }), { timeout: 5_000 });
+
+      turn.onText(" sobra"); // leaves a partial save pending when the answer ends
+      finish("Resposta final");
+      await settled(service, id);
+      await new Promise((resolve) => setTimeout(resolve, 1_200));
+      expect(db.listConversationMessages(id).at(-1)).toMatchObject({ status: "done", content: "Resposta final" });
+      expect(service.get(id).messages.at(-1)?.content).toBe("Resposta final");
+    } finally { db.close(); }
+  }, 15_000);
+
+  it("ends the answers in progress when the host closes, keeping their text and the reason", async () => {
+    const db = await store();
+    try {
+      let turn!: ConversationTurn;
+      const respond = (input: ConversationTurn) => { turn = input; return new Promise<{ text: string }>((_, reject) => {
+        input.signal.addEventListener("abort", () => reject(new Error("abortado")), { once: true });
+      }); };
+      const service = new ConversationService(db, { respond }, { catalog: () => catalog, workspace: () => null });
+      const { id } = service.create();
+      service.send(id, "Explique", "chat");
+      await vi.waitFor(() => expect(turn).toBeDefined());
+      turn.onText("metade");
+      await service.closeAll("O Eleazar foi encerrado.");
+      expect(service.hasActiveTurns()).toBe(false);
+      expect(db.listConversationMessages(id).at(-1)).toMatchObject({ status: "failed", content: "metade", error: "O Eleazar foi encerrado." });
+      expect(() => service.send(id, "Outra", "chat")).toThrow("encerrando");
+    } finally { db.close(); }
+  });
+
   it("persists a recovered coordinator proposal as a card, not raw JSON", async () => {
     const db = await store();
     try {

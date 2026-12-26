@@ -22,7 +22,9 @@
       "output": "release"
     },
     "files": [
-      "main.cjs"
+      "main.cjs",
+      "security.cjs",
+      "smoke-checks.cjs"
     ],
     "afterPack": "./after-pack.cjs",
     "npmRebuild": false,

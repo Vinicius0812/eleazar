@@ -1,13 +1,15 @@
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import Database from "better-sqlite3";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { GitRepositoryPublisher, withoutCredentials } from "../src/adapters/git-publisher.js";
 import { runProcess } from "../src/adapters/process-runner.js";
 import type { AgentRunRequest, AgentRunResult, ProviderName, RouteDecision } from "../src/core/contracts.js";
+import type { TaskWorktree } from "../src/core/control-room.js";
 import type { ControlRoomService } from "../src/core/control-room-service.js";
 import { OutboundActionService } from "../src/core/outbound-actions.js";
 import { createControlRoomServer } from "../src/control-room/local-api.js";
@@ -243,6 +245,101 @@ describe("tarefa isolada em worktree", () => {
     await expect(service.removeTaskWorktrees(task.id)).resolves.toMatchObject({ worktreePath: null, branch: null });
     expect(existsSync(worktree!.path)).toBe(false);
     expect((await git(repository, ["branch", "--list", worktree!.branch])).trim()).toContain(worktree!.branch);
+  });
+
+  /** A finished isolated task whose work is committed on its branch and whose worktree was removed. */
+  async function removedWorktree() {
+    const context = await fixture();
+    const project = context.service.registerProject({ name: "Repo", path: context.repository });
+    const task = context.service.createTask({ projectId: project.id, title: "Continuar", prompt: "Crie nota.txt" });
+    const runner = writingRunner("nota.txt");
+    const executor = createExecutor(context.service, runner);
+    await executor.start(task.id, "codex");
+    await vi.waitFor(() => expect(context.store.getTask(task.id)?.status).toBe("completed"), gitCompletionWait);
+    const worktree = context.store.listTaskWorktrees(task.id)[0]!;
+    await git(worktree.path, ["add", "nota.txt"]);
+    await git(worktree.path, ["commit", "-m", "nota"]);
+    await context.service.removeTaskWorktrees(task.id);
+    expect(existsSync(worktree.path)).toBe(false);
+    const untouched = async () => {
+      expect(existsSync(join(context.repository, "nota.txt"))).toBe(false);
+      expect(await git(context.repository, ["status", "--porcelain"])).toBe("");
+      expect(runner.requests.every((request) => request.cwd !== context.repository)).toBe(true);
+    };
+    return { ...context, project, task, runner, executor, worktree, untouched };
+  }
+
+  it("depois da remocao, o novo turno recria a worktree na mesma branch e preserva o commit base", async () => {
+    const { service, store, repository, project, task, runner, executor, worktree, untouched } = await removedWorktree();
+    // Neither a newer HEAD nor the direct mode may change where the task continues.
+    await git(repository, ["commit", "--allow-empty", "-m", "outro trabalho"]);
+    service.setProjectIsolation(project.id, "direct");
+    await executor.continueTask(task.id, "Acrescente uma linha");
+    await vi.waitFor(() => expect(store.getTask(task.id)?.status).toBe("completed"), gitCompletionWait);
+    expect(store.listTaskWorktrees(task.id)).toMatchObject([{ path: worktree.path, branch: worktree.branch, baseCommit: worktree.baseCommit }]);
+    expect(runner.requests[1]!.cwd).toBe(worktree.path);
+    expect((await readFile(join(worktree.path, "nota.txt"), "utf8")).match(/linha/g)).toHaveLength(2);
+    expect((await git(worktree.path, ["branch", "--show-current"])).trim()).toBe(worktree.branch);
+    await untouched();
+
+    await git(worktree.path, ["commit", "-am", "segunda"]);
+    await service.removeTaskWorktrees(task.id);
+    await executor.continueTask(task.id, "Mais uma");
+    await vi.waitFor(() => expect(store.getTask(task.id)?.status).toBe("completed"), gitCompletionWait);
+    expect(store.listTaskWorktrees(task.id)[0]!.baseCommit).toBe(worktree.baseCommit);
+    await untouched();
+  }, 30_000);
+
+  it.each([
+    ["a branch foi apagada", "nao existe mais", async (repository: string, worktree: TaskWorktree) => { await git(repository, ["branch", "-D", worktree.branch]); }],
+    ["a branch foi reescrita", "foi reescrita", async (repository: string, worktree: TaskWorktree) => {
+      const orphan = (await git(repository, ["commit-tree", "HEAD^{tree}", "-m", "sem historico"])).trim();
+      await git(repository, ["branch", "-f", worktree.branch, orphan]);
+    }],
+    ["a branch esta em outra worktree", "git worktree falhou", async (repository: string, worktree: TaskWorktree) => {
+      await git(repository, ["worktree", "add", join(await temporary("eleazar-other-worktree-"), "outra"), worktree.branch]);
+    }],
+    ["o destino tem outro conteudo", "ja tem outro conteudo", async (_repository: string, worktree: TaskWorktree) => {
+      await mkdir(worktree.path, { recursive: true });
+      await writeFile(join(worktree.path, "do-usuario.txt"), "manter\n");
+    }]
+  ])("bloqueia o novo turno quando %s, sem usar a pasta original", async (_name, reason, prepare) => {
+    const { store, repository, task, runner, executor, worktree, untouched } = await removedWorktree();
+    await prepare(repository, worktree);
+    await expect(executor.continueTask(task.id, "Continue")).rejects.toThrow(reason);
+    expect(store.getTask(task.id)).toMatchObject({ status: "failed", dispatchLease: null });
+    expect(store.listTaskWorktrees(task.id)).toEqual([]);
+    expect(runner.requests).toHaveLength(1);
+    if (reason.includes("conteudo")) expect(await readFile(join(worktree.path, "do-usuario.txt"), "utf8")).toBe("manter\n");
+    await untouched();
+  }, 30_000);
+
+  it("recusa a tarefa isolada em um host sem worktrees e a removida por uma versao sem registro", async () => {
+    const { store, databasePath, task, runner, executor, untouched } = await removedWorktree();
+    const withoutWorktrees = createExecutor(createLocalControlRoomService(store), runner);
+    await expect(withoutWorktrees.continueTask(task.id, "Continue")).rejects.toMatchObject({ statusCode: 409 });
+    const legacy = new Database(databasePath);
+    legacy.prepare("DELETE FROM task_isolations").run();
+    legacy.close();
+    await expect(executor.continueTask(task.id, "Continue")).rejects.toThrow("versao anterior");
+    expect(store.getTask(task.id)).toMatchObject({ status: "completed", dispatchLease: null });
+    expect(runner.requests).toHaveLength(1);
+    await untouched();
+  }, 30_000);
+
+  it("ao abrir um banco anterior, registra o isolamento das worktrees existentes", async () => {
+    const { service, store, databasePath, repository } = await fixture();
+    const project = service.registerProject({ name: "Repo", path: repository });
+    const task = service.createTask({ projectId: project.id, title: "Legada", prompt: "Crie nota.txt" });
+    await createExecutor(service, writingRunner("nota.txt")).start(task.id, "codex");
+    await vi.waitFor(() => expect(store.getTask(task.id)?.status).toBe("completed"), gitCompletionWait);
+    const legacy = new Database(databasePath);
+    legacy.exec("DROP TABLE task_isolations");
+    legacy.close();
+    const reopened = new SqliteControlRoomStore(databasePath);
+    stores.push(reopened);
+    expect(reopened.listTaskIsolations(task.id)).toEqual(reopened.listTaskWorktrees(task.id));
+    expect(reopened.listTaskIsolations(task.id)).toHaveLength(1);
   });
 });
 
@@ -514,9 +611,10 @@ async function fixture() {
   await writeFile(join(repository, "README.md"), "inicial\n");
   await git(repository, ["add", "."]);
   await git(repository, ["commit", "-m", "initial"]);
-  const store = new SqliteControlRoomStore(join(home, "control-room.sqlite"));
+  const databasePath = join(home, "control-room.sqlite");
+  const store = new SqliteControlRoomStore(databasePath);
   stores.push(store);
-  return { store, repository, service: createLocalControlRoomService(store, { worktreeRoot: join(home, "worktrees") }) };
+  return { store, databasePath, repository, service: createLocalControlRoomService(store, { worktreeRoot: join(home, "worktrees") }) };
 }
 
 /** Deterministic stand-in for a provider: appends a line to `file` in the directory it was sent to. */

@@ -49,6 +49,39 @@ export async function terminateProcessTree(child: ChildProcess, options: Termina
   }
 }
 
+/**
+ * Agent processes alive in this host, whoever started them (task, chat, coordination, catalog). The host
+ * closes it on shutdown, so none keeps writing after it, including callers that stopped waiting for the agent.
+ */
+export class ProcessRegistry {
+  readonly #children = new Map<ChildProcess, boolean>();
+  #closed = false;
+
+  get size(): number { return this.#children.size; }
+
+  /** Called right before spawning: a process created after the close would escape it. */
+  assertOpen(): void {
+    if (this.#closed) throw new Error("O Eleazar está encerrando; nenhum agente novo pode ser iniciado.");
+  }
+
+  track(child: ChildProcess, groupIsolated: boolean): void {
+    this.#children.set(child, groupIsolated);
+    const forget = () => { this.#children.delete(child); };
+    child.once("exit", forget);
+    child.once("error", () => { if (!child.pid) forget(); }); // it never started
+  }
+
+  /** Ends every tracked tree and returns the PIDs that did not confirm their exit in time. */
+  async close(timeoutMs = defaultTimeoutMs): Promise<number[]> {
+    this.#closed = true;
+    const children = [...this.#children];
+    const results = await Promise.allSettled(children.map(([child, groupIsolated]) => terminateProcessTree(child, { groupIsolated, timeoutMs })));
+    return results.flatMap((result, index) => result.status === "rejected" ? [children[index]![0].pid ?? 0] : []);
+  }
+}
+
+export const agentProcesses = new ProcessRegistry();
+
 async function killTree(child: ChildProcess, pid: number, groupIsolated: boolean, timeoutMs: number): Promise<void> {
   if (process.platform === "win32") return runTaskkill(pid, timeoutMs);
   if (groupIsolated) {

@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -75,6 +76,14 @@ function handle(message) {
     const text = message.params.prompt[0].text;
     if (text === "EXIT") { process.exit(3); return; }
     if (text === "HANG") return;
+    // A command started by the agent, as a build or a test would be. The agent ignores the cancel, so only
+    // ending the whole tree stops both. A task prompt wraps the request, hence the suffix.
+    if (text.endsWith("TREE")) {
+      ignoreCancel = true;
+      const command = spawn(process.execPath, ["-e", "setInterval(() => {}, 500)"], { stdio: "ignore", windowsHide: true });
+      writeReport("tree-report.json", { agent: process.pid, command: command.pid });
+      return;
+    }
     const sessionId = message.params.sessionId;
     // A long command: the tool call starts and nothing else arrives until it ends.
     if (text === "TOOLHANG") { notify(sessionId, { sessionUpdate: "tool_call", toolCallId: "tool-long", title: "npm test", status: "in_progress" }); return; }

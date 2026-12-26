@@ -238,6 +238,20 @@ it("keeps an Area coordination inside its Area", async () => {
   expect(respond.mock.calls[0]![0].text).not.toMatch(/CONTEUDO_AUTORIZADO|NAO_SELECIONADO/);
 });
 
+it("records a run as interrupted when the host closes, and nothing rewrites it afterwards", async () => {
+  respond.mockImplementation(async ({ onText, signal }) => { onText("metade"); await delay(10_000, undefined, { signal }); });
+  const draft = await drafted(plan);
+  await approve(draft);
+  await vi.waitFor(() => expect(current().runs[0]!.results[0]).toMatchObject({ status: "running", content: "metade" }));
+  await coordinations.closeAll();
+  expect(respond.mock.calls[0]![0].signal.aborted).toBe(true);
+  expect(coordinations.hasActive()).toBe(false);
+  expect(current()).toMatchObject({ status: "finished", runs: [{ status: "interrupted",
+    results: [{ status: "interrupted", content: "metade" }, { status: "interrupted" }] }] });
+  expect(kinds()).toEqual(["s1"]);
+  await expect(drafted(plan)).rejects.toThrow(/encerrando/);
+});
+
 it("recovers an interrupted run after a restart without sending anything again", async () => {
   const draft = await drafted(plan);
   const at = new Date().toISOString();

@@ -10,17 +10,15 @@ import type { ExplorerSaveInput, LocalProjectDirectory, ProjectGitHistory } from
 import { turnAutonomy } from "../core/autonomy.js";
 import { areaPathDecision } from "../core/autonomy-rules.js";
 import { ProjectAreas } from "./project-areas.js";
+import { emptyTree, parseNameStatus, parseNumstat, type ExplorerChangeKind } from "./git-output.js";
 
-/** Git's well-known empty tree: the base of a repository that has no commit yet. */
-const emptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+export { parseNameStatus, parseNumstat, type ExplorerChangeKind };
 /** Larger repositories (thousands of files) need more than the few seconds a status usually takes. */
 const gitTimeoutMs = 60_000;
 const maxGitOutputBytes = 16 * 1024 * 1024;
 export const maxExplorerEntries = 2_000;
 export const maxPreviewBytes = 512 * 1024;
 export const maxDiffChars = 400_000;
-
-export type ExplorerChangeKind = "added" | "modified" | "deleted" | "renamed" | "untracked";
 
 export interface ExplorerRoot {
   areaId?: string;
@@ -565,44 +563,6 @@ export function addedFileDiff(path: string, content: string): string {
   if (!lines.length) return header;
   return `${header}@@ -0,0 +1,${lines.length} @@\n${lines.map((line) => `+${line}`).join("\n")}\n`;
 }
-
-export function parseNameStatus(stdout: string): Array<{ path: string; previousPath: string | null; kind: ExplorerChangeKind }> {
-  const parts = stdout.split("\0");
-  const result: Array<{ path: string; previousPath: string | null; kind: ExplorerChangeKind }> = [];
-  for (let index = 0; index < parts.length; index += 1) {
-    const code = parts[index];
-    if (!code) continue;
-    const letter = code[0];
-    if (letter === "R" || letter === "C") {
-      const previousPath = parts[index + 1] ?? ""; const path = parts[index + 2] ?? "";
-      index += 2;
-      if (path) result.push({ path, previousPath: letter === "R" ? previousPath : null, kind: letter === "R" ? "renamed" : "added" });
-      continue;
-    }
-    const path = parts[index + 1] ?? "";
-    index += 1;
-    if (!path) continue;
-    result.push({ path, previousPath: null, kind: letter === "A" ? "added" : letter === "D" ? "deleted" : "modified" });
-  }
-  return result;
-}
-
-/** `--numstat -z`: `added\tremoved\tpath\0`, or `added\tremoved\t\0old\0new\0` for a rename. */
-export function parseNumstat(stdout: string): Map<string, { additions: number | null; deletions: number | null }> {
-  const parts = stdout.split("\0");
-  const counts = new Map<string, { additions: number | null; deletions: number | null }>();
-  for (let index = 0; index < parts.length; index += 1) {
-    const entry = parts[index];
-    if (!entry) continue;
-    const [added, removed, path] = entry.split("\t");
-    let target = path ?? "";
-    if (!target) { target = parts[index + 2] ?? ""; index += 2; }
-    if (!target) continue;
-    counts.set(target, { additions: count(added), deletions: count(removed) });
-  }
-  return counts;
-}
-function count(value: string | undefined): number | null { return value && /^\d+$/.test(value) ? Number(value) : null; }
 
 async function git(cwd: string, args: string[], gitRoot?: string) {
   try {

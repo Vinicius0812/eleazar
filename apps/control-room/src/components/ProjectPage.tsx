@@ -1,7 +1,8 @@
-import { useMemo, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { BookOpen, FolderTree, ListTodo, MessageSquare, Pin, Plus, TerminalSquare } from "lucide-react";
 
 import { AgentGlyph } from "./AgentGlyph.js";
+import { AreaMaintenance } from "./AreaMaintenance.js";
 import { ProjectIcon } from "./ProjectIcon.js";
 import { ProjectBriefEditor } from "./ProjectBrief.js";
 import { ProjectMemoryReview } from "./ProjectMemory.js";
@@ -69,7 +70,8 @@ export function ProjectPage({ client, project, cards, section, location, statusL
   /** Pin and delete controls for one task row. */
   taskActions?(card: BoardCard): ReactNode;
 }) {
-  const areas = useProjectAreas(client, project.id);
+  const [areaVersion, setAreaVersion] = useState(0);
+  const areas = useProjectAreas(client, project.id, areaVersion);
   const area = areas?.areas.find((item) => item.id === location.areaId);
   const source = useMemo(() => projectExplorerSource(client, project.id, area?.id), [client, project.id, area?.id]);
   const active = pinnedFirst(cards.filter((card) => card.place !== "archive"));
@@ -125,6 +127,7 @@ export function ProjectPage({ client, project, cards, section, location, statusL
           disabled={!areas} options={[{ value: "", label: "Projeto inteiro" }, ...(areas?.areas ?? []).map((item) => ({ value: item.id, label: item.name, description: item.path }))]}
           onChange={(id) => { window.location.hash = projectHash(project.id, "files", id ? { areaId: id } : {}); }} /></label>
           {area && <><span>Área · <code>{area.path}</code></span><a className="text-button" href={`#/git?project=${encodeURIComponent(project.id)}&area=${encodeURIComponent(area.id)}`}>Abrir Central Git desta Área</a></>}</div>
+        <AreaMaintenance key={`${project.id}:areas`} client={client} project={project} onChanged={() => setAreaVersion((value) => value + 1)} />
         {areas?.error && <p role="alert">{areas.error}</p>}
         {location.areaId && areas && !area ? <p role="alert">Área indisponível. Selecione outra Área para abrir os arquivos.</p>
           : (!location.areaId || area) && <FileExplorerPage key={`${project.id}:${area?.id ?? "project"}`} client={client} task={undefined} project={project} embedded source={source}

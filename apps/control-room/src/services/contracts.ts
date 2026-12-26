@@ -160,6 +160,8 @@ export type ConversationMode = "chat" | "coordinator" | "general";
 export type ConversationSpace = "code" | "chat";
 export interface ConversationSpaceSettings { space: ConversationSpace; model: string | null; defaultMode: ConversationMode; activeModel: string | null; models: Array<{ id: string; name: string }>; }
 export interface ProjectArea { id: string; projectId: string; directoryId: string; name: string; path: string; }
+/** "unavailable": the folder is gone, was replaced or left the project; nothing runs there until it is linked again. */
+export interface ProjectAreaStatus extends ProjectArea { state: "active" | "unavailable" | "archived"; }
 export interface AreaScope { projectId: string; areaId: string; }
 export interface AreaFile { path: string; kind: "file" | "folder"; revision: string; }
 export interface AreaTasks { tasks: Task[]; runs: Run[]; }
@@ -218,6 +220,10 @@ export interface ControlRoomClient {
   listConversations(scope?: AreaScope): Promise<Conversation[]>;
   listProjectAreas?(projectId: string): Promise<ProjectArea[]>;
   createProjectArea?(projectId: string, input: { name: string; path: string; directoryId: string }): Promise<ProjectArea>;
+  /** Every Area of the project with its state, archived ones included. */
+  listProjectAreaStatus?(projectId: string): Promise<ProjectAreaStatus[]>;
+  relinkProjectArea?(scope: AreaScope, input: { path?: string; directoryId?: string }): Promise<ProjectAreaStatus>;
+  archiveProjectArea?(scope: AreaScope): Promise<ProjectAreaStatus>;
   listAreaFiles?(scope: AreaScope, path?: string, query?: string): Promise<{ entries: AreaFile[]; truncated: boolean }>;
   getAreaTasks?(scope: AreaScope): Promise<AreaTasks>;
   getAreaFileDiff?(taskId: string, executionId: string, fileId: string): Promise<AreaFileDiff>;

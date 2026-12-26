@@ -16,7 +16,10 @@ describe("control-room launcher commands", () => {
     const [api, vite] = commands;
     expect(commands.map((item) => item.name)).toEqual(["API", "Vite"]);
     expect(commands.every((item) => item.command === process.execPath)).toBe(true);
+    expect(api?.args[0]).toMatch(/^--import=file:.*tsx/); // no tsx CLI process between the launcher and the API
     expect(api?.args.slice(1)).toEqual(["src/control-room/serve.ts"]);
+    expect(api?.gracefulExitMs).toBeGreaterThan(6_000); // the host's own shutdown may take up to 6 s
+    expect(vite?.gracefulExitMs).toBeUndefined();
     expect(vite?.args.slice(1)).toEqual(["--host", "127.0.0.1", "--port", "5173", "--strictPort"]);
     expect(api?.cwd).toBe(root);
     expect(vite?.cwd).toBe(resolve(root, "apps", "control-room"));

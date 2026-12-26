@@ -58,6 +58,9 @@ export class HostMaintenance {
     return restart;
   }
 
+  /** The host is ending: whatever is running will be stopped, and no new request is served. */
+  close(): void { this.#maintenance = "encerramento em andamento"; }
+
   #claim(action: string): void {
     const blockers = this.info().busy;
     if (blockers.length) throw conflict(`Aguarde antes de continuar: ${blockers.join(", ")}.`);

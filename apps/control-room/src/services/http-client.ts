@@ -81,6 +81,9 @@ export function createHttpControlRoomClient(baseUrl = apiBase): ControlRoomClien
       ? `/conversations?${new URLSearchParams({ projectId: scope.projectId, areaId: scope.areaId })}` : "/conversations"); },
     listProjectAreas(projectId) { return request(areas(projectId)); },
     createProjectArea(projectId, input) { return request(areas(projectId), { method: "POST", body: JSON.stringify(input) }); },
+    listProjectAreaStatus(projectId) { return request(`${areas(projectId)}-status`, { cache: "no-store" }); },
+    relinkProjectArea(scope, input) { return request(`${area(scope)}/relink`, { method: "POST", body: JSON.stringify(input) }); },
+    archiveProjectArea(scope) { return request(`${area(scope)}/archive`, { method: "POST", body: "{}" }); },
     listAreaFiles(scope, path = "", query) {
       const params = new URLSearchParams({ path });
       if (query) params.set("q", query);

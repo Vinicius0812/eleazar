@@ -164,6 +164,40 @@ describe("Codex ACP stdio", () => {
     expect(onPermission).toHaveBeenCalledTimes(1);
   });
 
+  // Real subprocess, simulated clock: a limit that fires while the clock advances decides the error of the turn.
+  async function hangFor(ms: number, env: Record<string, string | undefined>) {
+    for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+    const controller = new AbortController();
+    try {
+      let ready = () => {};
+      const started = new Promise<void>((resolve) => { ready = resolve; });
+      const running = client().run({ cwd: process.cwd(), prompt: "HANG", signal: controller.signal,
+        onUpdate: (update) => { if (update.kind === "session_ready") ready(); } });
+      await Promise.race([started, running]);
+      await vi.advanceTimersByTimeAsync(ms);
+      controller.abort();
+      return await running;
+    } finally {
+      controller.abort();
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+    }
+  }
+
+  it("com os dois limites em zero, o turno só termina quando o operador cancela", async () => {
+    const result = await hangFor(3 * 60 * 60_000, { ELEAZAR_AGENT_TURN_TIMEOUT_MINUTES: "0", ELEAZAR_AGENT_IDLE_TIMEOUT_MINUTES: "0" });
+    expect(result).toMatchObject({ status: "error", error: "Execucao ACP cancelada." });
+  });
+
+  it("zero em um limite não desliga o outro", async () => {
+    // Exactly the limit: going further would also expire the simulated deadline of the process teardown.
+    expect(await hangFor(60 * 60_000, { ELEAZAR_AGENT_TURN_TIMEOUT_MINUTES: undefined, ELEAZAR_AGENT_IDLE_TIMEOUT_MINUTES: "0" }))
+      .toMatchObject({ status: "error", error: expect.stringContaining("limite total") });
+    expect(await hangFor(10 * 60_000, { ELEAZAR_AGENT_TURN_TIMEOUT_MINUTES: "0", ELEAZAR_AGENT_IDLE_TIMEOUT_MINUTES: undefined }))
+      .toMatchObject({ status: "error", error: expect.stringContaining("sem enviar atividade") });
+  });
+
   it("le os limites do turno do ambiente, em minutos, com 0 para desligar", () => {
     expect(turnLimits({})).toEqual({ totalMs: 60 * 60_000, idleMs: 10 * 60_000 });
     expect(turnLimits({ ELEAZAR_AGENT_TURN_TIMEOUT_MINUTES: "120", ELEAZAR_AGENT_IDLE_TIMEOUT_MINUTES: "2,5" })).toEqual({ totalMs: 120 * 60_000, idleMs: 150_000 });

@@ -43,6 +43,11 @@ export interface WorktreeProvisioner {
    */
   prepare(project: LocalProject, task: ControlRoomTask, directories: readonly LocalProjectDirectory[], signal?: AbortSignal): Promise<TaskWorktree[]>;
   remove?(worktree: TaskWorktree, sourcePath: string): Promise<void>;
+  /**
+   * Checks out the task's existing branches again after its worktrees were removed, keeping each recorded base.
+   * Must reject, leaving nothing behind, when a branch or its base is gone, rewritten or in use elsewhere.
+   */
+  restore?(recorded: readonly TaskWorktree[], directories: readonly LocalProjectDirectory[], signal?: AbortSignal): Promise<TaskWorktree[]>;
 }
 
 export interface DispatchRequest {
@@ -142,7 +147,10 @@ export class ControlRoomService {
       if (paths.has(normalized)) throw new Error("Um projeto nao pode conter diretorios duplicados.");
       paths.add(normalized);
     }
+    const areas = this.store.listAreas(projectId).filter((area) => !area.archivedAt);
     for (const removed of current.directories.filter((directory) => !kept.has(directory.id))) {
+      const bound = areas.filter((area) => area.directoryId === removed.id).map((area) => area.name);
+      if (bound.length) throw conflict(`${removed.name} contem Areas deste projeto (${bound.join(", ")}); arquive essas Areas antes de remover o diretorio.`);
       if (this.store.isDirectoryInUse(removed.id)) throw conflict(`${removed.name} e usado por tarefas deste projeto; exclua essas tarefas antes de remover o diretorio.`);
     }
     const updated = this.store.updateProject({ ...current, name, isolation, path: directories[0]!.path, directories });
@@ -175,6 +183,7 @@ export class ControlRoomService {
     if (input.areaId !== undefined && (!area || area.projectId !== project.id)) {
       throw Object.assign(new Error("Área não encontrada neste projeto."), { statusCode: 404 });
     }
+    if (area?.archivedAt) throw conflict("Esta Área está arquivada. Religue-a antes de criar tarefas.");
     if (area && ((input.targetDirectoryId !== undefined && input.targetDirectoryId !== area.directoryId) ||
       (input.directoryIds !== undefined && (input.directoryIds.length !== 1 || input.directoryIds[0] !== area.directoryId)) ||
       input.comparisonId || input.agentProfileId || input.skillIds?.length || imageInput)) {
@@ -372,7 +381,20 @@ export class ControlRoomService {
         if (!worktrees.length) {
           if (!this.worktrees) throw new Error("Provisionador de worktree nao configurado.");
           const project = this.requireProject(task.projectId);
-          worktrees = await this.worktrees.prepare(project, task, this.scopeDirectories(project, task), preparation.signal);
+          const directories = this.scopeDirectories(project, task);
+          const recorded = this.store.listTaskIsolations(taskId);
+          if (recorded.length) {
+            if (!this.worktrees.restore) throw new Error("Este host nao recria a copia separada da tarefa.");
+            worktrees = await this.worktrees.restore(recorded, directories, preparation.signal);
+          } else {
+            this.assertNoUnrecordedIsolation(taskId);
+            worktrees = await this.worktrees.prepare(project, task, directories, preparation.signal);
+          }
+        }
+        // A folder without its own checkout would be edited in place.
+        const isolated = worktrees;
+        if (task.directoryIds.some((id) => !isolated.some((item) => item.directoryId === id))) {
+          throw new Error("Falta a copia separada de uma das pastas da tarefa; nada foi executado na pasta original.");
         }
       }
       const completed = this.store.completeDispatchPreparation(taskId, leaseId, worktrees, {
@@ -398,19 +420,41 @@ export class ControlRoomService {
    * True when the task should run in its own branch and worktree: the host supports it,
    * every scope directory is a Git repository and the task did not already run directly.
    * Plain folders and projects set to work directly always run in place.
+   * A task that was isolated once never runs in place again, even after its worktree was removed: this
+   * throws when the host cannot give it a worktree.
    */
   isolatesTask(taskId: string): boolean {
-    if (!this.useWorktrees || !this.worktrees) return false;
     const task = this.requireTask(taskId);
+    if (this.store.listTaskIsolations(taskId).length) {
+      if (!this.useWorktrees || !this.worktrees) {
+        throw conflict("Esta tarefa trabalha em uma copia separada, e este host esta com as worktrees desligadas. Ligue-as para continuar ou crie uma nova tarefa.");
+      }
+      return true;
+    }
+    this.assertNoUnrecordedIsolation(taskId);
+    if (!this.useWorktrees || !this.worktrees) return false;
     const project = this.requireProject(task.projectId);
     const directories = this.scopeDirectories(project, task);
     if (!directories.length || !directories.every((directory) => directory.isGitRepository)) return false;
-    if (this.store.listTaskWorktrees(taskId).length) return true;
     if (project.isolation === "direct") return false;
     return !this.store.listExecutions(taskId).some((execution) => execution.startedAt !== null);
   }
 
-  /** Removes the task's worktrees and keeps its branch. Git refuses when there is uncommitted work. */
+  /**
+   * Before `task_isolations`, removing a worktree erased its branch and base. The dispatch decisions still
+   * tell that a turn ran isolated; without the base there is no safe checkout to recreate, so it is refused.
+   */
+  private assertNoUnrecordedIsolation(taskId: string): void {
+    const started = this.store.listExecutions(taskId).filter((execution) => execution.startedAt !== null);
+    if (!started.length) return;
+    const decisions = this.store.listDelegations(taskId);
+    // A task has one dispatch at a time, so a turn belongs to the last decision made before it started.
+    if (started.some((execution) => decisions.filter((decision) => decision.createdAt <= execution.startedAt!).at(-1)?.requestedActions.includes("create_worktree"))) {
+      throw conflict("A copia separada desta tarefa foi removida por uma versao anterior, que nao guardava o commit de origem. A branch continua no repositorio; crie uma nova tarefa para continuar. A pasta original nao foi usada.");
+    }
+  }
+
+  /** Removes the task's worktrees and keeps its branch, which the next turn checks out again. Git refuses when there is uncommitted work. */
   async removeTaskWorktrees(taskId: string): Promise<ControlRoomTask> {
     const task = this.requireTask(taskId);
     if (task.dispatchLease) throw conflict("A tarefa esta em execucao; aguarde ou cancele antes de remover a worktree.");
@@ -511,6 +555,12 @@ export class ControlRoomService {
     this.publish(result.event);
     this.preparing.get(executionId)?.abort();
     return result.execution;
+  }
+
+  /** Host shutdown: records every active or waiting execution as interrupted and stops the preparations in progress. */
+  interruptExecutions(reason: string): void {
+    this.store.recoverInterruptedExecutions(reason, "shutdown");
+    for (const preparation of this.preparing.values()) preparation.abort();
   }
 
   private publish(event: ExecutionEvent): void {

@@ -161,7 +161,8 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
   isDirectoryInUse(directoryId: string): boolean {
     return this.#projectPublications.has(directoryId) || ["task_directory_scopes", "task_worktrees", "task_pull_requests", "execution_file_changes"].some((table) =>
       Boolean(this.#db.prepare(`SELECT 1 FROM ${table} WHERE directory_id = ? LIMIT 1`).get(directoryId)))
-      || Boolean(this.#db.prepare("SELECT 1 FROM tasks WHERE target_directory_id = ? LIMIT 1").get(directoryId));
+      || Boolean(this.#db.prepare("SELECT 1 FROM tasks WHERE target_directory_id = ? LIMIT 1").get(directoryId))
+      || Boolean(this.#db.prepare("SELECT 1 FROM project_areas WHERE directory_id = ? AND archived_at IS NULL LIMIT 1").get(directoryId));
   }
   hasActiveDispatchForDirectories(directoryIds: readonly string[], excludingTaskId?: string): boolean {
     directoryIds = this.sharedDirectoryIds(directoryIds);
@@ -320,7 +321,10 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
       if (worktrees?.length) {
         const insert = this.#db.prepare(`INSERT OR REPLACE INTO task_worktrees (task_id, directory_id, path, branch, base_commit, created_at)
           VALUES (@taskId, @directoryId, @path, @branch, @baseCommit, @createdAt)`);
-        for (const worktree of worktrees) insert.run(worktree);
+        // The first record wins: a recreated worktree keeps the commit its branch really started from.
+        const isolation = this.#db.prepare(`INSERT INTO task_isolations (task_id, directory_id, path, branch, base_commit, created_at)
+          VALUES (@taskId, @directoryId, @path, @branch, @baseCommit, @createdAt) ON CONFLICT(task_id, directory_id) DO NOTHING`);
+        for (const worktree of worktrees) { insert.run(worktree); isolation.run(worktree); }
       }
       const target = worktrees?.find((item) => item.directoryId === current.targetDirectoryId) ?? worktrees?.[0];
       const completed = { ...current, status: "running" as const, worktreePath: target?.path ?? current.worktreePath, branch: target?.branch ?? current.branch ?? null, updatedAt: transition.createdAt };
@@ -480,7 +484,7 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
       return { execution: { ...execution, status: "cancelled" as const, finishedAt: at, summary: reason }, event };
     })();
   }
-  recoverInterruptedExecutions(reason: string): number {
+  recoverInterruptedExecutions(reason: string, actor: "startup" | "shutdown" = "startup"): number {
     return this.#db.transaction(() => {
       const active = this.#db.prepare("SELECT * FROM executions WHERE status IN ('planned', 'running')").all().map(mapExecution).filter(isPresent);
       const at = new Date().toISOString();
@@ -493,7 +497,7 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
           AND status IN ('planning', 'running', 'waiting_approval')`)
           .run(at, execution.taskId, execution.leaseId, execution.leaseId);
         if (task && changed.changes) this.recordTransition({ id: randomUUID(), taskId: task.id, fromStatus: task.status,
-          fromDispatchLease: execution.leaseId, toStatus: "failed", actor: "startup", reason, createdAt: at });
+          fromDispatchLease: execution.leaseId, toStatus: "failed", actor, reason, createdAt: at });
         this.#db.prepare("UPDATE execution_permissions SET status = 'cancelled', resolved_at = ? WHERE execution_id = ? AND status = 'pending'")
           .run(at, execution.id);
         this.#insertEvent(execution.id, "interrupted", { reason });
@@ -502,8 +506,10 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
     })();
   }
 
-  listTaskWorktrees(taskId: string): TaskWorktree[] {
-    return (this.#db.prepare(`SELECT w.* FROM task_worktrees w LEFT JOIN task_directory_scopes scope
+  listTaskWorktrees(taskId: string): TaskWorktree[] { return this.#checkouts("task_worktrees", taskId); }
+  listTaskIsolations(taskId: string): TaskWorktree[] { return this.#checkouts("task_isolations", taskId); }
+  #checkouts(table: "task_worktrees" | "task_isolations", taskId: string): TaskWorktree[] {
+    return (this.#db.prepare(`SELECT w.* FROM ${table} w LEFT JOIN task_directory_scopes scope
       ON scope.task_id = w.task_id AND scope.directory_id = w.directory_id WHERE w.task_id = ? ORDER BY scope.position`).all(taskId) as Row[])
       .map((item) => ({ taskId: stringValue(item, "task_id"), directoryId: stringValue(item, "directory_id"), path: stringValue(item, "path"),
         branch: stringValue(item, "branch"), baseCommit: nullableString(item, "base_commit"), createdAt: stringValue(item, "created_at") }));
@@ -635,7 +641,7 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
       for (const table of ["execution_events", "execution_logs", "execution_permissions", "execution_file_changes", "execution_feedback"]) {
         this.#db.prepare(`DELETE FROM ${table} WHERE execution_id IN (${executions})`).run({ taskId });
       }
-      for (const table of ["executions", "delegation_decisions", "task_transitions", "task_worktrees", "task_pull_requests", "task_outbound_actions", "task_directory_scopes"]) {
+      for (const table of ["executions", "delegation_decisions", "task_transitions", "task_worktrees", "task_isolations", "task_pull_requests", "task_outbound_actions", "task_directory_scopes"]) {
         this.#db.prepare(`DELETE FROM ${table} WHERE task_id = @taskId`).run({ taskId });
       }
       return this.#db.prepare("DELETE FROM tasks WHERE id = @taskId").run({ taskId }).changes === 1 ? images : null;
@@ -749,6 +755,7 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
       id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id),
       directory_id TEXT NOT NULL, name TEXT NOT NULL, path TEXT NOT NULL, root_identity TEXT NOT NULL,
       UNIQUE (project_id, directory_id, path))`);
+    this.#addColumnIfMissing("project_areas", "archived_at", "TEXT");
     this.#db.exec(`CREATE TABLE IF NOT EXISTS area_autonomy_settings (
       area_id TEXT PRIMARY KEY REFERENCES project_areas(id) ON DELETE CASCADE,
       policy_json TEXT NOT NULL)`);
@@ -774,6 +781,11 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
       settings_json TEXT NOT NULL, CHECK (scope = COALESCE(project_id, '')));
       CREATE TABLE IF NOT EXISTS execution_feedback (execution_id TEXT PRIMARY KEY REFERENCES executions(id), rating TEXT NOT NULL, updated_at TEXT NOT NULL)`);
     this.#addColumnIfMissing("delegation_decisions", "routing_json", "TEXT");
+    // Additive: outlives task_worktrees, so removing a checkout never makes the task look like one that runs in place.
+    this.#db.exec(`CREATE TABLE IF NOT EXISTS task_isolations (task_id TEXT NOT NULL REFERENCES tasks(id), directory_id TEXT NOT NULL,
+      path TEXT NOT NULL, branch TEXT NOT NULL, base_commit TEXT, created_at TEXT NOT NULL, PRIMARY KEY(task_id, directory_id));
+      INSERT OR IGNORE INTO task_isolations (task_id, directory_id, path, branch, base_commit, created_at)
+      SELECT task_id, directory_id, path, branch, base_commit, created_at FROM task_worktrees`);
     // Never clear the area on a conversation; a missing binding must fail closed.
     this.#addColumnIfMissing("conversations", "area_id", "TEXT");
     this.#addColumnIfMissing("conversation_messages", "model", "TEXT");
@@ -876,10 +888,16 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
     this.#db.prepare("INSERT INTO project_areas (id, project_id, directory_id, name, path, root_identity) VALUES (@id, @projectId, @directoryId, @name, @path, @rootIdentity)").run(area);
   }
   listAreas(projectId: string): StoredProjectArea[] {
-    return this.#db.prepare("SELECT id, project_id AS projectId, directory_id AS directoryId, name, path, root_identity AS rootIdentity FROM project_areas WHERE project_id = ? ORDER BY name, id").all(projectId) as StoredProjectArea[];
+    return this.#db.prepare("SELECT id, project_id AS projectId, directory_id AS directoryId, name, path, root_identity AS rootIdentity, archived_at AS archivedAt FROM project_areas WHERE project_id = ? ORDER BY name, id").all(projectId) as StoredProjectArea[];
   }
   getArea(id: string): StoredProjectArea | null {
-    return this.#db.prepare("SELECT id, project_id AS projectId, directory_id AS directoryId, name, path, root_identity AS rootIdentity FROM project_areas WHERE id = ?").get(id) as StoredProjectArea | undefined ?? null;
+    return this.#db.prepare("SELECT id, project_id AS projectId, directory_id AS directoryId, name, path, root_identity AS rootIdentity, archived_at AS archivedAt FROM project_areas WHERE id = ?").get(id) as StoredProjectArea | undefined ?? null;
+  }
+  relinkArea(id: string, target: Pick<StoredProjectArea, "directoryId" | "path" | "rootIdentity">): void {
+    this.#db.prepare("UPDATE project_areas SET directory_id = @directoryId, path = @path, root_identity = @rootIdentity, archived_at = NULL WHERE id = @id").run({ ...target, id });
+  }
+  archiveArea(id: string, at: string): void {
+    this.#db.prepare("UPDATE project_areas SET archived_at = ? WHERE id = ? AND archived_at IS NULL").run(at, id);
   }
   createConversation(conversation: Conversation): void {
     this.#db.prepare("INSERT INTO conversations (id, title, project_id, space, area_id, created_at, updated_at) VALUES (@id, @title, @projectId, @space, @areaId, @createdAt, @updatedAt)").run({ ...conversation, areaId: conversation.areaId ?? null });
@@ -1177,7 +1195,7 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
     return (this.#db.prepare(sql).all(...values) as Array<{ data_json: string }>).map((row) => JSON.parse(row.data_json) as T);
   }
 
-  #addColumnIfMissing(table: "projects" | "tasks" | "executions" | "task_transitions" | "provider_settings" | "conversations" | "conversation_messages" | "delegation_decisions", column: string, definition: string): void {
+  #addColumnIfMissing(table: "projects" | "project_areas" | "tasks" | "executions" | "task_transitions" | "provider_settings" | "conversations" | "conversation_messages" | "delegation_decisions", column: string, definition: string): void {
     const columns = this.#db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
     if (!columns.some((item) => item.name === column)) this.#db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
   }

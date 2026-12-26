@@ -1,10 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
-import { lstatSync, type Stats } from "node:fs";
+import { lstatSync, realpathSync, type Stats } from "node:fs";
 import { readdir } from "node:fs/promises";
-import { isAbsolute, join, relative, sep } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { ChatReference } from "../core/chat-reference-types.js";
 import type { ControlRoomService } from "../core/control-room-service.js";
-import type { ProjectArea, StoredProjectArea } from "../core/project-area.js";
+import type { ProjectArea, ProjectAreaState, ProjectAreaStatus, StoredProjectArea } from "../core/project-area.js";
 import { turnAutonomy, type EffectiveAutonomy } from "../core/autonomy.js";
 import { areaPathDecision, autonomyAllowsRead } from "../core/autonomy-rules.js";
 import { checkedPath, readEditable, safeSegments } from "./file-explorer.js";
@@ -16,7 +16,7 @@ const excluded = new Set(["node_modules", "dist", "build", "target", "credential
 /** Hidden files, credentials and build output never become model context. */
 export const eligible = (name: string) => !name.startsWith(".") && !excluded.has(name.toLowerCase()) && !/\.(?:key|pem|p12|pfx)$/i.test(name);
 const fail = (message: string, statusCode = 400) => Object.assign(new Error(message), { statusCode });
-const view = ({ rootIdentity: _local, ...area }: StoredProjectArea): ProjectArea => area;
+const view = ({ rootIdentity: _local, archivedAt: _archived, ...area }: StoredProjectArea): ProjectArea => area;
 const pathParts = (value: string) => {
   const parts = safeSegments(value);
   if (parts.some((part) => !eligible(part) || /~\d+(?:\.|$)/i.test(part))) throw fail("Caminho indisponível na Área.");
@@ -35,22 +35,43 @@ export class ProjectAreas {
 
   list(projectId: string): ProjectArea[] {
     if (!this.service.getProject(projectId)) throw fail("Projeto não encontrado.", 404);
-    return this.service.store.listAreas(projectId).map(view);
+    return this.service.store.listAreas(projectId).filter((area) => !area.archivedAt).map(view);
+  }
+
+  /** Every Area with its state, archived ones included, so an unavailable one can be linked again or archived. */
+  overview(projectId: string): ProjectAreaStatus[] {
+    if (!this.service.getProject(projectId)) throw fail("Projeto não encontrado.", 404);
+    return this.service.store.listAreas(projectId).map((area) => ({ ...view(area), state: this.#state(area) }));
   }
 
   create(projectId: string, directoryId: string, path: string, name: string): ProjectArea {
     if (!name.trim() || name.trim().length > 80) throw fail("Informe um nome de até 80 caracteres.");
-    if (!pathParts(path).length) throw fail("Selecione uma subpasta, não a raiz cadastrada.");
-    const root = this.#directory(projectId, directoryId);
-    const child = this.#locate(root, path, "folder");
-    const canonical = pathParts(relative(checkedPath(root, []).absolute, child)).join("/");
-    for (const existing of this.service.store.listAreas(projectId)) {
-      const other = this.#scope(projectId, existing.id).root;
-      if (inside(other, child) || inside(child, other)) throw fail("As Áreas piloto não podem se sobrepor.", 409);
-    }
-    const area = { id: randomUUID(), projectId, directoryId, path: canonical, name: name.trim(), rootIdentity: checkedPath(child, []).rootIdentity };
+    const area = { id: randomUUID(), projectId, name: name.trim(), ...this.#place(projectId, directoryId, path) };
     this.service.store.createArea(area);
     return view(area);
+  }
+
+  /**
+   * The operator confirms which folder an unavailable or archived Area means now. Its history stays; the tasks that
+   * already ran in the previous folder still refuse to continue in another one.
+   */
+  relink(projectId: string, areaId: string, input: { directoryId?: string; path?: string } = {}): ProjectAreaStatus {
+    const area = this.#stored(projectId, areaId);
+    if (this.#state(area) === "active") throw fail("Esta Área já está disponível; não há o que religar.", 409);
+    this.#assertIdle(area);
+    const directoryId = input.directoryId ?? area.directoryId;
+    const registered = this.service.getProject(projectId)?.directories.some((item) => item.id === area.directoryId);
+    if (registered && directoryId !== area.directoryId) throw fail("Religue a Área a uma subpasta do mesmo diretório cadastrado.", 409);
+    this.service.store.relinkArea(areaId, this.#place(projectId, directoryId, input.path ?? area.path, areaId));
+    return { ...view(this.#stored(projectId, areaId)), state: "active" };
+  }
+
+  /** Puts the Area aside without deleting anything. Linking it again brings it back. */
+  archive(projectId: string, areaId: string): ProjectAreaStatus {
+    const area = this.#stored(projectId, areaId);
+    this.#assertIdle(area);
+    this.service.store.archiveArea(areaId, new Date().toISOString());
+    return { ...view(area), state: "archived" };
   }
 
   require(projectId: string, areaId: string): ProjectArea {
@@ -202,9 +223,58 @@ export class ProjectAreas {
     return directory.path;
   }
 
-  #scope(projectId: string, areaId: string): { area: StoredProjectArea; root: string } {
+  #stored(projectId: string, areaId: string): StoredProjectArea {
     const area = this.service.store.getArea(areaId);
     if (!area || area.projectId !== projectId) throw fail("Área não encontrada neste projeto.", 404);
+    return area;
+  }
+
+  #state(area: StoredProjectArea): ProjectAreaState {
+    if (area.archivedAt) return "archived";
+    try { this.#scope(area.projectId, area.id); return "active"; } catch { return "unavailable"; }
+  }
+
+  #assertIdle({ id, projectId }: StoredProjectArea): void {
+    if (this.service.listTasks(projectId).some((task) => task.areaId === id && (task.dispatchLease || task.status === "planning" || task.status === "running"))) {
+      throw fail("Há uma tarefa em andamento nesta Área. Aguarde ou cancele antes de continuar.", 409);
+    }
+  }
+
+  /** Verifies the folder of a new or linked Area. The other Areas only need to be known, not valid. */
+  #place(projectId: string, directoryId: string, path: string, ownId?: string): Pick<StoredProjectArea, "directoryId" | "path" | "rootIdentity"> {
+    if (!pathParts(path).length) throw fail("Selecione uma subpasta, não a raiz cadastrada.");
+    const root = this.#directory(projectId, directoryId);
+    const child = this.#locate(root, path, "folder");
+    const canonical = pathParts(relative(checkedPath(root, []).absolute, child)).join("/");
+    const candidates = [child, resolve(root, canonical)];
+    for (const other of this.service.store.listAreas(projectId)) {
+      if (other.id === ownId) continue;
+      if (other.archivedAt) {
+        if (other.directoryId === directoryId && other.path === canonical) throw fail(`A Área arquivada "${other.name}" usa esta pasta. Religue-a em vez de criar outra.`, 409);
+        continue;
+      }
+      if (this.#knownPaths(other).some((known) => candidates.some((candidate) => inside(known, candidate) || inside(candidate, known)))) {
+        throw fail(`As Áreas piloto não podem se sobrepor: a pasta já pertence a "${other.name}".`, 409);
+      }
+    }
+    return { directoryId, path: canonical, rootIdentity: checkedPath(child, []).rootIdentity };
+  }
+
+  /** Where an Area is, even when its folder changed: the registered path, its real path now and the one recorded with it. */
+  #knownPaths({ projectId, directoryId, path, rootIdentity }: StoredProjectArea): string[] {
+    const known = [rootIdentity.split("\0", 1)[0]!];
+    const directory = this.service.getProject(projectId)?.directories.find((item) => item.id === directoryId);
+    if (directory) {
+      const registered = resolve(directory.path, path);
+      known.push(registered);
+      try { known.push(realpathSync.native(registered)); } catch { /* the folder is gone */ }
+    }
+    return known.filter(isAbsolute);
+  }
+
+  #scope(projectId: string, areaId: string): { area: StoredProjectArea; root: string } {
+    const area = this.#stored(projectId, areaId);
+    if (area.archivedAt) throw fail("Esta Área está arquivada. Religue-a na página do projeto para continuar.", 409);
     const root = this.#locate(this.#directory(projectId, area.directoryId), area.path, "folder");
     if (checkedPath(root, []).rootIdentity !== area.rootIdentity) throw fail("A pasta da Área mudou. Esta conversa não pode continuar.", 409);
     return { area, root };

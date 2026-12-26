@@ -54,11 +54,19 @@ export function ChatImagePreview({ file, disabled, onRemove }: { file: File; dis
 
 export function SentChatImages({ images, url }: { images: readonly ConversationAttachment[]; url?(id: string): string }) {
   if (!images.length) return null;
-  return <ul className="chat-image-list" aria-label="Imagens enviadas">{images.map((item) => {
-    const src = url?.(item.id);
-    return <li key={item.id} className="chat-image-card">
-      {src && <a href={src} target="_blank" rel="noreferrer" aria-label={`Abrir ${item.name}`}><img src={src} alt="" loading="lazy" crossOrigin="anonymous" /></a>}
-      <span>{item.name}</span>
-    </li>;
-  })}</ul>;
+  return <ul className="chat-image-list" aria-label="Imagens enviadas">{images.map((item) => <SentChatImage key={item.id} name={item.name} src={url?.(item.id)} />)}</ul>;
+}
+
+/** Enlarged inside the page: the desktop app never opens windows for local addresses. */
+function SentChatImage({ name, src }: { name: string; src: string | undefined }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const labelId = useId();
+  return <li className="chat-image-card">
+    {src && <button className="chat-image-open" type="button" aria-label={`Ampliar ${name}`} onClick={() => dialog.current?.showModal()}><img src={src} alt="" loading="lazy" crossOrigin="anonymous" /></button>}
+    <span>{name}</span>
+    {src && <dialog className="chat-image-dialog" ref={dialog} aria-labelledby={labelId}>
+      <div><strong id={labelId}>{name}</strong><button className="secondary" type="button" onClick={() => dialog.current?.close()}>Fechar</button></div>
+      <img src={src} alt="Imagem enviada" loading="lazy" crossOrigin="anonymous" />
+    </dialog>}
+  </li>;
 }

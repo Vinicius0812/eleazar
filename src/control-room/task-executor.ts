@@ -100,6 +100,36 @@ export class ControlRoomTaskExecutor {
   private readonly selector: RoutingSelector;
   isActive(executionId: string): boolean { return this.active.has(executionId); }
   hasActiveRuns(): boolean { return this.active.size > 0 || this.queue.size > 0; }
+  /** Preparations and turns in progress; each one settles only after its agent process ended. */
+  private readonly work = new Set<Promise<unknown>>();
+  private closing = false;
+
+  private track(work: Promise<unknown>): void {
+    const done: Promise<void> = work.then(() => undefined, () => undefined).then(() => { this.work.delete(done); });
+    this.work.add(done);
+  }
+
+  /**
+   * Host shutdown. The interruption is recorded first, so it stays on record even if an agent takes too long
+   * to end; the turn's own result then finds no lease and changes nothing.
+   */
+  async closeAll(reason: string): Promise<void> {
+    this.closing = true;
+    clearTimeout(this.directoryRetry);
+    try { this.service.interruptExecutions(reason); }
+    finally {
+      for (const [executionId, controller] of [...this.active]) {
+        controller.abort();
+        this.releasePermissions(executionId);
+      }
+    }
+    while (this.work.size) await Promise.all([...this.work]);
+  }
+
+  private assertOpen(): void {
+    if (this.closing) throw conflict("O Eleazar está encerrando; nenhuma tarefa nova pode ser iniciada.");
+  }
+
   hasTask(taskId: string): boolean { return this.service.getTask(taskId) !== null; }
   constructor(
     private readonly service: ControlRoomService,
@@ -171,7 +201,7 @@ export class ControlRoomTaskExecutor {
 
   private drain(): void {
     clearTimeout(this.directoryRetry);
-    if (!this.queue.size) return;
+    if (this.closing || !this.queue.size) return;
     const limits = this.executionLimits();
     for (const [id, entry] of this.queue) {
       if (!this.hasSlot(entry.provider, limits)) return;
@@ -405,6 +435,8 @@ export class ControlRoomTaskExecutor {
         throw conflict("A worktree da tarefa não está mais disponível; crie uma nova tarefa de Área.");
       }
     }
+    // Decided before anything is reserved: it throws when an isolated task has no safe worktree to go back to.
+    const isolates = !coordinated && this.service.isolatesTask(task.id);
     const imageInput = this.service.store.getTaskImageInput(task.id);
     if (area && (imageInput || task.agentProfileId || task.skillIds?.length)) throw conflict("Contexto adicional indisponível em tarefas de Área.");
     if (imageInput) {
@@ -471,6 +503,7 @@ export class ControlRoomTaskExecutor {
     if (sessionId && !(await this.providerConfig(provider, directory.id)).capabilities?.loadSession) throw new Error("O provedor ACP não anuncia retomada de sessão.");
 
     checkPolicy();
+    this.assertOpen();
     if (this.runner.router.quotaExhausted?.(provider)) throw conflict(this.quotaMessage(provider));
     const queued = this.queue.size > 0 || !this.hasSlot(provider);
     let occupied = !queued;
@@ -481,7 +514,7 @@ export class ControlRoomTaskExecutor {
       reason: chosen && routing ? routing.reason : routeReason(route),
       ...(routing ? { routing: { ...routing, selected: { provider, model: model ?? null } } } : {}),
       candidates: route.candidates.map(toDelegationCandidate),
-      requestedActions: !coordinated && this.service.isolatesTask(task.id) ? ["read_project", "create_worktree"] : ["read_project"],
+      requestedActions: isolates ?["read_project", "create_worktree"] : ["read_project"],
       ...(followUp !== undefined ? { fromStatus: task.status as "completed" | "failed", prompt: followUp } : {})
     }, queued ? (planned, executionId, signal) => new Promise<void>((resolve, reject) => {
       waiting = planned;
@@ -499,6 +532,7 @@ export class ControlRoomTaskExecutor {
       if (occupied) this.releaseSlot(provider);
       throw error;
     });
+    this.track(launch);
     if (waiting) {
       // Dispatch records preparation failures before this background promise settles.
       void launch.catch(() => coordinated?.end());
@@ -552,10 +586,11 @@ export class ControlRoomTaskExecutor {
         ...(request.autonomy ? { autonomy: request.autonomy } : {}) }
     });
     if (coordinated) this.service.store.holdWriteScope(task.id);
-    void this.runAndPersist(dispatched, runRequest, provider, directories, execution.id, followUp).finally(() => {
+    const run = this.runAndPersist(dispatched, runRequest, provider, directories, execution.id, followUp).finally(() => {
       if (coordinated) { this.service.store.releaseWriteScope(task.id); coordinated.end(); }
       this.releaseSlot(provider);
     });
+    this.track(run);
     return dispatched;
   }
 
@@ -565,7 +600,8 @@ export class ControlRoomTaskExecutor {
     const execution = this.service.store.listExecutions(task.id).find((item) => item.leaseId === task.dispatchLease);
     let snapshot: Awaited<ReturnType<GitChangeCollector["capture"]>> | null = null;
     const collect = () => {
-      if (!snapshot) return { files: [], warnings: [] };
+      // An interrupted turn no longer owns its record, and reading Git would only delay the shutdown.
+      if (!snapshot || this.closing) return { files: [], warnings: [] };
       return execution ? snapshot.collect(execution.id) : { files: [], warnings: ["Execucao nao encontrada para registrar os arquivos afetados."] };
     };
     try {

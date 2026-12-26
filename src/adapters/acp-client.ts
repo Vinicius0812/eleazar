@@ -8,7 +8,7 @@ import * as acp from "@agentclientprotocol/sdk";
 
 import { gitEnvironment } from "../core/git-environment.js";
 import { recordedAutonomy, type EffectiveAutonomy } from "../core/autonomy.js";
-import { terminateProcessTree } from "./process-tree.js";
+import { agentProcesses, terminateProcessTree } from "./process-tree.js";
 import type { AgentRunRequest, AgentRunResult, EditPolicy, ProviderName, ScopedEditDecision, TokenUsage } from "../core/contracts.js";
 
 export interface AcpRuntime { path: string; version: string; source: string; }
@@ -30,8 +30,15 @@ export interface AcpSessionInfo {
  * generous and a stalled agent is caught by inactivity instead. Both can be set by the host's environment. */
 export const defaultTurnTimeoutMs = 60 * 60_000;
 export const defaultIdleTimeoutMs = 10 * 60_000;
-/** Without a run limit (inspection), the connection keeps the previous five minute cap. */
+/** An inspection opens a session and sends no prompt, so it always ends within this cap. Turns never use it. */
 const defaultConnectionTimeoutMs = 5 * 60_000;
+/** Longest delay a Node timer accepts; anything above it would fire at once. */
+const maxTimerMs = 2_147_483_647;
+/** An agent that stopped reading its input must not hold the teardown that ends its process. */
+const cancelNoticeMs = 500;
+
+/** `null` means "no limit", which is different from a limit nobody informed. */
+interface ConnectionLimits { totalMs: number | null; idleMs: number | null }
 
 /** Minutes from `ELEAZAR_AGENT_TURN_TIMEOUT_MINUTES` / `ELEAZAR_AGENT_IDLE_TIMEOUT_MINUTES`; `0` turns the limit off. */
 export function turnLimits(env: NodeJS.ProcessEnv = process.env): { totalMs: number | null; idleMs: number | null } {
@@ -81,7 +88,7 @@ export class AcpClient {
     const request = { cwd, prompt: "", ...(tools ? { tools } : {}), ...(sessionId ? { sessionId } : {}), ...(timeoutMs ? { timeoutMs } : {}) };
     let modeOptions: acp.SessionConfigOption[] | undefined;
     let inspecting: string | undefined;
-    return this.withConnection(request, async (agent, state, setActiveSession) => {
+    return this.withConnection(request, { totalMs: timeoutMs || defaultConnectionTimeoutMs, idleMs: null }, async (agent, state, setActiveSession) => {
       const session = await openSession(agent, state.capabilities, cwd, sessionId, [], this.deps.sessionMeta?.(request));
       setActiveSession(session.sessionId);
       inspecting = session.sessionId;
@@ -128,11 +135,10 @@ export class AcpClient {
     const response = new ResponseText();
     let modeOptions: acp.SessionConfigOption[] | undefined;
     const turn: TurnState = { active: false };
-    const limits = turnLimits();
-    const timeoutMs = request.timeoutMs ?? limits.totalMs ?? undefined;
-    const idleTimeoutMs = request.idleTimeoutMs ?? limits.idleMs ?? undefined;
+    const configured = turnLimits();
+    const limits: ConnectionLimits = { totalMs: request.timeoutMs ?? configured.totalMs, idleMs: request.idleTimeoutMs ?? configured.idleMs };
     try {
-      const result = await this.withConnection({ ...request, ...(timeoutMs === undefined ? {} : { timeoutMs }) }, async (agent, state, setActiveSession) => {
+      const result = await this.withConnection(request, limits, async (agent, state, setActiveSession) => {
         if (request.images?.length && state.capabilities.promptCapabilities?.image !== true) {
           throw new Error("O provedor selecionado não recebe imagens. Escolha um provedor compatível ou envie somente texto.");
         }
@@ -203,7 +209,7 @@ export class AcpClient {
         }
         request.onUpdate?.({ sessionId: notification.sessionId, kind: notification.update.sessionUpdate,
           payload: notification.update as unknown as Record<string, unknown> });
-      }, turn, idleTimeoutMs ?? null);
+      }, turn);
       return { provider: this.provider, status: result.stopReason === "end_turn" ? "success" : "error", response: response.text,
         durationMs: Date.now() - startedAt, ...(sessionId ? { sessionId } : {}),
         ...(result.usage ? { usage: result.usage } : {}),
@@ -216,10 +222,10 @@ export class AcpClient {
 
   private async withConnection<T>(
     request: AgentRunRequest,
+    { totalMs, idleMs }: ConnectionLimits,
     operation: (agent: acp.ClientContext, state: Omit<AcpSessionInfo, "sessionId" | "configOptions" | "modes" | "meta">, setActiveSession: (id: string) => void) => Promise<T>,
     onUpdate?: (notification: acp.SessionNotification) => void,
-    turn: TurnState = { active: false },
-    idleTimeoutMs: number | null = null
+    turn: TurnState = { active: false }
   ): Promise<T> {
     // Activity watchdog: any message from the agent counts. A permission waiting for the operator, or a tool
     // call still running (a long build or test command reports nothing until it ends), pauses it.
@@ -234,10 +240,12 @@ export class AcpClient {
     const runtime = await this.deps.resolveRuntime();
     const { command, args } = this.deps.launch(runtime);
     request.assertAreaScope?.();
+    agentProcesses.assertOpen();
     const child = spawn(command, args, {
       cwd: request.cwd, stdio: "pipe", shell: false, windowsHide: true,
       detached: process.platform !== "win32", env: gitEnvironment(this.deps.environment(runtime))
     });
+    agentProcesses.track(child, process.platform !== "win32");
     child.stderr.on("data", touch);
     child.stderr.resume();
     const stream = acp.ndJsonStream(Writable.toWeb(child.stdin), Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>);
@@ -361,18 +369,19 @@ export class AcpClient {
           : cancelled;
     };
     const connection = app.connect(stream);
-    const timeoutMs = request.timeoutMs ?? defaultConnectionTimeoutMs;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let watchdog: ReturnType<typeof setInterval> | undefined;
     let abortListener: (() => void) | undefined;
     let activeSession: string | undefined;
     const interruption = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`Tempo ACP esgotado apos ${describeDuration(timeoutMs)}: limite total do turno (ELEAZAR_AGENT_TURN_TIMEOUT_MINUTES).`)), timeoutMs);
-      if (idleTimeoutMs) {
+      if (totalMs !== null) {
+        timer = setTimeout(() => reject(new Error(`Tempo ACP esgotado apos ${describeDuration(totalMs)}: limite total do turno (ELEAZAR_AGENT_TURN_TIMEOUT_MINUTES).`)), Math.min(totalMs, maxTimerMs));
+      }
+      if (idleMs) {
         watchdog = setInterval(() => {
-          if (activity.waitingOperator > 0 || activity.runningTools.size > 0 || Date.now() - activity.last < idleTimeoutMs) return;
-          reject(new Error(`Tempo ACP esgotado: o agente ficou ${describeDuration(idleTimeoutMs)} sem enviar atividade (ELEAZAR_AGENT_IDLE_TIMEOUT_MINUTES).`));
-        }, Math.max(20, Math.min(5_000, Math.floor(idleTimeoutMs / 4))));
+          if (activity.waitingOperator > 0 || activity.runningTools.size > 0 || Date.now() - activity.last < idleMs) return;
+          reject(new Error(`Tempo ACP esgotado: o agente ficou ${describeDuration(idleMs)} sem enviar atividade (ELEAZAR_AGENT_IDLE_TIMEOUT_MINUTES).`));
+        }, Math.max(20, Math.min(5_000, Math.floor(idleMs / 4))));
         watchdog.unref?.();
       }
       abortListener = () => reject(new Error("Execucao ACP cancelada."));
@@ -393,7 +402,12 @@ export class AcpClient {
       })()]);
     } catch (error) {
       turn.active = false; // interruption: close the window before cancelling and tearing down
-      if (activeSession) await connection.agent.notify(acp.methods.agent.session.cancel, { sessionId: activeSession }).catch(() => {});
+      if (activeSession) {
+        let limit: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([connection.agent.notify(acp.methods.agent.session.cancel, { sessionId: activeSession }).catch(() => {}),
+          new Promise<void>((resolve) => { limit = setTimeout(resolve, cancelNoticeMs); })]);
+        clearTimeout(limit);
+      }
       if (error instanceof Error && /connection closed/i.test(error.message)) {
         throw new Error(`${this.provider} ACP encerrou antes do resultado (codigo ${child.exitCode ?? "desconhecido"}).`);
       }

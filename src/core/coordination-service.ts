@@ -84,6 +84,8 @@ export class CoordinationService {
   readonly #active = new Map<string, Active>();
   /** Repeated clicks join the request already in flight. */
   readonly #pending = new Map<string, Promise<CoordinationView>>();
+  readonly #jobs = new Set<Promise<void>>();
+  #closed = false;
 
   constructor(private readonly store: CoordinationStore & ProjectMemoryStore & Pick<ControlRoomStore, "getProject" | "getArea"> &
     Pick<ConversationStore, "getConversation" | "updateConversation">, private readonly deps: CoordinationDeps) {}
@@ -297,6 +299,23 @@ export class CoordinationService {
     }
   }
 
+  /**
+   * Host shutdown. What was received is saved and recorded as interrupted, exactly as a restart would, before
+   * anything is stopped; from then on a run in progress can no longer rewrite that record.
+   */
+  async closeAll(): Promise<void> {
+    if (this.#closed) return;
+    try {
+      for (const active of this.#active.values()) this.#flush(active);
+      this.#closed = true;
+      this.recoverInterrupted();
+    } finally {
+      this.#closed = true;
+      for (const active of this.#active.values()) active.stop.abort();
+    }
+    await Promise.allSettled([...this.#jobs]);
+  }
+
   async #plan(coordination: Coordination, context: string, options: readonly GroupCliOption[], active: Active): Promise<void> {
     const { coordinator } = coordination.plan;
     let raw = "";
@@ -490,19 +509,22 @@ export class CoordinationService {
   #flush(active: Active): void {
     clearTimeout(active.timer);
     active.timer = undefined;
-    if (active.run) this.store.saveCoordinationRun(active.run);
+    if (active.run && !this.#closed) this.store.saveCoordinationRun(active.run);
   }
 
   /** Holds the conversation across async checks; the returned job, if any, keeps holding it in the background. */
   async #reserve(id: string, conversationId: string, prepare: (active: Active) => Promise<(() => Promise<void>) | null>): Promise<CoordinationView> {
+    if (this.#closed) throw failure("O Eleazar está encerrando. Nada foi enviado.", 409);
     const active: Active = { conversationId, stop: new AbortController(), turns: new Map() };
     this.#active.set(id, active);
     let job: (() => Promise<void>) | null = null;
     try { job = await prepare(active); }
     finally { if (!job) this.#active.delete(id); }
     if (job) {
-      void job().catch((error: unknown) => console.error("Falha ao registrar a coordenação:", error instanceof Error ? error.message : error))
+      const work = job().catch((error: unknown) => console.error("Falha ao registrar a coordenação:", error instanceof Error ? error.message : error))
         .finally(() => { clearTimeout(active.timer); this.#active.delete(id); });
+      this.#jobs.add(work);
+      void work.then(() => this.#jobs.delete(work));
     }
     return this.#view(this.#require(conversationId, id));
   }

@@ -518,6 +518,9 @@ export interface ControlRoomStore extends ProjectMemoryStore, UsageHistoryStore,
   createArea(area: import("./project-area.js").StoredProjectArea): void;
   listAreas(projectId: string): import("./project-area.js").StoredProjectArea[];
   getArea(id: string): import("./project-area.js").StoredProjectArea | null;
+  /** Points the Area at a verified folder and takes it out of the archive. */
+  relinkArea(id: string, target: Pick<import("./project-area.js").StoredProjectArea, "directoryId" | "path" | "rootIdentity">): void;
+  archiveArea(id: string, at: string): void;
   createProject(project: LocalProject): void;
   getProject(id: string): LocalProject | null;
   getProjectBrief(projectId: string): import("./project-brief.js").ProjectBrief | null;
@@ -570,9 +573,13 @@ export interface ControlRoomStore extends ProjectMemoryStore, UsageHistoryStore,
   listExecutionPermissions(executionId: string): ExecutionPermission[];
   decideExecutionPermission(permissionId: string, optionId: string): { permission: ExecutionPermission; event: ExecutionEvent } | null;
   cancelActiveExecution(executionId: string, reason: string): { execution: TaskExecution; event: ExecutionEvent } | null;
-  recoverInterruptedExecutions(reason: string): number;
+  /** Closes every active or waiting execution as interrupted. `actor` tells a startup recovery from a host shutdown. */
+  recoverInterruptedExecutions(reason: string, actor?: "startup" | "shutdown"): number;
   listTaskWorktrees(taskId: string): TaskWorktree[];
+  /** Forgets the checkouts. What `listTaskIsolations` returns stays, so a later turn never falls back to the user's folder. */
   deleteTaskWorktrees(taskId: string): void;
+  /** Branch and original base of every checkout the task ever had, kept after its worktrees are removed. */
+  listTaskIsolations(taskId: string): TaskWorktree[];
   upsertTaskPullRequest(pullRequest: TaskPullRequest): void;
   listTaskPullRequests(taskId?: string): TaskPullRequest[];
   getAutonomy(projectId: string | null): import("./autonomy.js").AutonomyPolicy | null;

@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 
-import { terminateProcessTree } from "../adapters/process-tree.js";
+import { hasExited, terminateProcessTree } from "../adapters/process-tree.js";
 
 export interface ManagedCommand {
   name: string;
@@ -11,6 +11,11 @@ export interface ManagedCommand {
   cwd: string;
   env?: NodeJS.ProcessEnv;
   restartOnExitCode?: number;
+  /**
+   * The command ends by itself when its IPC channel closes (Windows has no signal for that), and gets this
+   * long to do it. Only after the limit is its own tree ended by force.
+   */
+  gracefulExitMs?: number;
 }
 
 export interface SignalSource {
@@ -31,6 +36,15 @@ export interface SupervisorOptions {
 
 const ignoreLateError = () => undefined;
 
+/** Waits for the child's own exit, up to the limit. */
+function exitsWithin(child: ChildProcess, limitMs: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const finish = () => { clearTimeout(timer); child.off("exit", finish); resolve(hasExited(child)); };
+    const timer = setTimeout(finish, limitMs);
+    child.once("exit", finish);
+  });
+}
+
 /**
  * Runs the given commands together and stops them together. A signal, a startup failure or the
  * unexpected exit stops only the processes spawned here, and the returned promise resolves with
@@ -50,7 +64,19 @@ export function superviseProcesses(options: SupervisorOptions): Promise<number> 
   const launch = options.spawnProcess ?? spawn;
   const terminate = options.terminate ?? terminateProcessTree;
   const isolated = process.platform !== "win32";
-  const children: Array<{ name: string; child: ChildProcess; detach(): void }> = [];
+  const children: Array<{ name: string; child: ChildProcess; gracefulExitMs: number; detach(): void }> = [];
+
+  async function end({ name, child, gracefulExitMs }: (typeof children)[number]): Promise<void> {
+    if (gracefulExitMs > 0 && child.pid && !hasExited(child)) {
+      if (child.connected) child.disconnect();
+      if (await exitsWithin(child, gracefulExitMs)) {
+        if (child.exitCode !== 0) throw new Error(`saiu com ${child.signalCode ?? `codigo ${child.exitCode}`}; confira no log se algum processo ficou aberto.`);
+        return;
+      }
+      log(`[control-room] ${name} nao encerrou em ${gracefulExitMs} ms; encerrando a arvore do PID ${child.pid} a forca.`);
+    }
+    await terminate(child, { groupIsolated: isolated });
+  }
 
   return new Promise<number>((resolve) => {
     let stopping: Promise<void> | null = null;
@@ -62,7 +88,7 @@ export function superviseProcesses(options: SupervisorOptions): Promise<number> 
       if (stopping) return stopping; // idempotent: later signals and exits share the same cleanup
       exitCode = code;
       log(`[control-room] ${reason}`);
-      stopping = Promise.allSettled(children.map(({ child }) => terminate(child, { groupIsolated: isolated })))
+      stopping = Promise.allSettled(children.map(end))
         .then((results) => {
           results.forEach((result, index) => {
             if (result.status === "rejected") {
@@ -91,8 +117,10 @@ export function superviseProcesses(options: SupervisorOptions): Promise<number> 
 
     function start(spec: ManagedCommand, replacement = false) {
       let child: ChildProcess;
+      const base = options.stdio ?? "inherit";
+      const stdio: SpawnOptions["stdio"] = spec.gracefulExitMs ? [...(Array.isArray(base) ? base : [base, base, base]), "ipc"] : base;
       try {
-        child = launch(spec.command, spec.args, { cwd: spec.cwd, ...(spec.env ? { env: spec.env } : {}), stdio: options.stdio ?? "inherit", shell: false, windowsHide: true, detached: isolated });
+        child = launch(spec.command, spec.args, { cwd: spec.cwd, ...(spec.env ? { env: spec.env } : {}), stdio, shell: false, windowsHide: true, detached: isolated });
       } catch (error) {
         const detail = `${spec.name} nao pode ser iniciado: ${error instanceof Error ? error.message : String(error)}`;
         if (replacement) log(`[control-room] ${detail}. Reinicie manualmente quando puder.`);
@@ -126,6 +154,7 @@ export function superviseProcesses(options: SupervisorOptions): Promise<number> 
       const entry = {
         name: spec.name,
         child,
+        gracefulExitMs: spec.gracefulExitMs ?? 0,
         // After cleanup our listeners go away; a no-op error listener keeps a late error from crashing the launcher.
         detach: () => { child.off("error", onError); child.off("exit", onExit); child.on("error", ignoreLateError); }
       };

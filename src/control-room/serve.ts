@@ -21,6 +21,9 @@ import { groupChatDemo } from "./group-chat-demo.js";
 import { AcpConversationAgent } from "../adapters/acp-conversation-agent.js";
 import { createControlRoomBackup } from "../persistence/control-room-backup.js";
 import { controlRoomRestartExitCode, HostMaintenance } from "./host-maintenance.js";
+import { acquireHostLock, assertPortFree, listenError, type HostLock } from "./host-lock.js";
+import { shutDownHost } from "./host-shutdown.js";
+import { agentProcesses } from "../adapters/process-tree.js";
 
 // Snapshot dedicated credentials and immediately scrub the child-process environment.
 const groupLive = configureGroupApis(process.env);
@@ -29,6 +32,8 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("ELEAZA
 
 const stateDirectory = resolve(process.env.ELEAZAR_CONTROL_ROOM_DATA_DIR || ".eleazar");
 const databasePath = join(stateDirectory, "control-room.sqlite");
+// Opening the store already migrates, and the recovery below ends every execution on record: only the owner may do it.
+const lock = await claimHost();
 const store = new SqliteControlRoomStore(databasePath);
 store.recoverInterruptedExecutions("Host local reiniciado; execucao interrompida. Use Retomar para continuar de onde parou.");
 store.failStreamingConversationMessages("O Eleazar foi reiniciado antes de a resposta terminar. Envie a mensagem de novo.", new Date().toISOString());
@@ -73,7 +78,8 @@ const host = new HostMaintenance({
   automaticBackupHours,
   coordination: true,
   ...(process.env.ELEAZAR_MANAGED_CONTROL_ROOM === "1" ? { restart: () => {
-    server.close(() => { store.close(); process.exitCode = controlRoomRestartExitCode; });
+    // Explicit exit: the open IPC channel keeps this process alive after the server closes.
+    server.close(() => { store.close(); lock.release(); process.exit(controlRoomRestartExitCode); });
     server.closeAllConnections();
   } } : {})
 });
@@ -88,8 +94,48 @@ if (automaticBackupHours > 0) {
     void host.backup().catch((error: unknown) => console.error("Falha no backup automático:", error instanceof Error ? error.message : error));
   }, automaticBackupHours * 3_600_000).unref();
 }
-// The shells belong to this host: they end with it.
-for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => { void Promise.allSettled([providers.login.close(), terminals.closeAll()]).finally(() => process.exit(0)); });
+// Agents, shells and logins belong to this host: they end with it. A repeated signal waits for the same shutdown.
+let ending = false;
+const shutdown = () => {
+  if (ending) return;
+  ending = true;
+  const reason = "O Eleazar foi encerrado durante a execução.";
+  host.close();
+  server.close();
+  server.closeAllConnections();
+  void shutDownHost({
+    stop: [
+      () => executor.closeAll(`${reason} Use Retomar para continuar de onde parou.`),
+      () => conversations.closeAll(`${reason} Envie a mensagem de novo.`),
+      () => coordinations.closeAll(),
+      () => providers.login.close(),
+      () => terminals.closeAll()
+    ],
+    endProcesses: (timeoutMs) => agentProcesses.close(timeoutMs),
+    finish: [() => store.close(), () => lock.release()]
+  }).then((code) => process.exit(code), () => process.exit(1));
+};
+for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, shutdown);
+// Windows delivers no SIGTERM: the launcher asks by closing the IPC channel, which also closes if the launcher dies.
+process.on("disconnect", shutdown);
+if (process.connected === false) shutdown(); // it closed while this module was loading
+server.once("error", (error) => {
+  store.close();
+  lock.release();
+  refuse(listenError(error, port));
+});
 server.listen(port, "127.0.0.1", () => {
   console.log(`Eleazar Control Room API: http://127.0.0.1:${port}`);
 });
+
+async function claimHost(): Promise<HostLock> {
+  try {
+    const owned = acquireHostLock(stateDirectory);
+    try { await assertPortFree(port); return owned; }
+    catch (error) { owned.release(); throw error; }
+  } catch (error) { return refuse(error); }
+}
+function refuse(error: unknown): never {
+  console.error(error instanceof Error ? error.message : String(error));
+  process.exit(1);
+}

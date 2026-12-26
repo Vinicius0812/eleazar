@@ -1,9 +1,12 @@
-const { app, BrowserWindow, dialog, session } = require("electron");
+const { app, BrowserWindow, dialog, session, shell } = require("electron");
 const { spawn } = require("node:child_process");
 const { createServer } = require("node:http");
 const { readFileSync, readdirSync, mkdtempSync, writeFileSync } = require("node:fs");
 const { join, extname } = require("node:path");
+const { homedir } = require("node:os");
 const { createInterface } = require("node:readline");
+const { pathToFileURL } = require("node:url");
+const { activeWork, externalUrl, permissionAllowed, safeOutput } = require("./security.cjs");
 
 const runtime = join(process.resourcesPath, "runtime");
 const ui = "http://127.0.0.1:4173";
@@ -11,7 +14,14 @@ const api = "http://127.0.0.1:4317";
 const smoke = process.argv.includes("--eleazar-smoke");
 if (smoke) app.setPath("userData", mkdtempSync(join(process.env.ELEAZAR_SMOKE_ROOT || app.getPath("temp"), "eleazar-test-")));
 const data = app.getPath("userData");
-let child, window, server, stopping = false, ready = false;
+let child, window, server, stopping = false, ready = false, closeAllowed = false, asking = false;
+// Only for the report of a failed smoke: what was being done, how the server ended and the end of its error output.
+let step = "início", failed = false, backendExit = "", backendErrors = "";
+// What the handlers decided, for the smoke checks. In the smoke, links are only recorded, never opened.
+const record = { opened: [], refused: [], deniedPermissions: [] };
+const openExternal = smoke ? async url => { record.opened.push(url); } : url => shell.openExternal(url);
+// Windows only shows notices of an app it can identify; this is the installer's appId.
+app.setAppUserModelId("dev.eleazar.desktop");
 
 function serveUi() {
   const files = new Map();
@@ -42,6 +52,7 @@ function serveUi() {
 
 function shutdown(code = 0) {
   if (stopping) return;
+  if (failed) code = 1; // a failure already seen is never reported as success
   stopping = true;
   ready = false;
   server?.close();
@@ -53,11 +64,45 @@ function shutdown(code = 0) {
   if (child.connected) child.disconnect();
 }
 
+// Closing the window ends the local server and its agents, so work in progress needs an explicit choice.
+async function confirmClose() {
+  if (asking) return;
+  asking = true;
+  try {
+    const status = await fetch(api + "/api/control-room/host/status", { signal: AbortSignal.timeout(3000) })
+      .then(response => response.ok ? response.json() : null).catch(() => null);
+    if (stopping || !window) return;
+    const work = ready ? activeWork(status) : [];
+    if (work.length) {
+      const { response } = await dialog.showMessageBox(window, {
+        type: "warning", message: "Fechar o Eleazar e interromper o trabalho em andamento?",
+        detail: "Em andamento: " + work.join(", ") + ".\n\nOs agentes serão encerrados. As alterações já gravadas ficam nas pastas, e as tarefas interrompidas podem ser retomadas depois.",
+        buttons: ["Continuar trabalhando", "Interromper e fechar"], defaultId: 0, cancelId: 0
+      });
+      if (response !== 1 || stopping || !window) return;
+    }
+    closeAllowed = true;
+    window.close();
+  } finally { asking = false; }
+}
+
 function fail(error) {
-  if (stopping) return;
+  if (stopping || failed) return;
+  failed = true;
   ready = false;
-  if (smoke) console.error("Falha no teste do Eleazar.", error?.message || "");
-  else dialog.showErrorBox("Eleazar", "Não foi possível manter o painel local aberto. Verifique se as portas 4173 e 4317 estão livres e se há permissão para gravar em " + data);
+  if (smoke) {
+    const failedStep = step; // the checks may go on until the report
+    // The exit of the server may arrive before the end of its output, or right after the error it caused.
+    setTimeout(() => {
+      const safe = text => safeOutput(text, process.env, [homedir(), pathToFileURL(homedir()).href]);
+      console.error("Falha no teste do Eleazar. Etapa: " + failedStep + ". " + safe(error?.message || error?.name || "Erro sem descrição."));
+      if (backendExit) console.error(backendExit);
+      console.error("Saída de erro do servidor local: " + (safe(backendErrors) || "vazia"));
+      shutdown(1);
+    }, 500);
+    return;
+  }
+  dialog.showErrorBox("Eleazar", "Não foi possível manter o painel local aberto. Verifique se outro Eleazar está aberto com os mesmos dados, se as portas 4173 e 4317 estão livres e se há permissão para gravar em " + data);
   shutdown(1);
 }
 
@@ -68,23 +113,27 @@ function startBackend() {
     delete env.NODE_OPTIONS;
     delete env.NODE_PATH;
     child = spawn(join(runtime, "node.exe"), [join(runtime, "backend.mjs")], {
-      cwd: data, env, windowsHide: true, stdio: ["ignore", "pipe", "ignore", "ipc"]
+      cwd: data, env, windowsHide: true, stdio: ["ignore", "pipe", smoke ? "pipe" : "ignore", "ipc"]
     });
-    const timer = setTimeout(reject, 30000);
+    child.stderr?.setEncoding("utf8").on("data", text => { backendErrors = (backendErrors + text).slice(-20000); });
+    let started = false; // `ready` is also cleared by a failure elsewhere
+    const timer = setTimeout(() => reject(Error("O servidor local não ficou pronto em 30 s.")), 30000);
     child.once("error", error => { clearTimeout(timer); child = undefined; reject(error); });
-    child.once("exit", code => {
+    child.once("exit", (code, signal) => {
+      backendExit = "O servidor local encerrou com " + (signal ? "o sinal " + signal : "o código " + code) + (started ? ", depois de ficar pronto." : ", antes de ficar pronto.");
       clearTimeout(timer);
       child = undefined;
       ready = false;
       if (stopping) return;
       if (code === 75 && window) startBackend().catch(fail);
-      else fail();
+      else fail(Error("O servidor local encerrou sem ser solicitado."));
     });
     // A successful bind by our child is essential. A responding port alone
     // could belong to a different Eleazar instance or an unrelated process.
     createInterface({ input: child.stdout }).on("line", line => {
       if (line !== "Eleazar Control Room API: " + api || stopping) return;
       clearTimeout(timer);
+      started = true;
       ready = true;
       resolve();
     });
@@ -92,11 +141,18 @@ function startBackend() {
 }
 
 async function openPanel() {
+  step = "abrir a interface local";
   await serveUi();
+  step = "iniciar o servidor local";
   await startBackend();
+  step = "criar a janela";
   const browser = session.defaultSession;
-  browser.setPermissionRequestHandler((_contents, _permission, answer) => answer(false));
-  browser.setPermissionCheckHandler(() => false);
+  browser.setPermissionRequestHandler((_contents, permission, answer, details) => {
+    const allowed = permissionAllowed(permission, details.requestingUrl, ui);
+    if (smoke && !allowed) record.deniedPermissions.push(permission);
+    answer(allowed);
+  });
+  browser.setPermissionCheckHandler((_contents, permission, origin) => permissionAllowed(permission, origin, ui));
   browser.webRequest.onBeforeRequest((details, answer) => {
     const url = new URL(details.url);
     const localApi = ready && url.origin === api && url.pathname.startsWith("/api/control-room/");
@@ -110,20 +166,35 @@ async function openPanel() {
     webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true } });
   window.webContents.on("will-navigate", event => event.preventDefault());
   window.webContents.on("will-redirect", event => event.preventDefault());
-  window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  // No window is ever created here: a verified HTTPS link goes to the system browser, the rest is ignored.
+  window.webContents.setWindowOpenHandler(({ url }) => {
+    const target = externalUrl(url);
+    if (target) openExternal(target).catch(() => undefined);
+    else if (smoke) record.refused.push(url);
+    return { action: "deny" };
+  });
+  if (!smoke) window.on("close", event => {
+    if (closeAllowed || stopping) return;
+    event.preventDefault();
+    confirmClose().catch(() => undefined);
+  });
   window.webContents.on("will-prevent-unload", event => {
     const discard = dialog.showMessageBoxSync(window, {
       type: "warning", message: "Descartar alterações não salvas e sair do Eleazar?",
       buttons: ["Continuar editando", "Descartar e sair"], defaultId: 0, cancelId: 0
     });
     if (discard === 1) event.preventDefault();
+    else closeAllowed = false; // still open: new work may start before the next attempt
   });
   window.on("closed", () => { window = undefined; shutdown(); });
+  step = "cadastrar o projeto de teste";
   const route = smoke ? await createSmokeProject() : "";
+  step = "carregar a interface";
   await window.loadURL(ui + "/" + route);
   if (smoke) {
-    const healthy = await window.webContents.executeJavaScript("(" + inspectEditor.toString() + ")()");
-    shutdown(healthy ? 0 : 1);
+    step = "verificar o aplicativo";
+    await require("./smoke-checks.cjs").runSmokeChecks(window, ui, record);
+    if (!failed) shutdown(); // otherwise fail() is about to report and end it
   }
 }
 
@@ -137,19 +208,6 @@ async function createSmokeProject() {
   if (!response.ok) throw Error("Cadastro de teste falhou: " + response.status);
   const project = await response.json();
   return "#/projects/" + project.id + "/files?directory=" + project.directories[0].id + "&path=example.ts";
-}
-
-// Executed exclusively in the isolated test renderer. No user code is interpolated.
-async function inspectEditor() {
-  if (typeof window.require !== "undefined") throw Error("Renderer sem isolamento.");
-  let opened = false;
-  for (let i = 0; i < 150; i++) {
-    const edit = [...document.querySelectorAll("button")].find(button => button.textContent === "Editar arquivo");
-    if (edit && !edit.disabled && !opened) { edit.click(); opened = true; }
-    if (document.querySelector(".monaco-editor .view-lines")?.textContent.includes("example")) return true;
-    await new Promise(resolve => setTimeout(resolve, 100));
-  }
-  throw Error(opened ? "Monaco não renderizou o arquivo." : "O arquivo de teste não abriu.");
 }
 
 if (!app.requestSingleInstanceLock()) app.exit(smoke ? 1 : 0);

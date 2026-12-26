@@ -1,0 +1,6 @@
+.area-maintenance { margin: 8px 0 12px; }
+.area-maintenance > summary { cursor: pointer; }
+.area-maintenance > ul { display: grid; gap: 8px; margin: 8px 0; padding: 0; list-style: none; }
+.area-maintenance li { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.area-maintenance li > span { color: var(--text-muted); font-size: var(--type-meta); }
+.area-maintenance li > input { flex: 0 1 220px; min-width: 0; }

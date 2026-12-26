@@ -153,6 +153,12 @@ it("restarts the real managed TSX host after terminals close and keeps the compa
     expect(children[0]?.exitCode).toBe(controlRoomRestartExitCode);
     expect(children[1]).toMatchObject({ exitCode: null, signalCode: null });
     expect((await client.getSnapshot()).projects).toMatchObject([{ id: project.id, name: "Persistido" }]);
+
+    // Work in progress is ended by the host itself: a forced end would leave exit code 1 on Windows, a signal elsewhere.
+    await client.openTerminal(project.id, project.directories[0]!.id);
+    signals.emit("SIGINT");
+    expect(await done).toBe(0);
+    expect(children[2]).toMatchObject({ exitCode: 0, signalCode: null });
   } finally {
     signals.emit("SIGINT");
     await done;

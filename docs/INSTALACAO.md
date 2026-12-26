@@ -127,7 +127,8 @@ Abra o **menu Iniciar** e procure **Eleazar**.
 - O aplicativo inclui Node.js, SQLite e a interface do Control Room. Você não precisa instalar o Node.js.
 - Ele usa as portas locais `4173` e `4317`, acessíveis apenas na sua máquina. Feche outros servidores do Eleazar antes de abrir o aplicativo.
 - Só uma janela do Eleazar fica aberta por vez. Abrir de novo traz a janela existente para a frente.
-- Ao fechar a janela, o servidor local também é encerrado.
+- Ao fechar a janela, o servidor local e os agentes em execução também são encerrados. Se houver trabalho em andamento, o aplicativo pergunta antes: **Continuar trabalhando** ou **Interromper e fechar**. Uma tarefa interrompida pode ser retomada depois.
+- Links externos abrem no navegador padrão, somente endereços `https`. O aplicativo permite notificações e copiar texto; câmera, microfone, localização e leitura da área de transferência ficam bloqueados.
 
 ### Passo 5: confira os provedores e cadastre seus projetos
 
@@ -179,7 +180,7 @@ O aviso aparece porque o executável não tem assinatura digital. Clique em **Ma
 
 ### O aplicativo não abre: "Não foi possível manter o painel local aberto"
 
-As portas `4173` e `4317` estão ocupadas, geralmente por um `npm run control-room` ou outra instância do Eleazar, ou não há permissão para gravar em `%APPDATA%\Eleazar`. Feche o outro processo e abra o Eleazar de novo.
+As portas `4173` e `4317` estão ocupadas, geralmente por um `npm run control-room` ou outra instância do Eleazar, outro Eleazar já usa os mesmos dados, ou não há permissão para gravar em `%APPDATA%\Eleazar`. Feche o outro processo e abra o Eleazar de novo. A segunda instância é recusada antes de alterar os dados, então o trabalho da primeira continua. Não é preciso apagar o arquivo `host.lock`.
 
 ### Falha do better-sqlite3 durante o build (pessoa responsável)
 

@@ -80,6 +80,7 @@ export function createControlRoomServer(service: ControlRoomService, executor?: 
       await host.request(async () => {
         if (routeUsageHistory(service, request, response)) return;
         if (await routeRoutingIntelligence(service, executor, areas, request, response)) return;
+        if (await routeAreaMaintenance(areas, conversations, coordinations, request, response)) return;
         if (await routeMemories(service, areas, request, response)) return;
         if (await routeCoordinations(coordinations, areas, request, response)) return;
         if (await routeConversations(conversations, executor, service, explorer, request, response, coordinations)) return;
@@ -91,6 +92,30 @@ export function createControlRoomServer(service: ControlRoomService, executor?: 
       json(response, status ?? 400, { error: message });
     }
   });
+}
+
+/** State of every Area, archived ones included, and the operator's way out of an unavailable one. */
+async function routeAreaMaintenance(areas: ProjectAreas, conversations: ConversationService | undefined, coordinations: CoordinationService | undefined, request: IncomingMessage, response: ServerResponse): Promise<boolean> {
+  const { pathname } = new URL(request.url ?? "/", "http://127.0.0.1");
+  const match = /^\/api\/control-room\/projects\/([^/]+)\/(?:areas-status|areas\/([^/]+)\/(relink|archive))$/.exec(pathname);
+  if (!match?.[1]) return false;
+  const projectId = decodeURIComponent(match[1]);
+  if (!match[2]) {
+    if (request.method !== "GET") return false;
+    json(response, 200, areas.overview(projectId));
+    return true;
+  }
+  if (request.method !== "POST") return false;
+  const areaId = decodeURIComponent(match[2]);
+  const body = await readBody(request);
+  if (Object.entries(body).some(([key, value]) => match[3] === "archive" || (key !== "path" && key !== "directoryId") || typeof value !== "string" || !value)) {
+    throw new Error("Informe somente a pasta da Área.");
+  }
+  if (conversations?.list(undefined, areaId).some(({ id }) => conversations.isActive(id) || coordinations?.isActive(id))) {
+    throw Object.assign(new Error("Há uma conversa em andamento nesta Área. Aguarde ou cancele antes de continuar."), { statusCode: 409 });
+  }
+  json(response, 200, match[3] === "archive" ? areas.archive(projectId, areaId) : areas.relink(projectId, areaId, body as { path?: string; directoryId?: string }));
+  return true;
 }
 
 async function route(service: ControlRoomService, executor: ControlRoomTaskExecutor | undefined, providers: ProviderStatusService | undefined, actions: OutboundActionService | undefined, pullRequests: PullRequestService | undefined, explorer: TaskFileExplorer, terminals: ProjectTerminals | undefined, request: IncomingMessage, response: ServerResponse, projectGit: ProjectGit, suggestions?: CommitSuggestionService): Promise<void> {
