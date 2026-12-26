@@ -5,8 +5,10 @@ import { conversationTitle, type Conversation, type ConversationStore } from "./
 import {
   basicPlan, buildReport, consolidationTurn, coordinationError as failure, parseCoordinationPlan, parseParticipant, parsePlannerReply, planningTask, requestContext, subtaskTurn,
   type Coordination, type CoordinationParticipant, type CoordinationPlan, type CoordinationResult, type CoordinationRun, type CoordinationStore, type CoordinationSubtask,
-  type CoordinationView, type CoordinationWriteGrant, type CoordinationWriteRecord
+  type CoordinationAreaReview, type CoordinationDecision, type CoordinationReviewFile, type CoordinationReviewStatus, type CoordinationView, type CoordinationWriteGrant,
+  type CoordinationWriteRecord
 } from "./coordination.js";
+import { captureProblem, diffHashOf, newReview, parseReviewReply, reviewTurn, testEvidence, type ReviewCapture } from "./coordination-review.js";
 import type { GroupAcp, GroupCliOption } from "./group-chat.js";
 
 export interface CoordinationDeps {
@@ -30,11 +32,15 @@ export interface CoordinationWriter {
   /** Fails when anything differs from the reviewed grants; otherwise their file state becomes the baseline of the run. */
   open(conversation: Conversation, runId: string, plan: CoordinationPlan, grants: readonly CoordinationWriteGrant[]): CoordinationWriteSession;
   recover(): void;
+  /** Throws when the Area does not belong to the project. */
+  requireArea(projectId: string, areaId: string): void;
+  /** "current" only while every reviewed file still has exactly the reviewed contents. */
+  reviewState(areaId: string, files: readonly CoordinationReviewFile[]): "current" | "stale";
 }
 export interface CoordinationWriteSession {
   overlaps(leftSubtaskId: string, rightSubtaskId: string): boolean;
-  /** Settles only after the agent process ended, also when cancelled. */
-  run(subtask: CoordinationSubtask, context: string, record: CoordinationWriteRecord, signal: AbortSignal, onChange: () => void): Promise<Outcome & { content: string }>;
+  /** Settles only after the agent process ended, also when cancelled. `capture` is the subtask's own diff, when it has a reviewer. */
+  run(subtask: CoordinationSubtask, context: string, record: CoordinationWriteRecord, signal: AbortSignal, onChange: () => void): Promise<WriteOutcome & { content: string }>;
 }
 
 interface Active {
@@ -45,6 +51,7 @@ interface Active {
   timer?: ReturnType<typeof setTimeout> | undefined;
 }
 export interface Outcome { status: "done" | "failed" | "cancelled" | "conflict"; error: string | null }
+type WriteOutcome = Outcome & { capture?: ReviewCapture };
 
 const maxParallel = 3;
 const progressMs = 250;
@@ -59,7 +66,8 @@ function only(input: unknown, keys: readonly string[]): Record<string, unknown> 
 /**
  * Plans, waits for an approval bound to one plan revision, runs the subtasks and consolidates them. Subtasks are
  * isolated text turns through `GroupAcp.respond`, except the ones the operator marked for writing, which go to
- * `CoordinationWriter`. It has no other access to files, tasks or shells.
+ * `CoordinationWriter`. A finished write with a reviewer sends its own diff through one more text turn; the opinion
+ * and the operator's decision are only recorded. It has no other access to files, tasks or shells.
  */
 export class CoordinationService {
   /** One entry per coordination that is reserving, planning or running. */
@@ -137,16 +145,19 @@ export class CoordinationService {
   /** Approving the same revision again returns its run. A revision is never sent twice. */
   async approve(conversationId: string, id: string, input: unknown, localAccess: boolean): Promise<CoordinationView> {
     this.#requireLocal(localAccess);
-    const { revision, confirmExternal, confirmWrites } = only(input, ["revision", "confirmExternal", "confirmWrites"]);
+    const { revision, confirmExternal, confirmWrites, confirmReviews } = only(input, ["revision", "confirmExternal", "confirmWrites", "confirmReviews"]);
     if (typeof revision !== "number" || !Number.isSafeInteger(revision)) throw failure("Informe a revisão do plano aprovada.");
     if (confirmExternal !== true) throw failure("Confirme o envio aos participantes antes de executar.");
-    return this.#once(JSON.stringify(["approve", conversationId, id, revision, confirmWrites === true]), async () => {
+    return this.#once(JSON.stringify(["approve", conversationId, id, revision, confirmWrites === true, confirmReviews === true]), async () => {
       const current = this.#require(conversationId, id);
       if (this.store.listCoordinationRuns(id).some((run) => run.revision === revision)) return this.#view(current);
       if (current.revision !== revision) throw failure("A aprovação não corresponde à revisão atual do plano. Revise e aprove novamente.", 409);
       if (current.status !== "draft") throw failure("Este plano não está aguardando aprovação.", 409);
       const writes = current.plan.subtasks.some((item) => item.write);
       if (writes && confirmWrites !== true) throw failure("Este plano edita arquivos. Confirme os escopos de escrita apresentados antes de executar.");
+      if (current.plan.subtasks.some((item) => item.reviewer) && confirmReviews !== true) {
+        throw failure("Este plano envia o diff da Área a um revisor. Confirme esse envio antes de executar.");
+      }
       this.assertIdle(conversationId);
       return this.#reserve(id, conversationId, async (active) => {
         const plan = parseCoordinationPlan(current.plan, await this.#options());
@@ -158,7 +169,8 @@ export class CoordinationService {
         const session = writes ? this.#writer().open(conversation, runId, plan, current.grants ?? []) : null;
         const running: Coordination = { ...current, status: "running", notice: null, updatedAt: at };
         const run: CoordinationRun = { id: runId, coordinationId: id, revision, plan, ...(current.grants ? { grants: current.grants } : {}), references, status: "running", report: null, startedAt: at, finishedAt: null,
-          results: plan.subtasks.map((item) => ({ subtaskId: item.id, status: "pending", content: "", error: null, startedAt: null, finishedAt: null })) };
+          results: plan.subtasks.map((item) => ({ subtaskId: item.id, status: "pending", content: "", error: null, startedAt: null, finishedAt: null,
+            ...(item.reviewer ? { review: newReview(item.reviewer) } : {}) })) };
         if (!this.store.startCoordinationRun(running, run)) throw failure("O plano mudou antes da execução. Nada foi enviado.", 409);
         active.run = run;
         return () => this.#run(running, run, requestContext(current.request, context), active, session);
@@ -181,6 +193,44 @@ export class CoordinationService {
     return this.#view(current);
   }
 
+  /** Records the operator's decision about one reviewed diff, while the files still are the reviewed ones. Nothing is published. */
+  decide(conversationId: string, id: string, input: unknown, localAccess: boolean): CoordinationView {
+    this.#requireLocal(localAccess);
+    const { runId, subtaskId, diffHash, decision, note: rawNote } = only(input, ["runId", "subtaskId", "diffHash", "decision", "note"]);
+    if (decision !== "accepted" && decision !== "changes_requested" && decision !== "rejected") throw failure("Escolha uma decisão válida.");
+    if (rawNote !== undefined && (typeof rawNote !== "string" || rawNote.length > 2_000)) throw failure("A observação deve ter até 2.000 caracteres.");
+    const current = this.#require(conversationId, id);
+    if (this.#active.has(id)) throw failure("Aguarde a coordenação terminar antes de registrar a decisão.", 409);
+    const run = this.store.listCoordinationRuns(id).find((item) => item.id === runId);
+    const result = run?.results.find((item) => item.subtaskId === subtaskId);
+    const review = result?.review;
+    if (!run || !result?.write || !review) throw failure("Parecer não encontrado nesta coordenação.", 404);
+    if (review.status !== "done" || !review.diffHash) throw failure("Só um parecer concluído pode receber uma decisão.", 409);
+    if (diffHash !== review.diffHash || this.#reviewState(result.write.areaId, review.files) !== "current") {
+      throw failure("Os arquivos mudaram depois da revisão. O parecer está obsoleto; prepare uma nova revisão do plano.", 409);
+    }
+    const note = typeof rawNote === "string" ? rawNote.trim() : "";
+    const last = review.decisions.at(-1);
+    if (last?.decision !== decision || last.note !== note) {
+      const entry: CoordinationDecision = { decision, note, diffHash: review.diffHash, at: this.#now() };
+      review.decisions = [...review.decisions.slice(-19), entry];
+      this.store.saveCoordinationRun(run);
+    }
+    return this.#view(current);
+  }
+
+  /** Finished reviews of an Area for its Git view, newest run first, without the diffs. */
+  areaReviews(projectId: string, areaId: string): CoordinationAreaReview[] {
+    this.#writer().requireArea(projectId, areaId);
+    return this.store.listAreaCoordinationRuns(areaId).flatMap(({ conversationId, run }) => run.results.flatMap((result): CoordinationAreaReview[] => {
+      const subtask = run.plan.subtasks.find((item) => item.id === result.subtaskId);
+      if (!subtask || result.write?.areaId !== areaId || result.review?.status !== "done") return [];
+      const { patch: _patch, ...review } = result.review;
+      return [{ conversationId, coordinationId: run.coordinationId, runId: run.id, subtaskId: subtask.id, title: subtask.title, executor: subtask.participant,
+        review: { ...review, state: this.#reviewState(areaId, review.files) } }];
+    }));
+  }
+
   /** Runs once at startup, before any request. Nothing is sent again by itself. */
   recoverInterrupted(): void {
     const at = this.#now();
@@ -197,6 +247,7 @@ export class CoordinationService {
           if (result.status === "pending" || result.status === "running") Object.assign(result, { status: "interrupted", finishedAt: at,
             ...(result.write ? { error: "O Eleazar foi reiniciado durante a escrita. A lista de arquivos pode estar incompleta; revise a Área na Central Git." } : {}) });
         }
+        this.#closeReviews(run, "interrupted", "O Eleazar foi reiniciado antes do parecer. O diff não é reenviado.");
         run.report = buildReport(run, null, "O Eleazar foi reiniciado antes da consolidação.");
         run.status = "interrupted";
         run.finishedAt = at;
@@ -246,15 +297,19 @@ export class CoordinationService {
               active.turns.set(subtask.id, controller);
               Object.assign(result, { status: "running", startedAt: this.#now() });
               const turn = subtaskTurn(run, subtask, context);
-              const work = subtask.write ? this.#write(session, AbortSignal.any([controller.signal, active.stop.signal]), subtask, turn.text, result, active)
+              const work: Promise<WriteOutcome> = subtask.write ? this.#write(session, AbortSignal.any([controller.signal, active.stop.signal]), subtask, turn.text, result, active)
                 : this.#turn(controller, subtask.participant, turn, (chunk) => {
                   result.content += chunk;
                   this.#progress(active);
                 }, active.stop.signal);
-              inFlight.set(subtask.id, work.then((outcome) => {
-                this.#finish(result, outcome);
+              inFlight.set(subtask.id, work.then(({ status, error, capture }) => {
+                this.#finish(result, { status, error });
                 active.turns.delete(subtask.id);
                 inFlight.delete(subtask.id);
+                if (!result.review) return;
+                // Takes the slot the subtask just left. The diff is already captured, so dependents do not wait for it.
+                const key = `review:${subtask.id}`;
+                inFlight.set(key, this.#review(subtask, result, capture ?? null, active).finally(() => inFlight.delete(key)));
               }));
             }
           }
@@ -263,6 +318,8 @@ export class CoordinationService {
         if (!inFlight.size) break;
         await Promise.race(inFlight.values());
       }
+      // Only subtasks that never started still have a pending review here.
+      this.#closeReviews(run, active.stop.signal.aborted ? "cancelled" : "blocked", active.stop.signal.aborted ? null : "A subtarefa não foi executada. Nada foi enviado ao revisor.");
       const done = run.results.filter((item) => item.status === "done").length;
       let raw: string | null = null;
       let error: string | null = active.stop.signal.aborted ? "Coordenação cancelada antes da consolidação." : null;
@@ -276,12 +333,13 @@ export class CoordinationService {
       }
       run.report = buildReport(run, raw, error);
       run.status = active.stop.signal.aborted || run.results.every((item) => item.status === "cancelled") ? "cancelled" : !done ? "failed"
-        : done === run.results.length && run.report.source === "model" ? "done" : "partial";
+        : done === run.results.length && run.report.source === "model" && run.results.every((item) => !item.review || item.review.status === "done") ? "done" : "partial";
     } catch (error) {
       // Only host failures reach this point. Stop every turn before recording what was received.
       active.stop.abort();
       await Promise.allSettled(inFlight.values());
       for (const result of run.results) if (result.status === "pending" || result.status === "running") this.#finish(result, { status: "interrupted", error: null });
+      this.#closeReviews(run, "interrupted", "A coordenação parou por uma falha local.");
       run.report = buildReport(run, null, "A coordenação parou por uma falha local.");
       run.status = "interrupted";
       console.error("Falha na coordenação:", error instanceof Error ? error.message : error);
@@ -292,16 +350,47 @@ export class CoordinationService {
   }
 
   /** One write subtask. Its record is kept whatever the outcome, because files may already have changed. */
-  async #write(session: CoordinationWriteSession | null, signal: AbortSignal, subtask: CoordinationSubtask, context: string, result: CoordinationResult, active: Active): Promise<Outcome> {
+  async #write(session: CoordinationWriteSession | null, signal: AbortSignal, subtask: CoordinationSubtask, context: string, result: CoordinationResult, active: Active): Promise<WriteOutcome> {
     const record: CoordinationWriteRecord = { areaId: subtask.write!.areaId, taskId: null, executionId: null, steps: [], files: [], conflicts: [] };
     result.write = record;
     try {
       if (!session) throw failure("A execução de escrita não está disponível.", 409);
-      const { content, status, error } = await session.run(subtask, context, record, signal, () => this.#progress(active));
+      const { content, ...outcome } = await session.run(subtask, context, record, signal, () => this.#progress(active));
       result.content = content;
-      return { status, error };
+      return outcome;
     } catch (error) {
       return signal.aborted ? { status: "cancelled", error: null } : { status: "failed", error: error instanceof Error ? error.message : "A escrita não foi iniciada." };
+    }
+  }
+
+  /** Reviews what one write subtask changed. A failed or blocked review is recorded and never changes the subtask. */
+  async #review(subtask: CoordinationSubtask, result: CoordinationResult, capture: ReviewCapture | null, active: Active): Promise<void> {
+    const review = result.review!;
+    const end = (status: CoordinationReviewStatus, error: string | null) => { Object.assign(review, { status, error, finishedAt: this.#now() }); };
+    if (active.stop.signal.aborted || result.status === "cancelled") return end("cancelled", null);
+    if (result.status !== "done") return end("blocked", "A escrita não terminou sem falhas. Nada foi enviado ao revisor.");
+    if (capture) review.excluded = capture.excluded;
+    const problem = captureProblem(capture);
+    if (!capture || problem) return end("blocked", problem);
+    const { files, patch } = capture;
+    Object.assign(review, { status: "running", startedAt: this.#now(), files, patch, diffHash: diffHashOf(subtask.write!.areaId, subtask.id, capture), tests: testEvidence(result.content) });
+    // Never throws: the run loop saves this state as soon as it wakes up.
+    this.#progress(active);
+    const controller = new AbortController();
+    active.turns.set(subtask.id, controller);
+    let raw = "";
+    const outcome = await this.#turn(controller, review.reviewer, reviewTurn(subtask, review), (chunk) => { raw += chunk; }, active.stop.signal);
+    active.turns.delete(subtask.id);
+    if (outcome.status !== "done") return end(outcome.status === "cancelled" ? "cancelled" : "failed", outcome.error);
+    try {
+      review.opinion = parseReviewReply(raw, review);
+      end("done", null);
+    } catch (error) { end("failed", error instanceof Error ? error.message : "Parecer inválido."); }
+  }
+
+  #closeReviews(run: CoordinationRun, status: CoordinationReviewStatus, error: string | null): void {
+    for (const { review } of run.results) {
+      if (review?.status === "pending" || review?.status === "running") Object.assign(review, { status, error, finishedAt: this.#now() });
     }
   }
 
@@ -390,7 +479,16 @@ export class CoordinationService {
   #requireLocal(localAccess: boolean): void {
     if (!localAccess) throw failure("Use a interface local direta para coordenar modelos.", 403);
   }
-  #view(coordination: Coordination): CoordinationView { return { ...coordination, runs: this.store.listCoordinationRuns(coordination.id) }; }
+  #reviewState(areaId: string, files: readonly CoordinationReviewFile[]): "current" | "stale" {
+    return this.deps.writer?.reviewState(areaId, files) ?? "stale";
+  }
+  #view(coordination: Coordination): CoordinationView {
+    const runs = this.store.listCoordinationRuns(coordination.id);
+    for (const { write, review } of runs.flatMap((run) => run.results)) {
+      if (write && review?.status === "done") review.state = this.#reviewState(write.areaId, review.files);
+    }
+    return { ...coordination, runs };
+  }
   #conversation(id: string): Conversation {
     const conversation = this.store.getConversation(id);
     if (!conversation) throw failure("Conversa não encontrada.", 404);

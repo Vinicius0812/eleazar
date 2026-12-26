@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { GitBranch, History, Files } from "lucide-react";
 import type { ControlRoomClient, ExplorerChanges, ExplorerFile, Project, ProjectGitHistory } from "../services/contracts.js";
 import { changeLabel, DiffView, projectExplorerSource, type ExplorerSource } from "./FileExplorerPage.js";
+import { AreaReviews } from "./CoordinationReview.js";
 import { Select } from "./Select.js";
 import { GitActions } from "./GitActions.js";
 import { useProjectAreas } from "../services/project-areas.js";
@@ -87,6 +88,7 @@ function Repository({ client, projectId, directoryId, areaId }: { client: Contro
     <div className="git-branch"><GitBranch size={16} aria-hidden="true" /> Branch
       <code>{history?.branch ?? changes?.root.branch ?? (history === undefined ? "Carregando…" : history ? "Sem branch ativa" : "Indisponível")}</code>
     </div>
+    {areaId && <AreaReviews key={reload} client={client} projectId={projectId} areaId={areaId} />}
     <div className="git-columns">
       <section aria-labelledby="git-files">
         <h2 id="git-files"><Files size={18} /> Alterações locais {changes && <span className="chip">{changes.changes.length}</span>}</h2>

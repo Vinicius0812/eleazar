@@ -15,6 +15,8 @@ export interface CoordinationSubtask {
   participant: CoordinationParticipant;
   /** Opt-in by the operator. Without it the subtask is a text-only turn. */
   write?: CoordinationWrite;
+  /** Reviews the diff of this write subtask. Chosen by the operator, never the same provider and model as `participant`. */
+  reviewer?: CoordinationParticipant;
 }
 
 export interface CoordinationWrite {
@@ -50,6 +52,61 @@ export interface CoordinationWriteRecord {
   steps: Array<{ at: string; text: string }>;
   files: Array<{ path: string; kind: "created" | "modified" | "deleted" }>;
   conflicts: Array<{ path: string; reason: string }>;
+}
+
+/** One reviewed file. The hashes name the exact contents before and after the subtask; null means it did not exist. */
+export interface CoordinationReviewFile { path: string; kind: "created" | "modified" | "deleted"; before: string | null; after: string | null }
+
+export type CoordinationSeverity = "blocker" | "major" | "minor" | "note";
+
+/** What the reviewer answered, after validation. Paths are always reviewed files or null. */
+export interface CoordinationOpinion {
+  verdict: "approved" | "changes_requested";
+  summary: string;
+  findings: Array<{ severity: CoordinationSeverity; path: string | null; line: number | null; message: string }>;
+  /** Where the diff differs from the approved subtask. */
+  divergences: Array<{ topic: string; expected: string; found: string }>;
+  tests: { status: "sufficient" | "insufficient" | "unverified"; note: string };
+}
+
+export type CoordinationDecisionKind = "accepted" | "changes_requested" | "rejected";
+/** Recorded by the local operator for one diff. It never publishes anything. */
+export interface CoordinationDecision { decision: CoordinationDecisionKind; note: string; diffHash: string; at: string }
+
+/** "blocked": nothing was sent, because the write did not finish or its diff could not be delimited safely. */
+export type CoordinationReviewStatus = "pending" | "running" | "done" | "blocked" | "failed" | "cancelled" | "interrupted";
+
+export interface CoordinationReview {
+  reviewer: CoordinationParticipant;
+  status: CoordinationReviewStatus;
+  error: string | null;
+  startedAt: string | null;
+  finishedAt: string | null;
+  files: CoordinationReviewFile[];
+  /** Changed by the subtask but not sent. */
+  excluded: Array<{ path: string; reason: string }>;
+  /** Exactly what was sent. It only has changes of this subtask. */
+  patch: string;
+  /** Names the files, versions, exclusions and patch. A decision is bound to it. */
+  diffHash: string | null;
+  /** Lines of the executor's answer about tests. The host did not run or verify them. */
+  tests: { source: "none" | "reported"; text: string };
+  opinion: CoordinationOpinion | null;
+  /** Oldest first; the last one is in force. */
+  decisions: CoordinationDecision[];
+  /** Computed on every read, never stored: "stale" when a reviewed file no longer has the reviewed contents. */
+  state?: "current" | "stale";
+}
+
+/** A finished review as the Area's Git view needs it. */
+export interface CoordinationAreaReview {
+  conversationId: string;
+  coordinationId: string;
+  runId: string;
+  subtaskId: string;
+  title: string;
+  executor: CoordinationParticipant;
+  review: Omit<CoordinationReview, "patch">;
 }
 
 export interface CoordinationPlan {
@@ -89,6 +146,8 @@ export interface CoordinationResult {
   startedAt: string | null;
   finishedAt: string | null;
   write?: CoordinationWriteRecord;
+  /** Present when the approved plan asked for a review. It never changes the subtask status. */
+  review?: CoordinationReview;
 }
 
 export interface CoordinationReport {
@@ -96,7 +155,7 @@ export interface CoordinationReport {
   source: "model" | "local";
   author: CoordinationParticipant | null;
   summary: string;
-  divergences: Array<{ topic: string; positions: Array<{ subtaskId: string; position: string }> }>;
+  divergences: Array<{ topic: string; positions: Array<{ subtaskId: string; position: string; /** Position of the subtask's reviewer, not of its executor. */ review?: true }> }>;
   criteria: Array<{ subtaskId: string; criterion: string; status: "met" | "unmet" | "unverified"; note: string }>;
   /** Subtasks without a complete answer. Always derived by the host. */
   gaps: Array<{ subtaskId: string; status: CoordinationResultStatus; reason: string }>;
@@ -135,5 +194,6 @@ export interface CreateCoordinationInput {
 }
 
 export interface SaveCoordinationInput { expectedRevision: number; plan: CoordinationPlan; refreshContext?: boolean }
-/** `confirmWrites` is required when the revision has write subtasks. */
-export interface ApproveCoordinationInput { revision: number; confirmExternal: true; confirmWrites?: true }
+/** `confirmWrites` is required when the revision has write subtasks, `confirmReviews` when it sends their diff to a reviewer. */
+export interface ApproveCoordinationInput { revision: number; confirmExternal: true; confirmWrites?: true; confirmReviews?: true }
+export interface DecideCoordinationInput { runId: string; subtaskId: string; diffHash: string; decision: CoordinationDecisionKind; note?: string }

@@ -619,7 +619,12 @@ function conversationSpace(value: unknown): ConversationSpace {
 /** Multi-agent plans of a conversation. Anything that may reach a provider requires the direct local UI. */
 async function routeCoordinations(coordinations: CoordinationService | undefined, request: IncomingMessage, response: ServerResponse): Promise<boolean> {
   const { pathname } = new URL(request.url ?? "/", "http://127.0.0.1");
-  const match = /^\/api\/control-room\/conversations\/([^/]+)\/coordinations(?:\/([^/]+)\/(plan|approve|cancel))?$/.exec(pathname);
+  const areaReviews = /^\/api\/control-room\/projects\/([^/]+)\/areas\/([^/]+)\/reviews$/.exec(pathname);
+  if (request.method === "GET" && areaReviews?.[1] && areaReviews[2]) {
+    json(response, 200, coordinations?.areaReviews(decodeURIComponent(areaReviews[1]), decodeURIComponent(areaReviews[2])) ?? []);
+    return true;
+  }
+  const match = /^\/api\/control-room\/conversations\/([^/]+)\/coordinations(?:\/([^/]+)\/(plan|approve|cancel|decision))?$/.exec(pathname);
   if (!match?.[1]) return false;
   if (!coordinations) throw Object.assign(new Error("Coordenação de modelos não configurada neste host local."), { statusCode: 404 });
   const conversationId = decodeURIComponent(match[1]);
@@ -631,6 +636,7 @@ async function routeCoordinations(coordinations: CoordinationService | undefined
   if (id === undefined) json(response, 202, await coordinations.create(conversationId, body, direct));
   else if (match[3] === "plan") json(response, 200, await coordinations.save(conversationId, id, body, direct));
   else if (match[3] === "approve") json(response, 202, await coordinations.approve(conversationId, id, body, direct));
+  else if (match[3] === "decision") json(response, 200, coordinations.decide(conversationId, id, body, direct));
   else json(response, 200, coordinations.cancel(conversationId, id, body.subtaskId));
   return true;
 }

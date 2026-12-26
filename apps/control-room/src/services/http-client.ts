@@ -126,6 +126,8 @@ export function createHttpControlRoomClient(baseUrl = apiBase): ControlRoomClien
     cancelCoordination(id, coordinationId, subtaskId) {
       return coordinate(id, `/${encodeURIComponent(coordinationId)}/cancel`, { subtaskId }, false);
     },
+    decideCoordination(id, coordinationId, input) { return coordinate(id, `/${encodeURIComponent(coordinationId)}/decision`, input); },
+    listAreaReviews(projectId, areaId) { return request(`${area({ projectId, areaId })}/reviews`, { cache: "no-store" }); },
     async cancelConversation(id, messageId) {
       await request<unknown>(`${conversation(id)}/cancel`, { method: "POST", body: JSON.stringify({ messageId }) });
     },

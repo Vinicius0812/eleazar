@@ -21,4 +21,9 @@
 }
 .coordination-editor .coordination-write .coordination-toggle { grid-column: 1 / -1; display: inline-flex; align-items: center; gap: 6px; }
 .coordination-editor section ul { margin: 0; padding-inline-start: 18px; font-size: var(--type-support); }
+.coordination-review { display: grid; gap: 8px; min-width: 0; padding: 10px; border: 1px solid var(--border-strong); border-radius: 12px; }
+.coordination-review :is(h5, p) { margin: 0; font-size: var(--type-support); }
+.coordination-patch { max-height: 24rem; overflow: auto; margin: 8px 0 0; font-size: var(--type-meta); white-space: pre; }
+.coordination-decision label { display: grid; gap: 4px; font-size: var(--type-meta); }
+.coordination-decision textarea { width: 100%; padding: 6px; font: inherit; color: var(--text-strong); border: 1px solid var(--border-strong); border-radius: var(--control-radius); background: var(--surface); }
 .coordination-dependencies button { margin-inline-start: auto; }

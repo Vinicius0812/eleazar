@@ -2,20 +2,22 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { AutonomySummary } from "./AutonomySummary.js";
 import { chatReferenceLabel } from "./ChatReferences.js";
+import { participantLabel, ReviewCard } from "./CoordinationReview.js";
 import { PermissionCard } from "./ExecutionSession.js";
 import type { ChatReference } from "../services/chat-reference-types.js";
 import { useProjectAreas } from "../services/project-areas.js";
 import type {
   ControlRoomClient, CoordinationParticipant, CoordinationPlan, CoordinationReport, CoordinationResult, CoordinationRun, CoordinationView,
-  CoordinationWrite, CoordinationWriteGrant, CoordinationWriteRecord, ExecutionPermission, GroupCliProviderOption, ProjectArea
+  CoordinationWrite, CoordinationWriteGrant, CoordinationWriteRecord, DecideCoordinationInput, ExecutionPermission, GroupCliProviderOption, ProjectArea
 } from "../services/contracts.js";
 import "./coordination.css";
 
 const refreshMs = 1_000;
 const maxSubtasks = 6;
 const inProgress = (item: CoordinationView) => item.status === "planning" || item.status === "running";
-const names: Record<CoordinationParticipant["provider"], string> = { claude: "Claude", codex: "Codex", antigravity: "Antigravity" };
-const participantLabel = ({ provider, model }: CoordinationParticipant) => `${names[provider]} · ${model}`;
+/** Reviewed files can change at any time, so finished reviews are checked again more slowly. */
+const reviewRefreshMs = 5_000;
+const hasReview = (item: CoordinationView) => item.runs.some((run) => run.results.some((result) => result.review?.status === "done"));
 const statusLabel: Record<CoordinationView["status"], string> = {
   planning: "Montando o plano", draft: "Aguardando sua aprovação", running: "Em execução", finished: "Encerrada"
 };
@@ -94,11 +96,12 @@ export function CoordinationPanel({ client, conversationId, projectId, areaId, v
     void load();
     return () => { generation.current += 1; };
   }, [load, version]);
+  const reviewed = items.some(hasReview);
   useEffect(() => {
-    if (!active) return;
-    const timer = setInterval(() => void load(), refreshMs);
+    if (!active && !reviewed) return;
+    const timer = setInterval(() => void load(), active ? refreshMs : reviewRefreshMs);
     return () => clearInterval(timer);
-  }, [active, load]);
+  }, [active, reviewed, load]);
   const needsOptions = items.length > 0 && !active;
   useEffect(() => {
     if (!needsOptions) return;
@@ -127,7 +130,9 @@ export function CoordinationPanel({ client, conversationId, projectId, areaId, v
     {loadError && <p className="chat-note" role="status">{loadError}</p>}
     {items.map((item) => <CoordinationCard key={item.id} item={item} providers={providers} busy={busy} client={client} projectId={projectId} areas={areas} onError={onError}
       onSave={(plan, refreshContext) => act(() => client.saveCoordinationPlan?.(conversationId, item.id, { expectedRevision: item.revision, plan, ...(refreshContext ? { refreshContext } : {}) }))}
-      onApprove={() => act(() => client.approveCoordination?.(conversationId, item.id, { revision: item.revision, confirmExternal: true, ...(item.grants?.length ? { confirmWrites: true as const } : {}) }))}
+      onApprove={() => act(() => client.approveCoordination?.(conversationId, item.id, { revision: item.revision, confirmExternal: true, ...(item.grants?.length ? { confirmWrites: true as const } : {}),
+        ...(item.plan.subtasks.some((subtask) => subtask.reviewer) ? { confirmReviews: true as const } : {}) }))}
+      onDecide={(input) => act(() => client.decideCoordination?.(conversationId, item.id, input))}
       onCancel={(subtaskId) => act(() => client.cancelCoordination?.(conversationId, item.id, subtaskId))} />)}
   </section>;
 }
@@ -135,15 +140,17 @@ export function CoordinationPanel({ client, conversationId, projectId, areaId, v
 /** What a run needs to show writes: pending permissions and the way to the Area's Git view. */
 interface WriteContext { client: ControlRoomClient; projectId: string | undefined; onError(message: string): void }
 
-function CoordinationCard({ item, providers, busy, client, projectId, areas, onError, onSave, onApprove, onCancel }: WriteContext & {
+function CoordinationCard({ item, providers, busy, client, projectId, areas, onError, onSave, onApprove, onDecide, onCancel }: WriteContext & {
   item: CoordinationView;
   providers: readonly GroupCliProviderOption[];
   areas: readonly ProjectArea[];
   busy: boolean;
   onSave(plan: CoordinationPlan, refreshContext: boolean): void;
   onApprove(): void;
+  onDecide(input: DecideCoordinationInput): void;
   onCancel(subtaskId?: string): void;
 }) {
+  const decide = inProgress(item) ? undefined : onDecide;
   const [revising, setRevising] = useState(false);
   useEffect(() => { setRevising(false); }, [item.revision, item.status]);
   const [latest, ...older] = item.runs;
@@ -161,7 +168,7 @@ function CoordinationCard({ item, providers, busy, client, projectId, areas, onE
     {item.notice && <p role="status">{item.notice}</p>}
     {item.status === "planning" && <p role="status">O coordenador está preparando um plano. Nenhuma subtarefa foi enviada.</p>}
     {(item.status === "draft" || revising) && <PlanEditor key={`${item.revision}-${item.status}`} item={item} providers={providers} areas={areas} busy={busy} onSave={onSave} onApprove={onApprove} />}
-    {showLatest && latest && <RunDetails run={latest} busy={busy} writes={writes} onCancel={onCancel} />}
+    {showLatest && latest && <RunDetails run={latest} busy={busy} writes={writes} onDecide={decide} onCancel={onCancel} />}
     {inProgress(item) && <div className="chat-card-actions">
       <small>Cancelar não desfaz o consumo de um pedido já recebido pelo provedor.</small>
       <button type="button" className="secondary" disabled={busy} onClick={() => onCancel()}>{item.status === "planning" ? "Cancelar planejamento" : "Cancelar coordenação"}</button>
@@ -169,13 +176,18 @@ function CoordinationCard({ item, providers, busy, client, projectId, areas, onE
     {item.status === "finished" && !revising && <div className="chat-card-actions">
       <button type="button" className="secondary" disabled={busy} onClick={() => setRevising(true)}>Preparar nova revisão</button>
     </div>}
-    {previous.map((run) => <details key={run.id}><summary>Execução da revisão {run.revision}: {runLabel[run.status]}</summary><RunDetails run={run} busy={busy} writes={writes} /></details>)}
+    {previous.map((run) => <details key={run.id}><summary>Execução da revisão {run.revision}: {runLabel[run.status]}</summary><RunDetails run={run} busy={busy} writes={writes} onDecide={decide} /></details>)}
   </article>;
 }
 
 type DraftWrite = Omit<CoordinationWrite, "paths"> & { paths: string };
-type DraftSubtask = Omit<CoordinationPlan["subtasks"][number], "criteria" | "participant" | "write"> & { criteria: string; participant: CoordinationParticipant | null; write: DraftWrite | null };
-const toDraft = (plan: CoordinationPlan): DraftSubtask[] => plan.subtasks.map(({ write, ...item }) => ({ ...item, criteria: item.criteria.join("\n"),
+type DraftSubtask = Omit<CoordinationPlan["subtasks"][number], "criteria" | "participant" | "write" | "reviewer"> & {
+  criteria: string; participant: CoordinationParticipant | null; write: DraftWrite | null;
+  /** null: no review. "choose": review requested, model still missing. */
+  reviewer: CoordinationParticipant | "choose" | null;
+};
+const same = (left: CoordinationParticipant | null, right: CoordinationParticipant | null) => left?.provider === right?.provider && left?.model === right?.model;
+const toDraft = (plan: CoordinationPlan): DraftSubtask[] => plan.subtasks.map(({ write, reviewer, ...item }) => ({ ...item, reviewer: reviewer ?? null, criteria: item.criteria.join("\n"),
   write: write ? { ...write, paths: write.paths.join("\n") } : null }));
 const linesOf = (text: string) => text.split("\n").map((line) => line.trim()).filter(Boolean);
 
@@ -196,6 +208,20 @@ function WriteOptions({ number, value, areas, onChange }: { number: number; valu
       <label>Arquivos ou pastas, um por linha<textarea aria-label={`Caminhos de escrita da subtarefa ${number}`} rows={2} value={value.paths} placeholder={"componentes\nindex.ts"}
         onChange={(event) => onChange({ ...value, paths: event.target.value })} /><small>Relativos à Área, até 20. Use . para a Área inteira.</small></label>
     </>}
+  </div>;
+}
+
+/** Opt-in review of a write subtask. The executor's own model is not offered. */
+function ReviewOptions({ number, subtask, providers, onChange }: {
+  number: number; subtask: DraftSubtask; providers: readonly GroupCliProviderOption[]; onChange(next: DraftSubtask["reviewer"]): void;
+}) {
+  const { reviewer, participant } = subtask;
+  const others = providers.map((provider) => ({ ...provider, models: (provider.models ?? []).filter((model) => !same({ provider: provider.id, model: model.id }, participant)) }));
+  return <div role="group" aria-label={`Revisão da subtarefa ${number}`} className="coordination-write">
+    <label className="coordination-toggle"><input type="checkbox" aria-label={`Revisar o diff da subtarefa ${number} com outro modelo`} checked={reviewer !== null}
+      onChange={(event) => onChange(event.target.checked ? "choose" : null)} /> Revisar o diff com outro modelo</label>
+    {reviewer !== null && <label>Revisor<ParticipantSelect label={`Revisor da subtarefa ${number}`} value={reviewer === "choose" ? null : reviewer} providers={others}
+      onChange={(next) => onChange(next ?? "choose")} /><small>Recebe somente o diff desta subtarefa e o relato de testes, sem ferramentas.</small></label>}
   </div>;
 }
 
@@ -224,27 +250,31 @@ function PlanEditor({ item, providers, areas, busy, onSave, onApprove }: {
   const [dirty, setDirty] = useState(false);
   const [consent, setConsent] = useState(false);
   const [writeConsent, setWriteConsent] = useState(false);
+  const [reviewConsent, setReviewConsent] = useState(false);
+  const reviews = item.plan.subtasks.flatMap((subtask) => subtask.reviewer ? [{ title: subtask.title, reviewer: subtask.reviewer }] : []);
   const grants = item.grants ?? [];
   const writes = subtasks.some((subtask) => subtask.write);
   const isEligible = (value: CoordinationParticipant | null) => Boolean(value) &&
     eligibleProviders(providers).some((provider) => provider.id === value!.provider && provider.models?.some((model) => model.id === value!.model));
-  const eligible = isEligible(coordinator) && subtasks.every((subtask) => isEligible(subtask.participant));
+  const eligible = isEligible(coordinator) && subtasks.every((subtask) => isEligible(subtask.participant) &&
+    (!subtask.write || subtask.reviewer === null || (subtask.reviewer !== "choose" && isEligible(subtask.reviewer) && !same(subtask.reviewer, subtask.participant))));
   const complete = subtasks.every((subtask) => subtask.title.trim() && subtask.objective.trim() && subtask.scope.trim() && linesOf(subtask.criteria).length
     && (!subtask.write || (subtask.write.areaId && linesOf(subtask.write.paths).length)));
-  const touch = () => { setDirty(true); setConsent(false); setWriteConsent(false); };
+  const touch = () => { setDirty(true); setConsent(false); setWriteConsent(false); setReviewConsent(false); };
   const change = (next: DraftSubtask[]) => { setSubtasks(next); touch(); };
   const update = (id: string, patch: Partial<DraftSubtask>) => change(subtasks.map((subtask) => subtask.id === id ? { ...subtask, ...patch } : subtask));
   const recipients = [...new Set([...subtasks.map((subtask) => subtask.participant), coordinator].filter((value) => value !== null).map(participantLabel))];
 
   function save(refreshContext: boolean) {
     if (!coordinator) return;
-    onSave({ coordinator, subtasks: subtasks.flatMap(({ write, participant, ...subtask }) => participant
-      ? [{ ...subtask, criteria: linesOf(subtask.criteria), participant, ...(write ? { write: { ...write, paths: linesOf(write.paths) } } : {}) }] : []) }, refreshContext);
+    onSave({ coordinator, subtasks: subtasks.flatMap(({ write, reviewer, participant, ...subtask }) => participant
+      ? [{ ...subtask, criteria: linesOf(subtask.criteria), participant, ...(write ? { write: { ...write, paths: linesOf(write.paths) } } : {}),
+        ...(write && reviewer !== null && reviewer !== "choose" ? { reviewer } : {}) }] : []) }, refreshContext);
   }
   function add() {
     let number = subtasks.length + 1;
     while (subtasks.some((subtask) => subtask.id === `s${number}`)) number += 1;
-    change([...subtasks, { id: `s${number}`, title: "", objective: "", scope: "", criteria: "", dependsOn: [], participant: coordinator, write: null }]);
+    change([...subtasks, { id: `s${number}`, title: "", objective: "", scope: "", criteria: "", dependsOn: [], participant: coordinator, write: null, reviewer: null }]);
   }
   function remove(id: string) {
     change(subtasks.filter((subtask) => subtask.id !== id).map((subtask) => ({ ...subtask, dependsOn: subtask.dependsOn.filter((value) => value !== id) })));
@@ -264,7 +294,8 @@ function PlanEditor({ item, providers, areas, busy, onSave, onApprove }: {
         <label>Objetivo<textarea aria-label={`Objetivo da subtarefa ${number}`} rows={2} maxLength={2000} value={subtask.objective} onChange={(event) => update(subtask.id, { objective: event.target.value })} /></label>
         <label>Escopo<textarea aria-label={`Escopo da subtarefa ${number}`} rows={2} maxLength={2000} value={subtask.scope} onChange={(event) => update(subtask.id, { scope: event.target.value })} /></label>
         <label>Critérios, um por linha (até 8)<textarea aria-label={`Critérios da subtarefa ${number}`} rows={2} value={subtask.criteria} onChange={(event) => update(subtask.id, { criteria: event.target.value })} /></label>
-        <WriteOptions number={number} value={subtask.write} areas={areas} onChange={(write) => update(subtask.id, { write })} />
+        <WriteOptions number={number} value={subtask.write} areas={areas} onChange={(write) => update(subtask.id, write ? { write } : { write, reviewer: null })} />
+        {subtask.write && <ReviewOptions number={number} subtask={subtask} providers={providers} onChange={(reviewer) => update(subtask.id, { reviewer })} />}
         {subtasks.length > 1 && <div role="group" aria-label={`Dependências da subtarefa ${number}`} className="coordination-dependencies"><span>Depende de</span>
           {subtasks.filter((other) => other.id !== subtask.id).map((other) => <label key={other.id}><input type="checkbox" checked={subtask.dependsOn.includes(other.id)}
             onChange={(event) => update(subtask.id, { dependsOn: event.target.checked ? [...subtask.dependsOn, other.id] : subtask.dependsOn.filter((id) => id !== other.id) })} /> {other.title || other.id}</label>)}
@@ -272,7 +303,7 @@ function PlanEditor({ item, providers, areas, busy, onSave, onApprove }: {
         </div>}
       </fieldset></li>;
     })}</ol>
-    {!eligible && <p role="status">Selecione participantes disponíveis em todas as subtarefas. Somente modelos com sessão de texto isolada são elegíveis.</p>}
+    {!eligible && <p role="status">Selecione participantes disponíveis em todas as subtarefas. O revisor deve ser diferente do executor. Somente modelos com sessão de texto isolada são elegíveis.</p>}
     <div className="chat-card-actions">
       {subtasks.length < maxSubtasks && <button type="button" className="text-button" disabled={busy} onClick={add}>Adicionar subtarefa</button>}
       {(item.references.length > 0 || writes) && <button type="button" className="text-button" disabled={busy || !eligible || !complete} onClick={() => save(true)}>{writes ? "Atualizar contexto e escopos e salvar" : "Atualizar contexto e salvar"}</button>}
@@ -284,9 +315,13 @@ function PlanEditor({ item, providers, areas, busy, onSave, onApprove }: {
         a revisão {item.revision} e o envio do pedido, do contexto autorizado e das respostas das dependências para {recipients.join(", ")}. As respostas também vão ao coordenador. Pode haver consumo das assinaturas.</label>
       {grants.length > 0 && <label className="chat-area-context"><input type="checkbox" checked={writeConsent} disabled={busy || dirty || !eligible} onChange={(event) => setWriteConsent(event.target.checked)} /> Autorizo
         a escrita somente nos escopos acima, com as políticas apresentadas. As edições são feitas direto na pasta da Área, sem worktree, mesmo que o projeto use uma por tarefa. Nada é publicado.</label>}
+      {reviews.length > 0 && !dirty && <section aria-label="Revisões desta revisão do plano"><h3>Envio de diff para revisão</h3>
+        <ul>{reviews.map(({ title, reviewer }, index) => <li key={index}><strong>{title}</strong>: {participantLabel(reviewer)}</li>)}</ul></section>}
+      {reviews.length > 0 && <label className="chat-area-context"><input type="checkbox" checked={reviewConsent} disabled={busy || dirty || !eligible} onChange={(event) => setReviewConsent(event.target.checked)} /> Autorizo
+        o envio do diff da Área produzido por essas subtarefas aos revisores acima, com até três linhas vizinhas de cada mudança e o relato de testes do executor. O parecer também vai ao coordenador. Arquivos bloqueados ou com aparência de segredo não são enviados.</label>}
       <div className="chat-card-actions">
         <small>{dirty ? "Salve a nova revisão antes de aprovar." : "Nenhuma subtarefa é enviada antes desta aprovação."}</small>
-        <button type="button" className="primary" disabled={busy || dirty || !consent || (grants.length > 0 && !writeConsent) || !eligible} onClick={onApprove}>Aprovar revisão {item.revision} e executar</button>
+        <button type="button" className="primary" disabled={busy || dirty || !consent || (grants.length > 0 && !writeConsent) || (reviews.length > 0 && !reviewConsent) || !eligible} onClick={onApprove}>Aprovar revisão {item.revision} e executar</button>
       </div>
     </>}
   </div>;
@@ -332,7 +367,8 @@ function WriteDetails({ record, live, client, projectId, onError }: WriteContext
   </section>;
 }
 
-function RunDetails({ run, busy, writes, onCancel }: { run: CoordinationRun; busy: boolean; writes: WriteContext; onCancel?: (subtaskId: string) => void }) {
+function RunDetails({ run, busy, writes, onDecide, onCancel }: { run: CoordinationRun; busy: boolean; writes: WriteContext;
+  onDecide?: ((input: DecideCoordinationInput) => void) | undefined; onCancel?: (subtaskId: string) => void }) {
   const subtaskOf = (id: string) => run.plan.subtasks.find((subtask) => subtask.id === id);
   const author = (id: string) => {
     const subtask = subtaskOf(id);
@@ -340,6 +376,14 @@ function RunDetails({ run, busy, writes, onCancel }: { run: CoordinationRun; bus
   };
   const done = run.results.filter((result) => result.status === "done").length;
   const { report } = run;
+  const reviews = run.results.flatMap(({ subtaskId, review }) => {
+    const subtask = subtaskOf(subtaskId);
+    return review && subtask ? [{ subtask, review }] : [];
+  });
+  const reviewer = (id: string) => {
+    const found = reviews.find(({ subtask }) => subtask.id === id);
+    return found ? `Revisor de ${found.subtask.title} (${participantLabel(found.review.reviewer)})` : id;
+  };
   return <div className="coordination-run">
     <p role="status">{done} de {run.results.length} subtarefas concluídas{run.status === "consolidating" ? ". O coordenador está consolidando as respostas." : "."}</p>
     {report && <section aria-label="Consolidação">
@@ -348,13 +392,19 @@ function RunDetails({ run, busy, writes, onCancel }: { run: CoordinationRun; bus
       <p className="task-request-text">{report.summary}</p>
       <h4>Divergências</h4>
       {report.divergences.length ? <ul>{report.divergences.map((item, index) => <li key={index}><strong>{item.topic}</strong>
-        <ul>{item.positions.map((entry, position) => <li key={position}>{author(entry.subtaskId)}: {entry.position}</li>)}</ul></li>)}</ul>
+        <ul>{item.positions.map((entry, position) => <li key={position}>{entry.review ? reviewer(entry.subtaskId) : author(entry.subtaskId)}: {entry.position}</li>)}</ul></li>)}</ul>
         : <p>{report.source === "model" ? "O coordenador não apontou divergências." : "As respostas não foram comparadas."}</p>}
       <h4>Critérios</h4>
       <ul>{report.criteria.map((item, index) => <li key={index}><strong>{criterionLabel[item.status]}:</strong> {item.criterion} <small>{author(item.subtaskId)}{item.note && `. ${item.note}`}</small></li>)}</ul>
       {report.source === "model" && <p>A avaliação dos critérios é do coordenador e se baseia somente nos textos recebidos.</p>}
       {report.gaps.length > 0 && <><h4>Sem resposta completa</h4><ul>{report.gaps.map((gap) =>
         <li key={gap.subtaskId}><strong>{resultLabel[gap.status]}:</strong> {author(gap.subtaskId)}. {gap.reason}</li>)}</ul></>}
+    </section>}
+    {reviews.length > 0 && <section aria-label="Revisão cruzada">
+      <h3>Revisão cruzada</h3>
+      {reviews.map(({ subtask, review }) => <ReviewCard key={subtask.id} title={subtask.title} executor={subtask.participant} review={review} busy={busy}
+        onDecide={onDecide && ((input) => onDecide({ runId: run.id, subtaskId: subtask.id, ...input }))}
+        onCancel={onCancel && run.status === "running" ? () => onCancel(subtask.id) : undefined} />)}
     </section>}
     {run.results.map((result) => {
       const subtask = subtaskOf(result.subtaskId);

@@ -189,8 +189,9 @@ export interface GroupChatOptions {
   cli?: { state: "available" | "blocked"; providers: ReadonlyArray<GroupCliProviderOption> };
 }
 export type {
-  ApproveCoordinationInput, CoordinationParticipant, CoordinationPlan, CoordinationReport, CoordinationResult, CoordinationRun, CoordinationSubtask,
-  CoordinationView, CoordinationWrite, CoordinationWriteGrant, CoordinationWriteRecord, CreateCoordinationInput, SaveCoordinationInput
+  ApproveCoordinationInput, CoordinationAreaReview, CoordinationDecisionKind, CoordinationParticipant, CoordinationPlan, CoordinationReport, CoordinationResult, CoordinationReview,
+  CoordinationRun, CoordinationSeverity, CoordinationSubtask, CoordinationView, CoordinationWrite, CoordinationWriteGrant, CoordinationWriteRecord, CreateCoordinationInput,
+  DecideCoordinationInput, SaveCoordinationInput
 } from "../../../../src/core/coordination-types.js";
 export interface ConversationDetail { conversation: Conversation; messages: ConversationMessage[]; active: boolean; lastEventId: string | null; }
 export interface ConversationEvent { conversationId: string; sequence: number; id: string; kind: "message" | "chunk" | "updated"; payload: { message?: ConversationMessage; messageId?: string; text?: string }; createdAt: string; }
@@ -229,6 +230,9 @@ export interface ControlRoomClient {
   /** Runs exactly the approved revision. Repeating the call never sends it twice. */
   approveCoordination?(conversationId: string, id: string, input: import("../../../../src/core/coordination-types.js").ApproveCoordinationInput): Promise<import("../../../../src/core/coordination-types.js").CoordinationView>;
   cancelCoordination?(conversationId: string, id: string, subtaskId?: string): Promise<import("../../../../src/core/coordination-types.js").CoordinationView>;
+  /** Records the operator's decision about one reviewed diff. It never publishes. */
+  decideCoordination?(conversationId: string, id: string, input: import("../../../../src/core/coordination-types.js").DecideCoordinationInput): Promise<import("../../../../src/core/coordination-types.js").CoordinationView>;
+  listAreaReviews?(projectId: string, areaId: string): Promise<import("../../../../src/core/coordination-types.js").CoordinationAreaReview[]>;
   cancelConversation(conversationId: string, messageId?: string): Promise<void>;
   deleteConversation(conversationId: string): Promise<void>;
   /** Sends the request behind a redirect card to the coordinator, with the conversation as context. */

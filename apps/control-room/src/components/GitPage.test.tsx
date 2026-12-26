@@ -104,11 +104,15 @@ it("opens an Area directly, scopes commit requests and reveals the branch PR on 
     getProjectChanges: vi.fn(async () => ({ root: { branch: "feature" }, warnings: [], changes: [{ path: "index.ts", previousPath: null, kind: "modified", additions: 1, deletions: 0 }] })),
     previewProjectGit: vi.fn(async () => ({ ...commit, files: ["index.ts"] })),
     confirmProjectGit: vi.fn(async () => ({ result: "Feito" })),
+    listAreaReviews: vi.fn(async () => [{ conversationId: "c1", coordinationId: "k1", runId: "r1", subtaskId: "s1", title: "Validação", executor: { provider: "claude", model: "a" },
+      review: { reviewer: { provider: "claude", model: "b" }, status: "done", state: "stale", files: [{ path: "index.ts", kind: "modified", before: "x", after: "y" }], excluded: [], decisions: [], opinion: null } }]),
     getProjectAreaPullRequest: vi.fn(async () => ({ branch: "feature", pullRequest: { number: 42, url: "https://example.com/pull/42", state: "open", isDraft: false } })),
   } as unknown as ControlRoomClient;
   render(<GitPage client={api} projects={[project]} revision={0} />);
   expect(await screen.findByText(/caminhos relativos a/)).toHaveTextContent("apps/ui");
   await waitFor(() => expect(api.getProjectChanges).toHaveBeenCalledWith("p", "d", "a1"));
+  expect(await screen.findByText("Validação: obsoleto")).toBeInTheDocument();
+  expect(api.listAreaReviews).toHaveBeenCalledWith("p", "a1");
   await user.click(await screen.findByRole("checkbox", { name: "Selecionar index.ts" }));
   await user.click(screen.getByRole("button", { name: "Commit" }));
   await user.type(screen.getByLabelText("Título"), "Atualiza interface");

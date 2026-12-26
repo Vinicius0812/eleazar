@@ -27,6 +27,10 @@
 .git-actions fieldset { border: none; min-width: 0; padding: 0; margin: 0; }
 .git-actions p, .git-actions li { padding: 0; border: none; }
 .git-actions .permission-options { flex-wrap: wrap; }
+.git-reviews { display: grid; gap: 10px; padding: 16px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; font-size: var(--type-support); }
+.git-reviews :is(h2, p, ul) { margin: 0; }
+.git-reviews h2 { font-size: var(--type-heading-sm); }
+.git-reviews summary { cursor: pointer; font-weight: 600; }
 .git-review { background: var(--surface-subtle); border-radius: 10px; }
 .git-review ul, .git-review pre, .git-review h3 { margin: 0; }
 .git-review ul { max-height: 14rem; overflow: auto; padding-inline-start: 20px; }

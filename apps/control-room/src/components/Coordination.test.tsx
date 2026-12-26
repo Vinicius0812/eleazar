@@ -1,10 +1,10 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import { ChatPage } from "./ChatPage.js";
 import { CoordinationPanel } from "./Coordination.js";
 import { chooseOption } from "../test-utils/chooseOption.js";
-import type { ControlRoomClient, Conversation, CoordinationView, Project } from "../services/contracts.js";
+import type { ControlRoomClient, Conversation, CoordinationReview, CoordinationView, Project } from "../services/contracts.js";
 
 const at = "2026-12-24T12:00:00.000Z";
 const project: Project = { id: "p1", name: "Eleazar", path: "C:/dev/eleazar", isolation: "worktree", createdAt: at,
@@ -116,6 +116,53 @@ it("adds writing by choice and approves only the scopes the host resolved", asyn
   await user.click(screen.getByRole("checkbox", { name: /Autorizo a escrita/ }));
   await user.click(approve);
   await waitFor(() => expect(approveCoordination).toHaveBeenCalledExactlyOnceWith("c1", "k1", { revision: 3, confirmExternal: true, confirmWrites: true }));
+});
+
+const grant = { subtaskId: "s1", areaId: "a1", areaName: "Interface", directoryId: "base", folder: "apps/ui", paths: ["src"], editPolicy: "scope" as const, policy: null, fileCount: 7, identity: "i", state: "s" };
+
+it("offers only another model as reviewer and asks for its own consent", async () => {
+  const withWrite: CoordinationView = { ...draft, grants: [grant], plan: { ...draft.plan, subtasks: [{ ...draft.plan.subtasks[0]!, write }, draft.plan.subtasks[1]!] } };
+  const saveCoordinationPlan = vi.fn(async (_conversation: string, _id: string, input: { plan: CoordinationView["plan"] }): Promise<CoordinationView> => ({ ...withWrite, revision: 3, plan: input.plan }));
+  const approveCoordination = vi.fn(async (..._input: unknown[]) => finished);
+  const client = { listCoordinations: vi.fn(async () => [withWrite]), getGroupChatOptions: vi.fn(async () => groupOptions), listProjectAreas: vi.fn(async () => [area]),
+    saveCoordinationPlan, approveCoordination } as unknown as ControlRoomClient;
+  render(<CoordinationPanel client={client} conversationId="c1" projectId="p1" version={0} onError={() => {}} />);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("checkbox", { name: "Revisar o diff da subtarefa 1 com outro modelo" }));
+  const reviewer = screen.getByRole("combobox", { name: "Revisor da subtarefa 1" });
+  const save = screen.getByRole("button", { name: "Salvar nova revisão" });
+  expect(save).toBeDisabled();
+  await waitFor(() => expect(within(reviewer).getAllByRole("option").map((option) => option.textContent)).toEqual(["Selecione um modelo", "Claude · Sonnet"]));
+  await user.selectOptions(reviewer, "Claude · Sonnet");
+  await user.click(save);
+  await waitFor(() => expect(saveCoordinationPlan.mock.calls[0]![2].plan.subtasks[0]).toMatchObject({ participant: haiku, write, reviewer: sonnet }));
+  const approve = await screen.findByRole("button", { name: "Aprovar revisão 3 e executar" });
+  await user.click(screen.getByRole("checkbox", { name: /Aprovo a revisão 3/ }));
+  await user.click(screen.getByRole("checkbox", { name: /Autorizo a escrita/ }));
+  expect(approve).toBeDisabled();
+  await user.click(screen.getByRole("checkbox", { name: /Autorizo o envio do diff/ }));
+  await user.click(approve);
+  await waitFor(() => expect(approveCoordination).toHaveBeenCalledExactlyOnceWith("c1", "k1", { revision: 3, confirmExternal: true, confirmWrites: true, confirmReviews: true }));
+});
+
+it("shows the opinion and binds the decision to the reviewed diff, unless it is stale", async () => {
+  const review: CoordinationReview = { reviewer: sonnet, status: "done", error: null, startedAt: at, finishedAt: at, state: "current", diffHash: "hash-do-diff", patch: "+novo",
+    files: [{ path: "src/a.ts", kind: "modified", before: "antes", after: "depois" }], excluded: [{ path: "src/b.bin", reason: "Binário." }], tests: { source: "none", text: "" }, decisions: [],
+    opinion: { verdict: "changes_requested", summary: "Falta validar", findings: [{ severity: "blocker", path: "src/a.ts", line: 4, message: "Valide a entrada" }],
+      divergences: [{ topic: "Escopo", expected: "Validar", found: "Só grava" }], tests: { status: "unverified", note: "" } } };
+  const view = (state: "current" | "stale"): CoordinationView => ({ ...finished, runs: [{ ...finished.runs[0]!, results: [{ ...finished.runs[0]!.results[0]!, review: { ...review, state } }, finished.runs[0]!.results[1]!] }] });
+  const decideCoordination = vi.fn(async (..._input: unknown[]) => view("stale"));
+  const client = { listCoordinations: vi.fn(async () => [view("current")]), getGroupChatOptions: vi.fn(async () => groupOptions), decideCoordination } as unknown as ControlRoomClient;
+  render(<CoordinationPanel client={client} conversationId="c1" version={0} onError={() => {}} />);
+  const card = await screen.findByRole("article", { name: "Parecer de Riscos" });
+  expect(card).toHaveTextContent("Executor: Claude · haiku. Revisor: Claude · sonnet.");
+  for (const text of ["Bloqueio:", "Valide a entrada", "src/a.ts:4", "src/b.bin", "Só grava", "Nenhum teste foi executado"]) expect(card).toHaveTextContent(text);
+  const user = userEvent.setup();
+  await user.type(within(card).getByRole("textbox", { name: /Observação da decisão/ }), "Corrigir");
+  await user.click(within(card).getByRole("button", { name: "Solicitar alterações" }));
+  expect(decideCoordination).toHaveBeenCalledExactlyOnceWith("c1", "k1", { runId: "r1", subtaskId: "s1", diffHash: "hash-do-diff", decision: "changes_requested", note: "Corrigir" });
+  expect(await screen.findByText("Parecer obsoleto.")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Aceitar diff" })).toBeNull();
 });
 
 it("shows files, conflicts and the Git view, and answers a pending write", async () => {

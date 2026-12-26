@@ -992,6 +992,12 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
   listCoordinationRuns(coordinationId: string): CoordinationRun[] {
     return this.#documents("SELECT data_json FROM coordination_runs WHERE coordination_id = ? ORDER BY revision DESC", coordinationId);
   }
+  listAreaCoordinationRuns(areaId: string): Array<{ conversationId: string; run: CoordinationRun }> {
+    const rows = this.#db.prepare(`SELECT r.data_json, c.conversation_id FROM coordination_runs r JOIN coordinations c ON c.id = r.coordination_id
+      WHERE EXISTS (SELECT 1 FROM json_each(r.data_json, '$.grants') g WHERE json_extract(g.value, '$.areaId') = ?)
+      ORDER BY r.rowid DESC LIMIT 20`).all(areaId) as Array<{ data_json: string; conversation_id: string }>;
+    return rows.map((row) => ({ conversationId: row.conversation_id, run: JSON.parse(row.data_json) as CoordinationRun }));
+  }
   #documents<T>(sql: string, ...values: string[]): T[] {
     return (this.#db.prepare(sql).all(...values) as Array<{ data_json: string }>).map((row) => JSON.parse(row.data_json) as T);
   }

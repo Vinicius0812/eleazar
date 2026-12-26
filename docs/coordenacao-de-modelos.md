@@ -35,6 +35,32 @@ Limites:
 - Só provedores com execução restrita por Área podem escrever. Hoje, isso limita a escrita ao Claude, com Read, Edit e Write.
 - Depois de reiniciar o Eleazar, a escrita não é retomada. A lista de arquivos de uma subtarefa interrompida pode estar incompleta.
 
+## Revisão por outro modelo
+
+1. Em uma subtarefa que edita arquivos, marque **Revisar o diff com outro modelo** e escolha o revisor. Provedor ou modelo precisa ser diferente do executor. O modelo coordenador nunca marca essa opção.
+2. Salve a revisão do plano. Na aprovação, confirme em separado o envio do diff da Área aos revisores apresentados. Mudar o revisor cria outra revisão e exige nova aprovação.
+3. Quando a escrita termina sem falhas nem conflitos, o revisor recebe o diff em uma sessão ACP de texto, sem ferramentas.
+4. Em **Revisão cruzada**, leia o parecer e registre a decisão: aceitar, solicitar alterações ou recusar. A decisão só fica registrada. Ela não desfaz, corrige nem publica arquivos.
+
+O revisor recebe a descrição da subtarefa, o diff com até três linhas vizinhas de cada mudança e as linhas da resposta do executor que falam de testes. Ele não recebe o pedido original, o contexto selecionado nem as outras respostas. O parecer também vai ao coordenador, que pode apontar divergências entre executor e revisor.
+
+O que entra no diff:
+
+- Cada arquivo é comparado com o conteúdo que tinha logo antes da primeira escrita autorizada da subtarefa. Mudanças anteriores, suas ou de outra subtarefa, não aparecem como alterações, mas podem aparecer nas linhas vizinhas.
+- Ficam de fora os arquivos que a política não permite ler sem perguntar, binários, acima de 512 KB, sem UTF-8 e com nome ou conteúdo que pareça segredo. O painel lista o motivo, e o revisor sabe apenas quantos foram.
+- Nada é enviado se a escrita falhou, se houve conflito, se a política mudou, se o agente não confirmou o fim de uma escrita ou se o diff passa de 64 KB.
+
+O parecer mostra as versões revisadas de cada arquivo. Ele fica **obsoleto** quando o conteúdo de um deles muda, por qualquer programa, e deixa de aceitar decisões. A Central Git da Área mostra o mesmo estado. Um commit não muda o conteúdo, então não torna o parecer obsoleto. Se o arquivo voltar ao conteúdo revisado, o parecer volta a valer.
+
+Limites da revisão:
+
+- O Eleazar não executa testes. A evidência é o relato do executor e aparece como não verificada.
+- A detecção de segredos usa padrões conhecidos. Ela pode deixar passar um segredo ou excluir um arquivo comum.
+- A janela entre a autorização e a gravação, descrita acima, também vale para a autoria do diff.
+- O diff enviado e o parecer ficam no SQLite local e entram no backup.
+- Uma revisão bloqueada, cancelada ou com falha não muda o resultado da subtarefa, e a execução termina com ressalvas. Depois de reiniciar o Eleazar, ela não é reenviada.
+- As subtarefas dependentes não esperam o parecer.
+
 ## Garantias e limites
 
 - O contexto inclui o pedido e o conteúdo dos arquivos selecionados, até 32 KB no total. Pastas são enviadas apenas como caminho. O histórico da conversa fica de fora. Arquivos ocultos, credenciais conhecidas pelo nome e caminhos bloqueados pela política são recusados.
