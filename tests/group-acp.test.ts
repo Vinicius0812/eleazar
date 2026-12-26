@@ -41,9 +41,10 @@ it("confirma o modelo na sessão nova, recusa permissão e transmite somente os 
   expect(open).toHaveBeenCalledTimes(1);
   expect(before.map(item => item.available)).toEqual([true, false, false]);
   expect(other[0]?.models?.map(item => item.id)).toEqual(["sonnet", "opus", "haiku"]);
-  const turn = input();
+  const turn = { ...input(), onUsage: vi.fn() };
   await group.respond(turn);
   expect(turn.onText.mock.calls.flat()).toEqual(["Claude partial ", "denied"]);
+  expect(turn.onUsage.mock.calls).toEqual([[{ input: 12, output: 3, cacheRead: 2, total: 15 }]]);
   await expect(group.respond({ ...turn, model: "unknown" })).rejects.toThrow("ACP");
   expect(open).toHaveBeenCalledTimes(3);
   const dirs = open.mock.calls.map(([cwd]) => cwd);

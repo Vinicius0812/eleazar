@@ -73,10 +73,36 @@ Abra **Orquestração** no menu para acompanhar as coordenações de todas as co
 
 Limites do painel:
 
-- O consumo aparece por participante e só com números informados pelo provedor. Hoje, isso ocorre nas subtarefas de escrita. Respostas em texto, pareceres, planejamento e consolidação não informam consumo, e nada é estimado.
+- O consumo de cada coordenação aparece por participante, cobre só as subtarefas e usa apenas números informados pelo provedor. Pareceres, planejamento e consolidação entram em [Execuções e consumo](#execuções-e-consumo).
 - O painel atualiza a cada 2 segundos enquanto há algo em andamento e a cada 15 segundos nos outros casos. Com a janela oculta, a atualização para.
 - São exibidas até 100 coordenações ativas e 100 encerradas por filtro.
 - O índice traz só a primeira linha do pedido, de até 60 caracteres. Respostas, achados do parecer, motivo de falhas e diffs ficam na conversa. As permissões pendentes mostram os caminhos pedidos pelo agente.
+
+## Execuções e consumo
+
+Em **Orquestração → Execuções e consumo**, consulte as execuções de tarefas e de coordenações: subtarefas de escrita e de texto, planejamento, revisão e consolidação.
+
+1. Combine período, projeto, Área, provedor e modelo. O período inicial é **Últimos 7 dias**, que são as 168 horas anteriores à consulta e consideram o início da execução.
+2. Escolha um total, como **Com falha** ou **Tokens de saída**, para listar as execuções que o compõem.
+3. Abra a rodada ou a conversa de origem para ver os detalhes.
+
+Como ler os números:
+
+- Cada nova tentativa ou mensagem de uma tarefa é uma execução, porque consome de novo. Repetir uma aprovação ou reiniciar o Eleazar não cria outra. Uma subtarefa de escrita é contada só pela rodada da tarefa dela.
+- **Cobertura** é a parte das execuções iniciadas e encerradas que informou consumo. Execuções em andamento ou encerradas sem iniciar ficam fora dessa conta e aparecem ao lado.
+- **Zero** foi informado pelo provedor. **Indisponível** quer dizer que ele não informou. Cada campo de tokens mostra quantas execuções o informaram, e nenhum é calculado a partir dos outros.
+- **Interrompida** é a execução que o Eleazar encerrou ao reiniciar. Ela não entra nas falhas e fica sem duração, porque o fim real é desconhecido.
+- Um planejamento, um parecer ou uma consolidação com resposta inutilizável conta como falha, com o consumo informado.
+
+Limites:
+
+- O filtro de Área é exato. Escritas e pareceres pertencem à Área editada; os outros turnos, à Área da conversa.
+- Coordenações anteriores a esta versão aparecem sem consumo nos turnos de texto. Os planejamentos delas não aparecem, porque não eram registrados, e a consolidação não tem duração.
+- Um cancelamento costuma impedir o provedor de informar o consumo, mesmo que ele tenha ocorrido.
+- Excluir uma tarefa ou conversa remove as execuções dela do histórico. As escritas de uma conversa excluída continuam, porque pertencem às tarefas.
+- Mensagens do chat, chat em grupo, sugestões do editor e de commit não entram. O orçamento diário em Provedores continua considerando só as rodadas de tarefas.
+- A lista mostra até 1.000 execuções por consulta, e os totais incluem todas. A consulta não se atualiza sozinha: mude um filtro ou use **Atualizar**.
+- Custos não são estimados. Pedidos, respostas, motivos de falha e diffs não fazem parte do histórico; os títulos de tarefas e subtarefas aparecem.
 
 ## Memória revisável
 

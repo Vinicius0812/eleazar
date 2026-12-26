@@ -5,6 +5,7 @@ import type {
 } from "../services/contracts.js";
 
 const names: Record<CoordinationParticipant["provider"], string> = { claude: "Claude", codex: "Codex", antigravity: "Antigravity" };
+export const providerLabel = (provider: string) => (names as Record<string, string>)[provider] ?? provider;
 export const participantLabel = ({ provider, model }: CoordinationParticipant) => `${names[provider]} · ${model}`;
 export const statusLabel: Record<CoordinationReview["status"], string> = {
   pending: "Aguardando a escrita", running: "Revisando", done: "Parecer recebido", blocked: "Bloqueada", failed: "Falhou", cancelled: "Cancelada", interrupted: "Interrompida"

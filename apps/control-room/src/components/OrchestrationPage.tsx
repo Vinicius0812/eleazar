@@ -5,6 +5,7 @@ import { decisionLabel, participantLabel, statusLabel as reviewStatusLabel, verd
 import { PermissionCard } from "./ExecutionSession.js";
 import { gitHash } from "./GitPage.js";
 import { Select } from "./Select.js";
+import { hostReadError, usageFields, UsageHistory } from "./UsageHistory.js";
 import { useProjectAreas } from "../services/project-areas.js";
 import type { ControlRoomClient, CoordinationIndex, CoordinationRunSummary, CoordinationStep, CoordinationSummary, Project, TokenUsage } from "../services/contracts.js";
 import "./orchestration.css";
@@ -15,37 +16,43 @@ const idleMs = 15_000;
 const pageSize = 20;
 const maxItems = 100;
 
-export function orchestrationRoute(hash: string) {
+interface OrchestrationLocation { projectId: string; areaId: string; /** Absent for the coordinations. */ view?: "usage" }
+export function orchestrationRoute(hash: string): OrchestrationLocation {
   const query = new URLSearchParams(hash.split("?")[1]);
   const projectId = query.get("project") ?? "";
-  return { projectId, areaId: projectId ? query.get("area") ?? "" : "" };
+  return { projectId, areaId: projectId ? query.get("area") ?? "" : "", ...(query.get("view") === "usage" ? { view: "usage" as const } : {}) };
 }
-export function orchestrationHash(projectId = "", areaId = "") {
-  const query = new URLSearchParams({ ...(projectId ? { project: projectId } : {}), ...(areaId ? { area: areaId } : {}) }).toString();
+export function orchestrationHash(projectId = "", areaId = "", view?: "usage") {
+  const query = new URLSearchParams({ ...(projectId ? { project: projectId } : {}), ...(areaId ? { area: areaId } : {}), ...(view ? { view } : {}) }).toString();
   return "#/orchestration" + (query && `?${query}`);
 }
 const conversationLink = (item: CoordinationSummary) => `#/chat/${encodeURIComponent(item.conversationId)}?coordination=${encodeURIComponent(item.id)}`;
 const inProgress = (item: CoordinationSummary) => item.status === "planning" || item.status === "running";
 const messageOf = (reason: unknown, fallback: string) => reason instanceof Error ? reason.message : fallback;
 
-/** Coordinations of every conversation. It only reads one index; plans, answers and diffs stay in the conversation. */
+/** Coordinations of every conversation, or the history of executions. Plans, answers and diffs stay in the conversation. */
 export function OrchestrationPage({ client, projects, revision, location = orchestrationRoute(window.location.hash) }: {
-  client: ControlRoomClient; projects: Project[]; revision: number; location?: ReturnType<typeof orchestrationRoute>;
+  client: ControlRoomClient; projects: Project[]; revision: number; location?: OrchestrationLocation;
 }) {
-  const { projectId, areaId } = location;
+  const { projectId, areaId, view } = location;
   const areas = useProjectAreas(client, projectId || undefined);
   const known = !projectId || projects.some((project) => project.id === projectId);
   return <div className="orchestration-page">
+    <nav className="orchestration-views" aria-label="Visões da orquestração">
+      <a href={orchestrationHash(projectId, areaId)} aria-current={view ? undefined : "page"}>Coordenações</a>
+      <a href={orchestrationHash(projectId, areaId, "usage")} aria-current={view ? "page" : undefined}>Execuções e consumo</a>
+    </nav>
     <div className="orchestration-filters">
       <label>Projeto<Select aria-label="Projeto da orquestração" value={projectId} searchable={projects.length > 8}
         options={[{ value: "", label: "Todos os projetos" }, ...projects.map(({ id, name }) => ({ value: id, label: name }))]}
-        onChange={(id) => { window.location.hash = orchestrationHash(id); }} /></label>
+        onChange={(id) => { window.location.hash = orchestrationHash(id, "", view); }} /></label>
       <label>Área<Select aria-label="Área da orquestração" value={areaId} disabled={!projectId || !areas} searchable={(areas?.areas.length ?? 0) > 8}
         options={[{ value: "", label: "Todas as Áreas" }, ...(areas?.areas ?? []).map(({ id, name, path }) => ({ value: id, label: name, description: path }))]}
-        onChange={(id) => { window.location.hash = orchestrationHash(projectId, id); }} /></label>
+        onChange={(id) => { window.location.hash = orchestrationHash(projectId, id, view); }} /></label>
     </div>
     {areas?.error && <p role="alert">{areas.error}</p>}
     {!known ? <p role="alert">Projeto indisponível. Selecione outro projeto.</p>
+      : view === "usage" ? <UsageHistory client={client} projects={projects} projectId={projectId} areaId={areaId} revision={revision} />
       : !client.listCoordinationIndex ? <p role="status">O painel de orquestração não está disponível neste servidor.</p>
       // The key drops everything read under another filter.
       : <Coordinations key={JSON.stringify([projectId, areaId])} client={client} projects={projects} projectId={projectId} areaId={areaId} revision={revision} />}
@@ -83,8 +90,7 @@ function Coordinations({ client, projects, projectId, areaId, revision }: { clie
       setError("");
     } catch (reason) {
       if (started !== turn.current) return;
-      const text = messageOf(reason, "Não foi possível consultar as coordenações.");
-      setError(/Rota n[aã]o encontrada/i.test(text) ? "O servidor local ainda está na versão anterior. Reinicie o Control Room quando não houver tarefas em andamento." : text);
+      setError(hostReadError(reason, "Não foi possível consultar as coordenações."));
     }
   }, [client, projectId, areaId, limit]);
 
@@ -274,8 +280,6 @@ function ReviewState({ review }: { review: NonNullable<CoordinationStep["review"
   </div>;
 }
 
-const usageFields = [["total", "no total"], ["input", "de entrada"], ["output", "de saída"], ["thinking", "de raciocínio"], ["cacheRead", "lidos do cache"]] as const;
-
 /** Sums only what providers reported. A field missing from some executions says how many reported it. */
 function Usage({ steps }: { steps: CoordinationStep[] }) {
   const byAgent = new Map<string, TokenUsage[]>();
@@ -292,6 +296,6 @@ function Usage({ steps }: { steps: CoordinationStep[] }) {
       const total = values.reduce((sum, value) => sum + value, 0).toLocaleString("pt-BR");
       return [`${total} tokens ${name}${values.length < usages.length ? ` (${values.length} de ${usages.length} medições)` : ""}`];
     }).join(", ")}</li>)}</ul>}
-    <p>São os números informados pelos provedores nas subtarefas de escrita. Respostas em texto, pareceres, planejamento e consolidação não informam consumo, e nada é estimado.</p>
+    <p>São os números informados pelos provedores nas subtarefas, e nada é estimado. Pareceres, planejamento e consolidação aparecem em Execuções e consumo.</p>
   </details>;
 }

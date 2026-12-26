@@ -94,7 +94,7 @@ export function createGroupAcp(preferences: (id: "claude") => Preference = () =>
         { id: "antigravity", label: "Antigravity", available: false, reason: "O sandbox do Antigravity ACP não desativa todas as ferramentas." }
       ];
     },
-    async respond({ provider, model, signal, text, task, onText }) {
+    async respond({ provider, model, signal, text, task, onText, onUsage }) {
       signal.throwIfAborted();
       if (provider !== "claude" || model === "default" || !modelId.test(model)) throw new Error("Participante ou modelo indisponível no grupo ACP.");
       try {
@@ -125,6 +125,7 @@ export function createGroupAcp(preferences: (id: "claude") => Preference = () =>
               onText(content.text);
             }
           });
+          if (result.usage) onUsage?.(result.usage);
           if (current.aborted || result.status !== "success" || !size) throw new Error();
         });
       } catch {

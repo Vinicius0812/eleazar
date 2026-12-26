@@ -419,7 +419,7 @@ Incluindo controle de dependências, conflitos de arquivos, orçamento de tokens
 
 ### Memória inteligente por projeto
 
-Atualização da etapa 6.1: a [memória revisável](coordenacao-de-modelos.md#memória-revisável) registra sugestões das coordenações por projeto e Área, com aprovação, versões e seleção explícita nos próximos planos. Métricas, consumo e roteamento por histórico continuam pendentes.
+Atualização da etapa 6.1: a [memória revisável](coordenacao-de-modelos.md#memória-revisável) registra sugestões das coordenações por projeto e Área, com aprovação, versões e seleção explícita nos próximos planos. O roteamento por histórico continua pendente.
 
 Aproveitar a memória existente para registrar, com revisão do usuário:
 
@@ -431,6 +431,8 @@ Aproveitar a memória existente para registrar, com revisão do usuário:
 - Preferências de implementação.
 
 ### Central de consumo
+
+Atualização da etapa 6.2: o [histórico de execuções e consumo](coordenacao-de-modelos.md#execuções-e-consumo) no painel de orquestração reúne tarefas e coordenações por período, projeto, Área, provedor e modelo, com duração, falhas, cancelamentos, tokens informados e cobertura. Limites das contas continuam em Provedores. Custos não são calculados, e o roteamento por histórico fica para outra entrega.
 
 Consolidar informações disponíveis dos provedores:
 

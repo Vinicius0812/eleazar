@@ -197,6 +197,7 @@ export type {
 export type {
   MemoryKind, MemoryRef, MemoryStatus, MemorySuggestionResult, ProjectMemoryView, SaveMemoryInput, UsedMemory
 } from "../../../../src/core/project-memory-types.js";
+export type { TokenField, UsageGroup, UsageHistory, UsageHistoryFilter, UsageItem, UsagePeriod, UsageRole, UsageState } from "../../../../src/core/usage-history-types.js";
 export interface ConversationDetail { conversation: Conversation; messages: ConversationMessage[]; active: boolean; lastEventId: string | null; }
 export interface ConversationEvent { conversationId: string; sequence: number; id: string; kind: "message" | "chunk" | "updated"; payload: { message?: ConversationMessage; messageId?: string; text?: string }; createdAt: string; }
 export interface ConversationStreamOptions { afterId?: string | undefined; signal: AbortSignal; onEvent(event: ConversationEvent): void; }
@@ -229,6 +230,8 @@ export interface ControlRoomClient {
   sendGroupCliMessage?(conversationId: string, text: string, assignments: GroupCliAssignment[], confirmation: { confirmExternal: true }): Promise<void>;
   /** Coordinations of every conversation, without answers or diffs. Optional like the ones below. */
   listCoordinationIndex?(filter: import("../../../../src/core/coordination-types.js").CoordinationIndexFilter): Promise<import("../../../../src/core/coordination-types.js").CoordinationIndex>;
+  /** Executions of tasks and coordinations with their reported usage: totals and the items behind one of them. */
+  getUsageHistory?(filter: import("../../../../src/core/usage-history-types.js").UsageHistoryFilter): Promise<import("../../../../src/core/usage-history-types.js").UsageHistory>;
   /** Multi-agent plans of a Code conversation. Optional for older hosts and offline fixtures. */
   listCoordinations?(conversationId: string): Promise<import("../../../../src/core/coordination-types.js").CoordinationView[]>;
   createCoordination?(conversationId: string, input: import("../../../../src/core/coordination-types.js").CreateCoordinationInput): Promise<import("../../../../src/core/coordination-types.js").CoordinationView>;

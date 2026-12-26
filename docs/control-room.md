@@ -170,6 +170,16 @@ Para consultar o PR da **branch inteira**, use `POST /api/control-room/projects/
 
 Cada item traz o plano pendente e a última execução, com estados, dependências, contagem de arquivos e conflitos, permissões pendentes, estado do parecer e `usage`. O campo `usage` é nulo quando o provedor não informou o consumo. O índice não inclui o pedido completo, objetivos, respostas, achados, notas de decisão nem diffs. O painel usa as rotas existentes para cancelar e para responder a permissões. A aprovação e as decisões continuam na conversa, aberta por `#/chat/<conversa>?coordination=<id>`.
 
+`#/orchestration?view=usage` abre [Execuções e consumo](coordenacao-de-modelos.md#execuções-e-consumo) e aceita os mesmos `project` e `area`. A visão usa `GET /api/control-room/usage-history`, que só lê dados e retorna `{ period, since, readAt, totals, options, group, items, count }`. Todos os parâmetros são opcionais:
+
+- `period`: `24h`, `7d` (padrão), `30d`, `90d` ou `all`.
+- `projectId` e `areaId`: `areaId` exige o `projectId` da mesma Área; caso contrário, a resposta é 404.
+- `provider` e `model`: o valor `~` seleciona execuções sem esse registro.
+- `group`: o total a detalhar em `items`, como `all`, `failed`, `cancelled`, `reported`, `unavailable` ou `tokens:output`.
+- `limit`: de 1 a 1.000, com padrão 50. `count` é o tamanho do grupo inteiro.
+
+`totals` e `items` vêm da mesma leitura. Em `totals.tokens`, `total` é nulo quando nenhuma execução informou o campo. As tarefas vêm de `executions`; os turnos de texto, dos registros da coordenação. O banco não ganha tabelas nem contadores, então dados anteriores são lidos como estão.
+
 ### Sugestão de edição por seleção
 
 No explorador do projeto ou da tarefa, selecione um trecho já salvo e descreva a edição. O Eleazar envia ao provedor somente o trecho e o pedido, além das instruções de formato. Selecione apenas texto que possa compartilhar. O caminho, o restante do arquivo, a revisão e a conversa da tarefa ficam de fora. A sugestão não altera o arquivo. Revise a substituição no rascunho e use **Salvar** para gravar.

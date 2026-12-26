@@ -79,6 +79,12 @@ describe("HTTP Control Room client", () => {
     expect(fetch.mock.calls.map(([url]) => url)).toEqual(["/api/control-room/coordinations?state=active",
       "/api/control-room/coordinations?state=history&projectId=a%2Fb&areaId=x%26y&limit=40"]);
   });
+  it("encodes the filters of the usage history", async () => {
+    const fetch = vi.fn(async (..._input: unknown[]) => Response.json({}));
+    stubApi(fetch as unknown as typeof globalThis.fetch);
+    await createHttpControlRoomClient("/api/control-room").getUsageHistory!({ period: "7d", projectId: "a/b", model: "x&y", group: "tokens:total", limit: 50 });
+    expect(fetch.mock.calls[0]?.[0]).toBe("/api/control-room/usage-history?period=7d&projectId=a%2Fb&model=x%26y&group=tokens%3Atotal&limit=50");
+  });
   it("keeps Area scope on file, suggestion, Git and PR requests", async () => {
     const fetch = vi.fn(async () => Response.json({}));
     stubApi(fetch);

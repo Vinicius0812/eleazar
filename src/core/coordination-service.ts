@@ -1,12 +1,13 @@
 import { randomUUID } from "node:crypto";
 
 import type { ChatReference } from "./chat-reference-types.js";
+import type { TokenUsage } from "./contracts.js";
 import { conversationTitle, type Conversation, type ConversationStore } from "./conversations.js";
 import {
   basicPlan, buildReport, consolidationTurn, coordinationError as failure, parseCoordinationPlan, parseParticipant, parsePlannerReply, planningTask, requestContext, subtaskTurn,
   type Coordination, type CoordinationParticipant, type CoordinationPlan, type CoordinationResult, type CoordinationRun, type CoordinationStore, type CoordinationSubtask,
   type CoordinationAreaReview, type CoordinationDecision, type CoordinationIndex, type CoordinationIndexFilter, type CoordinationIndexRow, type CoordinationReviewFile,
-  type CoordinationReviewStatus, type CoordinationStep, type CoordinationSummary, type CoordinationView, type CoordinationWriteGrant, type CoordinationWriteRecord, type IndexedCoordinationRun
+  type CoordinationReviewStatus, type CoordinationStep, type CoordinationSummary, type CoordinationTurn, type CoordinationView, type CoordinationWriteGrant, type CoordinationWriteRecord, type IndexedCoordinationRun
 } from "./coordination.js";
 import { captureProblem, diffHashOf, newReview, parseReviewReply, reviewTurn, testEvidence, type ReviewCapture } from "./coordination-review.js";
 import type { ControlRoomStore } from "./control-room.js";
@@ -56,7 +57,7 @@ interface Active {
   run?: CoordinationRun;
   timer?: ReturnType<typeof setTimeout> | undefined;
 }
-export interface Outcome { status: "done" | "failed" | "cancelled" | "conflict"; error: string | null }
+export interface Outcome { status: "done" | "failed" | "cancelled" | "conflict"; error: string | null; /** Reported by the provider for a text turn. */ usage?: TokenUsage }
 type WriteOutcome = Outcome & { capture?: ReviewCapture };
 
 const maxParallel = 3;
@@ -133,6 +134,7 @@ export class CoordinationService {
         const at = this.#now();
         const coordination: Coordination = { id, conversationId, request, references, ...(memories.length ? { memories, ...(draft === "model" ? { planningMemories: memories } : {}) } : {}),
           revision: 1, status: draft === "model" ? "planning" : "draft",
+          ...(draft === "model" ? { planning: { participant: coordinator, status: "running" as const, startedAt: at, finishedAt: null } } : {}),
           plan: basicPlan(request, coordinator), notice: null, createdAt: at, updatedAt: at };
         if (!this.store.createCoordination(coordination)) throw failure("Esta coordenação já existe. Recarregue a conversa.", 409);
         this.store.updateConversation({ ...conversation, title: conversation.title === "Nova conversa" ? conversationTitle(request) : conversation.title, updatedAt: at });
@@ -273,6 +275,7 @@ export class CoordinationService {
     for (const item of this.store.listActiveCoordinations()) {
       if (item.status === "planning") {
         this.store.updateCoordination({ ...item, status: "draft", updatedAt: at,
+          planning: { participant: item.plan.coordinator, startedAt: item.createdAt, ...item.planning, status: "interrupted", finishedAt: at },
           notice: "O Eleazar foi reiniciado durante o planejamento. Um plano básico foi mantido para você editar." }, item);
         continue;
       }
@@ -283,6 +286,7 @@ export class CoordinationService {
             ...(result.write ? { error: "O Eleazar foi reiniciado durante a escrita. A lista de arquivos pode estar incompleta; revise a Área na Central Git." } : {}) });
         }
         this.#closeReviews(run, "interrupted", "O Eleazar foi reiniciado antes do parecer. O diff não é reenviado.");
+        if (run.status === "consolidating") run.consolidation = { participant: run.plan.coordinator, startedAt: null, ...run.consolidation, status: "interrupted", finishedAt: at };
         run.report = buildReport(run, null, "O Eleazar foi reiniciado antes da consolidação.");
         run.status = "interrupted";
         run.finishedAt = at;
@@ -297,12 +301,15 @@ export class CoordinationService {
     const { coordinator } = coordination.plan;
     let raw = "";
     const outcome = await this.#turn(active.stop, coordinator, { text: requestContext(coordination.request, context), task: planningTask(options) }, (chunk) => { raw += chunk; });
-    let next: Coordination = { ...coordination, status: "draft", updatedAt: this.#now(),
+    const at = this.#now();
+    const planning: CoordinationTurn = { participant: coordinator, startedAt: coordination.createdAt, finishedAt: at, status: outcome.status === "cancelled" ? "cancelled" : "failed",
+      ...(outcome.usage ? { usage: outcome.usage } : {}) };
+    let next: Coordination = { ...coordination, status: "draft", updatedAt: at, planning,
       notice: outcome.status === "cancelled" ? "Planejamento cancelado. Edite o plano básico para continuar." : `${outcome.error ?? ""} Edite o plano básico para continuar.`.trim() };
     if (outcome.status === "done") {
       try {
         const { plan, notes } = parsePlannerReply(raw, coordinator, options);
-        next = { ...next, plan, revision: coordination.revision + 1, notice: notes.join(" ") || null };
+        next = { ...next, plan, revision: coordination.revision + 1, notice: notes.join(" ") || null, planning: { ...planning, status: "done" } };
       } catch (error) { next.notice = `${error instanceof Error ? error.message : "Plano inválido."} Edite o plano básico para continuar.`; }
     }
     this.store.updateCoordination(next, coordination);
@@ -337,8 +344,9 @@ export class CoordinationService {
                   result.content += chunk;
                   this.#progress(active);
                 }, active.stop.signal);
-              inFlight.set(subtask.id, work.then(({ status, error, capture }) => {
+              inFlight.set(subtask.id, work.then(({ status, error, capture, usage }) => {
                 this.#finish(result, { status, error });
+                if (usage) result.usage = usage;
                 active.turns.delete(subtask.id);
                 inFlight.delete(subtask.id);
                 if (!result.review) return;
@@ -360,13 +368,17 @@ export class CoordinationService {
       let error: string | null = active.stop.signal.aborted ? "Coordenação cancelada antes da consolidação." : null;
       if (done && !active.stop.signal.aborted) {
         run.status = "consolidating";
+        const turn: CoordinationTurn = { participant: run.plan.coordinator, status: "running", startedAt: this.#now(), finishedAt: null };
+        run.consolidation = turn;
         this.#flush(active);
         let answer = "";
         const outcome = await this.#turn(active.stop, run.plan.coordinator, consolidationTurn(run, coordination.request), (chunk) => { answer += chunk; });
+        Object.assign(turn, { finishedAt: this.#now(), status: outcome.status === "cancelled" ? "cancelled" : "failed", ...(outcome.usage ? { usage: outcome.usage } : {}) });
         if (outcome.status === "done") raw = answer;
         else error = outcome.status === "cancelled" ? "Consolidação cancelada." : `A consolidação falhou. ${outcome.error ?? ""}`.trim();
       }
       run.report = buildReport(run, raw, error);
+      if (run.consolidation && run.report.source === "model") run.consolidation.status = "done";
       run.status = active.stop.signal.aborted || run.results.every((item) => item.status === "cancelled") ? "cancelled" : !done ? "failed"
         : done === run.results.length && run.report.source === "model" && run.results.every((item) => !item.review || item.review.status === "done") ? "done" : "partial";
     } catch (error) {
@@ -375,6 +387,7 @@ export class CoordinationService {
       await Promise.allSettled(inFlight.values());
       for (const result of run.results) if (result.status === "pending" || result.status === "running") this.#finish(result, { status: "interrupted", error: null });
       this.#closeReviews(run, "interrupted", "A coordenação parou por uma falha local.");
+      if (run.consolidation?.status === "running") Object.assign(run.consolidation, { status: "interrupted", finishedAt: this.#now() });
       run.report = buildReport(run, null, "A coordenação parou por uma falha local.");
       run.status = "interrupted";
       console.error("Falha na coordenação:", error instanceof Error ? error.message : error);
@@ -416,6 +429,7 @@ export class CoordinationService {
     let raw = "";
     const outcome = await this.#turn(controller, review.reviewer, reviewTurn(subtask, review), (chunk) => { raw += chunk; }, active.stop.signal);
     active.turns.delete(subtask.id);
+    if (outcome.usage) review.usage = outcome.usage;
     if (outcome.status !== "done") return end(outcome.status === "cancelled" ? "cancelled" : "failed", outcome.error);
     try {
       review.opinion = parseReviewReply(raw, review);
@@ -438,12 +452,13 @@ export class CoordinationService {
     timer.unref();
     let settled = false;
     let received = false;
+    const reported: Pick<Outcome, "usage"> = {};
     let endOnAbort!: () => void;
     const aborted = new Promise<void>((resolve) => { endOnAbort = resolve; });
     current.addEventListener("abort", endOnAbort, { once: true });
     try {
       if (!current.aborted) {
-        await Promise.race([aborted, this.#acp().respond({ ...participant, ...input, signal: current, onText: (chunk) => {
+        await Promise.race([aborted, this.#acp().respond({ ...participant, ...input, signal: current, onUsage: (usage) => { if (!settled) reported.usage = usage; }, onText: (chunk) => {
           if (settled || current.aborted || !chunk) return;
           received ||= Boolean(chunk.trim());
           onText(chunk);
@@ -455,9 +470,9 @@ export class CoordinationService {
       clearTimeout(timer);
       current.removeEventListener("abort", endOnAbort);
     }
-    if (signal.aborted) return { status: "cancelled", error: null };
-    if (limit.signal.aborted) return { status: "failed", error: "O tempo desta resposta acabou." };
-    return received ? { status: "done", error: null } : { status: "failed", error: "A resposta deste participante não chegou." };
+    if (signal.aborted) return { ...reported, status: "cancelled", error: null };
+    if (limit.signal.aborted) return { ...reported, status: "failed", error: "O tempo desta resposta acabou." };
+    return received ? { ...reported, status: "done", error: null } : { ...reported, status: "failed", error: "A resposta deste participante não chegou." };
   }
 
   #finish(result: CoordinationResult, outcome: Pick<CoordinationResult, "status" | "error">): void {
@@ -540,7 +555,7 @@ export class CoordinationService {
       // The text of a provider failure may quote its answer, so it stays in the conversation.
       reason: result && result.status !== "failed" ? result.error : null,
       files: write?.files.length ?? 0, conflicts: write?.conflicts.length ?? 0,
-      permissions: result?.status === "running" ? facts?.permissions ?? [] : [], usage: facts?.usage ?? null,
+      permissions: result?.status === "running" ? facts?.permissions ?? [] : [], usage: facts?.usage ?? result?.usage ?? null,
       review: review ? { reviewer: review.reviewer, status: review.status, error: review.error, verdict: review.opinion?.verdict ?? null,
         decision: last ? { decision: last.decision, at: last.at } : null,
         state: write && review.status === "done" ? this.#reviewState(write.areaId, review.files) : null }

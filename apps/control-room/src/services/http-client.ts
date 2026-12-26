@@ -127,6 +127,10 @@ export function createHttpControlRoomClient(baseUrl = apiBase): ControlRoomClien
       if (limit !== undefined) query.set("limit", String(limit));
       return request(`/coordinations?${query}`, { cache: "no-store" });
     },
+    getUsageHistory(filter) {
+      const query = new URLSearchParams(Object.entries(filter).map(([name, value]) => [name, String(value)]));
+      return request(`/usage-history?${query}`, { cache: "no-store" });
+    },
     listCoordinations(id) { return request(`${conversation(id)}/coordinations`, { cache: "no-store" }); },
     createCoordination(id, input) { return coordinate(id, "", input); },
     saveCoordinationPlan(id, coordinationId, input) { return coordinate(id, `/${encodeURIComponent(coordinationId)}/plan`, input); },

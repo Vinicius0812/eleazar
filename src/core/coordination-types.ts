@@ -79,7 +79,21 @@ export interface CoordinationDecision { decision: CoordinationDecisionKind; note
 /** "blocked": nothing was sent, because the write did not finish or its diff could not be delimited safely. */
 export type CoordinationReviewStatus = "pending" | "running" | "done" | "blocked" | "failed" | "cancelled" | "interrupted";
 
+/** A planning or consolidation turn: who ran it, when, and what the provider reported. The text is never here. */
+export interface CoordinationTurn {
+  participant: CoordinationParticipant;
+  /** "failed" includes an answer that could not be used. */
+  status: "running" | "done" | "failed" | "cancelled" | "interrupted";
+  /** Null when only the end is known. */
+  startedAt: string | null;
+  finishedAt: string | null;
+  /** Absent when the provider reported nothing; never an estimate. */
+  usage?: TokenUsage;
+}
+
 export interface CoordinationReview {
+  /** Reported by the provider for this opinion. Absent when it was not measured. */
+  usage?: TokenUsage;
   reviewer: CoordinationParticipant;
   status: CoordinationReviewStatus;
   error: string | null;
@@ -131,6 +145,8 @@ export interface Coordination {
   memories?: UsedMemory[];
   /** The versions sent to the coordinator when it drafted the plan. Later selections never change it. */
   planningMemories?: UsedMemory[];
+  /** The turn that drafted the plan. Absent for manual plans and for records older than this field. */
+  planning?: CoordinationTurn;
   /** Grows with every change of plan or context. An approval names exactly one revision. */
   revision: number;
   status: CoordinationStatus;
@@ -152,6 +168,8 @@ export interface CoordinationResult {
   error: string | null;
   startedAt: string | null;
   finishedAt: string | null;
+  /** Reported for a text turn. A write subtask keeps its usage only in its execution. */
+  usage?: TokenUsage;
   write?: CoordinationWriteRecord;
   /** Present when the approved plan asked for a review. It never changes the subtask status. */
   review?: CoordinationReview;
@@ -186,6 +204,8 @@ export interface CoordinationRun {
   memories?: UsedMemory[];
   status: CoordinationRunStatus;
   results: CoordinationResult[];
+  /** Absent when nothing was sent to consolidate, and in records older than this field. */
+  consolidation?: CoordinationTurn;
   report: CoordinationReport | null;
   startedAt: string;
   finishedAt: string | null;

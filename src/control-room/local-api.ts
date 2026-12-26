@@ -23,6 +23,7 @@ import { maxMessageBodyBytes } from "../core/conversation-attachments.js";
 import { resolveProposalChatReferences } from "./chat-references.js";
 import { getProjectBrief, saveProjectBrief } from "../core/project-brief.js";
 import { listProjectMemories, memoryHistory, saveProjectMemory, usableMemories } from "../core/project-memory.js";
+import { usageHistory, type UsageHistoryFilter } from "../core/usage-history.js";
 import { conversationModes, type ConversationEvent, type ConversationMode, type ConversationSpace } from "../core/conversations.js";
 import { ProjectAreas } from "./project-areas.js";
 import { ProjectGit } from "./project-git.js";
@@ -75,6 +76,7 @@ export function createControlRoomServer(service: ControlRoomService, executor?: 
         return json(response, 202, { restarting: true });
       }
       await host.request(async () => {
+        if (routeUsageHistory(service, request, response)) return;
         if (await routeMemories(service, areas, request, response)) return;
         if (await routeCoordinations(coordinations, areas, request, response)) return;
         if (await routeConversations(conversations, executor, service, explorer, request, response, coordinations)) return;
@@ -617,6 +619,22 @@ const startingProposals = new Set<string>();
 function conversationSpace(value: unknown): ConversationSpace {
   if (value === "code" || value === "chat") return value;
   throw Object.assign(new Error("Espaço de conversa inválido."), { statusCode: 400 });
+}
+
+/** Executions and reported usage of tasks and coordinations. It only reads what is already recorded. */
+function routeUsageHistory(service: ControlRoomService, request: IncomingMessage, response: ServerResponse): boolean {
+  const { pathname, searchParams } = new URL(request.url ?? "/", "http://127.0.0.1");
+  if (request.method !== "GET" || pathname !== "/api/control-room/usage-history") return false;
+  const filter: Record<string, unknown> = {};
+  for (const [name, value] of searchParams) {
+    if (!["period", "projectId", "areaId", "provider", "model", "group", "limit"].includes(name) || !value || Object.hasOwn(filter, name)) throw new Error("Filtro do histórico inválido.");
+    filter[name] = name === "limit" ? Number(value) : value;
+  }
+  // `usageHistory` checks every value, including that the Area belongs to the project.
+  const history = usageHistory(service.store, filter as UsageHistoryFilter);
+  response.setHeader("cache-control", "no-store");
+  json(response, 200, history);
+  return true;
 }
 
 /** Reviewable memories of a project. Only the direct local UI can edit, approve or discard them. */

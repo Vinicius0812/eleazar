@@ -1,3 +1,4 @@
+import type { TokenUsage } from "./contracts.js";
 import type { ConversationMessage } from "./conversations.js";
 
 export const groupProviders = [{ id: "claude", label: "Claude" }, { id: "codex", label: "Codex" }] as const;
@@ -14,7 +15,8 @@ export interface GroupCliOption {
 }
 export interface GroupAcp {
   options(): Promise<GroupCliOption[]>;
-  respond(input: Parameters<GroupChatResponder>[0] & { provider: GroupCliProvider; model: string }): Promise<void>;
+  /** `onUsage` receives what the provider reported for this turn, also when the turn fails. It may never be called. */
+  respond(input: Parameters<GroupChatResponder>[0] & { provider: GroupCliProvider; model: string; onUsage?(usage: TokenUsage): void }): Promise<void>;
 }
 export function blockedGroupCli(reason: string): GroupCliOption[] {
   return [...groupProviders, { id: "antigravity" as const, label: "Antigravity" }]
