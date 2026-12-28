@@ -72,6 +72,20 @@ function fakeClient(overrides: Partial<ControlRoomClient>): ControlRoomClient {
   return { getSnapshot: unused, getExecutionDetail: async () => detail(), getProviderStatuses: unused, verifyProvider: unused, updateProvider: unused, registerProject: unused, createTask: unused, getProviderConfig: unused, getCodexConfig: unused, executeTask: unused, retryTask: unused, decideApproval: unused, streamExecutionEvents: async () => true, cancelExecution: async () => undefined, respondPermission: async () => undefined, ...overrides } as ControlRoomClient;
 }
 
+describe("configurações registradas na rodada", () => {
+  it("mostra o modo e o nível pedidos, e nada em rodadas sem esse registro", async () => {
+    const done = detail({ status: "completed", events: [event(1, "execution_settings", { mode: "restricted", thoughtLevel: "high" }), event(2, "completed", {})] });
+    const { unmount } = render(<ExecutionSession executionId="run-1" client={fakeClient({ getExecutionDetail: async () => done })} />);
+    expect(await screen.findByText("Modo restrito")).toBeInTheDocument();
+    expect(screen.getByText("Raciocínio: high")).toBeInTheDocument();
+    unmount();
+    render(<ExecutionSession executionId="run-1" client={fakeClient({ getExecutionDetail: async () => detail({ status: "completed" }) })} />);
+    expect(await screen.findByText("Sessão encerrada")).toBeInTheDocument();
+    expect(screen.queryByText("Modo restrito")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Raciocínio:/)).not.toBeInTheDocument();
+  });
+});
+
 describe("ExecutionSession", () => {
   it("renders streamed agent text progressively as markdown and shows tool activity without thought content", async () => {
     let emit: (e: ExecutionEvent) => void = () => undefined;

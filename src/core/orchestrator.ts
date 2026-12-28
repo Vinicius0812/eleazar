@@ -28,6 +28,8 @@ export class Orchestrator {
       prompt: request.prompt,
       ...(request.tools === "deny" ? { requireToolDenial: true } : {}),
       ...(request.autonomy ? { requireAutonomy: true } : {}),
+      // With an explicit provider the adapter itself refuses, naming the reason.
+      ...(request.restricted && !preferredProvider ? { requireRestricted: true } : {}),
       ...(preferredProvider ? { preferredProvider } : {}),
       ...(request.taskKind ? { taskKind: request.taskKind } : {})
     });

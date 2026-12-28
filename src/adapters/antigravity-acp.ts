@@ -3,6 +3,8 @@ import { antigravityAcpEnvironment, resolveAntigravityRuntime, type AntigravityR
 
 export type AntigravityAcpSessionInfo = AcpSessionInfo & { runtime: AntigravityRuntime };
 
+export const antigravityRestrictedMode = "plan";
+
 /** `agy acp` is the ACP server itself: no bridge package, and never `--dangerously-skip-permissions`. */
 export function antigravityAcpLaunch(runtime: { path: string }): AcpLaunch {
   return { command: runtime.path, args: ["acp", "--sandbox"] };
@@ -17,6 +19,6 @@ export class AntigravityAcpClient extends AcpClient {
     launch: (runtime: { path: string }) => AcpLaunch;
     resolveRuntime: () => Promise<AntigravityRuntime>;
   } = { launch: antigravityAcpLaunch, resolveRuntime: () => resolveAntigravityRuntime() }) {
-    super("antigravity", { ...deps, requiredMode: "default", restrictedMode: "plan", strictFileScope: true, environment: () => antigravityAcpEnvironment() });
+    super("antigravity", { ...deps, requiredMode: "default", restrictedMode: antigravityRestrictedMode, strictFileScope: true, environment: () => antigravityAcpEnvironment() });
   }
 }

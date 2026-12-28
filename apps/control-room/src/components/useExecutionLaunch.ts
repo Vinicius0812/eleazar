@@ -1,4 +1,5 @@
 import { autonomyConflict, useAutonomy } from "../services/autonomy.js";
+import { executionConflict, executionSummary, useExecutionSettings } from "../services/execution-settings.js";
 import { isTaskPurpose, supportsPurpose, taskDefaultLabel, usePurposeDefaults } from "../services/purpose-defaults.js";
 import { useCallback, useEffect, useState } from "react";
 
@@ -28,6 +29,8 @@ export function useExecutionLaunch(client: ControlRoomClient, runs: Run[], tasks
   const purpose = task?.kind;
   const inheritedProvider = profile?.provider ?? (isTaskPurpose(purpose) ? (defaults?.data?.project[purpose] ?? defaults?.data?.global[purpose])?.provider : undefined);
   const conflict = policy || task?.areaId ? autonomyConflict(providers, provider || inheritedProvider, Boolean(task?.areaId), Boolean(policy)) : "";
+  const execution = useExecutionSettings(client, task?.projectId);
+  const executionIssue = executionConflict(execution?.data, provider || inheritedProvider, { area: Boolean(task?.areaId), autonomy: Boolean(policy) });
   const [editPolicy, setEditPolicy] = useState<EditPolicy>("scope");
   const [loaded, setLoaded] = useState<LoadedCatalog | null>(null);
   const [choice, setChoice] = useState<Choice>({ key: "", model: "", resume: false });
@@ -68,7 +71,10 @@ export function useExecutionLaunch(client: ControlRoomClient, runs: Run[], tasks
   return {
     /** Providers the operator can pick: enabled and able to implement. */
     inherited: taskDefaultLabel(task?.kind, providers, profile, defaults),
-    policy, conflict, area: Boolean(task?.areaId), policyError: autonomy?.error,
+    policy, policyConflict: conflict, executionIssue, executionError: execution?.error,
+    executionSummary: executionSummary(execution?.data, provider || inheritedProvider),
+    /** Any reason that prevents the run. */
+    conflict: conflict || executionIssue, area: Boolean(task?.areaId), policyError: autonomy?.error,
     choices: providers.filter((item) => isTaskPurpose(task?.kind) ? supportsPurpose(item, task.kind) : item.preferences.enabled && item.roles.implementer),
     chosen,
     editPolicy, setEditPolicy,

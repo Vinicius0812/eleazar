@@ -52,6 +52,16 @@ describe("SessionLog", () => {
     expect(log.view()).toMatchObject({ active: true, settled: true, failure: { sequence: 4 }, editPolicy: { sequence: 2 }, autoDecisions: [{ sequence: 3 }] });
     expect(log.settled).toBe(true);
   });
+
+  it("guarda as configurações pedidas para a rodada e não as inventa em rodadas antigas", () => {
+    const settings = event(2, "execution_settings", { mode: "restricted", thoughtLevel: "high" });
+    const configured = new SessionLog();
+    configured.absorb([event(1, "started"), settings]);
+    expect(configured.view().executionSettings).toEqual(settings);
+    const older = new SessionLog();
+    older.absorb([event(1, "started")]);
+    expect(older.view().executionSettings).toBeNull();
+  });
 });
 
 describe("applyConversationEvents", () => {

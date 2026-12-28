@@ -546,4 +546,13 @@ A próxima entrega sugerida na análise é a Central Git independente das tarefa
 - Caminhos `file://` com espaços codificados são reconhecidos nas permissões, e `ELEAZAR_CODEX_PATH` aceita aspas.
 - Na rodada real, o Claude respondeu com ferramentas negadas (`tools_denied`); Codex e Antigravity, apenas em modo restrito (`restricted_mode`), no qual as ferramentas continuam existindo.
 - Chat em grupo e Áreas continuam bloqueados para Codex e Antigravity, porque nenhum dos dois comprova uma sessão sem ferramentas ou limitada à Área. A rodada real não liberou capacidades. Veja [o que falta](validacao-provedores.md#o-que-continua-bloqueado).
-- A interface ainda não oferece o modo restrito nem o nível de raciocínio.
+- Nesta etapa, o modo restrito e o nível de raciocínio ficaram só na CLI. A interface veio na etapa 7.4.1.
+
+## Etapa 7.4.1. Modo restrito e nível de raciocínio no Control Room
+
+- **Configurações → Modo e raciocínio** define um padrão global e um ajuste por projeto. Cada campo herda separadamente, e a herança pode ser restaurada. As escolhas ficam no SQLite (migração 3).
+- O despacho de tarefas ACP usa o mesmo suporte da CLI. O modo e o nível pedidos ficam registrados na rodada. Sem escolha salva, o pedido e o histórico continuam como antes.
+- A tela mostra, por provedor, o que está disponível, indisponível ou desconhecido, com o motivo, inclusive para Áreas e chat em grupo. Os níveis são só os anunciados pela última sessão.
+- Uma opção incompatível é recusada antes do prompt. O modo restrito não roda em Áreas nem com perfil de autonomia, e nenhuma das restrições é afrouxada para a tarefa seguir.
+- Nenhuma capacidade foi liberada: chat em grupo e Áreas continuam restritos ao Claude. O chat, os turnos de texto das coordenações e as sugestões de edição e commit não usam estas configurações. Veja [regras e limites](control-room.md#modo-restrito-e-nível-de-raciocínio).
+- Os testes usam agentes simulados. Falta uma rodada com provedores reais a partir do Control Room.

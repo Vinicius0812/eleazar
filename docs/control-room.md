@@ -159,6 +159,26 @@ Em uma operação, omita `provider` e `model` para herdar. A escolha explícita 
 - **Conversa** vale para cada turno no Code fora de Áreas, incluindo o coordenador. Em `POST /conversations/:id/messages` e `/messages/context`, a escolha vale apenas para o turno enviado. O Code usa Claude. O Automático conserva o modelo do espaço e, na falta dele, o padrão do provedor. O Chat geral mantém a configuração econômica Haiku separada. Grupos e Áreas não recebem essas escolhas.
 - **Edição e commit** aceitam a escolha explícita nas rotas de sugestão do editor, da Central Git e de tarefas. Somente provedores com sessões sem ferramentas podem fazer sugestões. A escolha do provedor não altera as permissões nem confirma uma publicação.
 
+### Modo restrito e nível de raciocínio
+
+Em **Configurações → Modo e raciocínio** (`#/settings/execution`), escolha o modo de execução e o nível de raciocínio de cada provedor para as próximas rodadas de tarefas. O escopo **Global** vale para todos os projetos, e cada projeto pode ter o próprio ajuste.
+
+- **Herança.** O modo e o nível de cada provedor herdam separadamente. **Herdar do global** remove só aquela escolha. **Padrão do provedor** é uma escolha explícita que ignora o nível global. **Restaurar herança** limpa o projeto e **Restaurar padrões** limpa o global. As duas ações só valem depois de salvar.
+- **Modo restrito.** Usa a política mais restrita do provedor e recusa todas as permissões. A garantia muda conforme o provedor; veja a [tabela de políticas](validacao-provedores.md#modo-restrito-e-nível-de-raciocínio). No Automático, só concorrem provedores que declaram essa política.
+- **Capacidades.** Cada item aparece como **Disponível**, **Indisponível** ou **Desconhecido**, com o motivo. A tela lê a última sessão aberta e não abre outra sozinha. **Verificar conexão** abre e fecha uma sessão, sem prompt. O resultado pode ser anterior a uma troca do executável, por isso a data aparece junto. Uma rodada que falha descarta a verificação, e o item volta a **Desconhecido**.
+- **Níveis.** São os anunciados com o modelo padrão, e outro modelo pode ter níveis diferentes. Um nível salvo que deixou de ser anunciado continua visível, com aviso.
+
+A tarefa é recusada, sem enviar o prompt, quando:
+
+- o provedor não oferece modo restrito, ou a sessão não anuncia o modo ou o nível escolhido. Se o catálogo não responder, ou se o modelo não for o padrão, a sessão da rodada confere e falha antes do prompt;
+- o modo restrito está ativo e a tarefa é de Área, inclusive uma subtarefa de escrita de uma coordenação. Áreas usam uma política própria por arquivo;
+- o modo restrito está ativo junto com um perfil de autonomia. Remova o perfil ou use o modo padrão no projeto;
+- as configurações mudaram enquanto a tarefa esperava uma vaga. Uma rodada em andamento mantém as dela.
+
+O nível de raciocínio sozinho vale também para Áreas e perfis de autonomia, porque não altera permissões. O chat, os turnos de texto das coordenações e as sugestões de edição e commit não usam estas configurações.
+
+`GET /api/control-room/execution-settings` devolve `{ global, project, effective, autonomyActive, providers }`; acrescente `?projectId=<id>` para um projeto. `POST` na mesma rota recebe `{ "settings": { "mode"?: "standard" | "restricted", "thoughtLevels"?: { "<provedor>": "<nível>" | null } } }` e substitui o escopo inteiro. Uma chave ausente herda, e `null` em um provedor escolhe o padrão dele. Envie `{ "settings": null }` para restaurar a herança. Campos desconhecidos e provedores não registrados respondem `400`; um projeto inexistente, `404`. Quando há uma escolha diferente do padrão, a rodada grava o evento `execution_settings` com o modo e o nível pedidos, e a sessão os mostra.
+
 ### Central Git
 
 Em `#/git`, escolha o projeto e a pasta para consultar alterações e os últimos 30 commits alcançáveis a partir de `HEAD`. A leitura de histórico e alterações usa apenas a pasta cadastrada. Commit e push são ações independentes e cada uma exige confirmação. A publicação por tarefa mantém as regras próprias.

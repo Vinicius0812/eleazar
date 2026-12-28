@@ -727,6 +727,10 @@ function visibleAgentPayload(update: AgentUpdate): Record<string, unknown> | nul
   if (update.kind === "area_scope" && typeof value.areaId === "string" && typeof value.identity === "string") {
     return { areaId: value.areaId, identity: value.identity };
   }
+  if (update.kind === "execution_settings") {
+    if (value.mode !== "standard" && value.mode !== "restricted") return null;
+    return { mode: value.mode, thoughtLevel: typeof value.thoughtLevel === "string" ? value.thoughtLevel.slice(0, 100) : null };
+  }
   if (update.kind === "edit_policy" || update.kind === "permission_auto_decision") {
     if (value.mode !== "scope" && value.mode !== "review") return null;
     const paths = (raw: unknown) => Array.isArray(raw) ? raw.slice(0, 20).filter((path): path is string => typeof path === "string" && path.length <= 500) : [];

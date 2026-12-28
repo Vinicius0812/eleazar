@@ -1,0 +1,13 @@
+.execution-provider { display: grid; grid-template-columns: minmax(0,1fr); gap: 12px; min-width: 0; margin: 0; padding: 14px; border: 1px solid var(--border); border-radius: 10px; }
+.execution-provider legend { padding: 0 6px; font-weight: 600; color: var(--text-strong); }
+.execution-provider > label { max-width: 440px; }
+.execution-provider dl { display: grid; gap: 8px; margin: 0; }
+.execution-provider dl > div { display: grid; grid-template-columns: minmax(120px,1fr) minmax(0,3fr); gap: 10px; padding-top: 8px; border-top: 1px solid var(--border); }
+.execution-provider dt { color: var(--text-muted); font-size: var(--type-support); }
+.execution-provider dd { margin: 0; font-size: var(--type-support); }
+.execution-provider dd strong { color: var(--text-strong); }
+.execution-provider dd small { display: block; }
+.execution-provider > button { justify-self: start; }
+@container (max-width: 600px) {
+  .execution-provider dl > div { grid-template-columns: minmax(0,1fr); gap: 2px; }
+}

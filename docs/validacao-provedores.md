@@ -82,7 +82,7 @@ As referências não mudaram com a rodada de 28/12/2026. Por isso, Codex 0.155.1
 
 ## Modo restrito e nível de raciocínio
 
-`run --restricted` escolhe a política mais restrita de cada adaptador e recusa todas as permissões:
+`run --restricted` escolhe a política mais restrita de cada adaptador e recusa todas as permissões. As tarefas do Control Room usam as mesmas políticas quando o [modo restrito](control-room.md#modo-restrito-e-nível-de-raciocínio) está ativo:
 
 | Provedor | Política | Garantia |
 | --- | --- | --- |

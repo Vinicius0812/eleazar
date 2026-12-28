@@ -53,6 +53,17 @@ function latestVersion(migrations: readonly Migration[]): number {
   return migrations.length;
 }
 
+/** Restricted mode and reasoning levels by scope. `execution_settings` already holds the execution limits. */
+export const executionPreferences: Migration = {
+  version: 3,
+  up: (db) => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS execution_preferences (scope TEXT PRIMARY KEY, project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,
+        settings_json TEXT NOT NULL, CHECK (scope = COALESCE(project_id, '')));
+    `);
+  }
+};
+
 /**
  * Lookups by task and by execution used by the panel and by the removal of a task. Tables whose
  * primary key already starts with that column need no index of their own.

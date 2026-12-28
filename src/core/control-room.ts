@@ -614,6 +614,10 @@ export interface ControlRoomStore extends ProjectMemoryStore, UsageHistoryStore,
   saveAreaAutonomy(areaId: string, policy: import("./autonomy.js").AutonomyPolicy | null): void;
   getPurposeDefaults(projectId: string | null): import("./purpose-defaults.js").PurposeDefaults;
   savePurposeDefaults(projectId: string | null, defaults: import("./purpose-defaults.js").PurposeDefaults): void;
+  /** Restricted mode and reasoning levels of one scope; `{}` when nothing was chosen. */
+  getExecutionSettings(projectId: string | null): import("./execution-settings.js").ExecutionSettings;
+  /** Null or an empty choice restores the inheritance. */
+  saveExecutionSettings(projectId: string | null, settings: import("./execution-settings.js").ExecutionSettings | null): void;
   getProviderPreferences(providerId: ProviderName): ProviderPreferences | null;
   saveProviderPreferences(providerId: ProviderName, preferences: ProviderPreferences, updatedAt: string): void;
   createOutboundAction(action: TaskOutboundAction): void;

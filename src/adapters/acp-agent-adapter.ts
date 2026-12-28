@@ -1,12 +1,14 @@
 import type {
-  AgentAdapter, AgentHealth, AgentRunRequest, AgentRunResult, AgentVerification, ProviderCatalog, ProviderName, TaskKind
+  AgentAdapter, AgentHealth, AgentRunRequest, AgentRunResult, AgentVerification, AnnouncedExecution, ProviderCatalog, ProviderName, TaskKind
 } from "../core/contracts.js";
-import { isAuthenticationRequired, modelOption, type AcpClient, type AcpSessionInfo } from "./acp-client.js";
+import { isAuthenticationRequired, modelOption, thoughtLevelOption, type AcpClient, type AcpSessionInfo } from "./acp-client.js";
 import { inTemporaryDirectory } from "./temporary-directory.js";
 
 /** What a provider lets the catalog publish. Modes outside the list never reach the operator's screen. */
 export interface AcpCatalogPolicy {
   selectableModes: readonly string[];
+  /** Agent mode used by restricted turns. Only whether it was announced is reported. */
+  restrictedMode?: string;
   /** Publish every announced setting instead of only the known safe categories. */
   allSettings?: boolean;
 }
@@ -81,7 +83,7 @@ export class AcpAgentAdapter implements AgentAdapter {
   async #check(health: AgentHealth): Promise<AgentVerification> {
     const result = (fields: Omit<AgentVerification, "provider" | "checkedAt" | "models" | "defaultModel">, catalog?: ProviderCatalog): AgentVerification => ({
       provider: this.provider, ...fields, models: catalog?.models ?? [], defaultModel: catalog?.defaultModel ?? null,
-      checkedAt: new Date(this.#now()).toISOString()
+      ...(catalog?.execution ? { execution: catalog.execution } : {}), checkedAt: new Date(this.#now()).toISOString()
     });
     if (!health.available) return result({ connected: false, authenticated: health.authenticated, detail: health.detail });
     try {
@@ -123,7 +125,22 @@ export function toProviderCatalog(info: AcpSessionInfo, policy: AcpCatalogPolicy
           options: choices(item).filter((choice) => (item.category !== "mode" && item.id !== "mode") || policy.selectableModes.includes(choice.id)) }
         : { id: item.id, name: item.name, category: item.category ?? null, type: "boolean" as const, currentValue: item.currentValue, options: [] }),
     models: model ? choices(model) : [],
-    defaultModel: model?.currentValue ?? null
+    defaultModel: model?.currentValue ?? null,
+    execution: announcedExecution(info, policy.restrictedMode)
+  };
+}
+
+/** A mode counts only when every list the session sent has it, as the run requires; ambiguous selectors never do. */
+function announcedExecution(info: AcpSessionInfo, restrictedMode: string | undefined): AnnouncedExecution {
+  const level = thoughtLevelOption(info.configOptions);
+  const listed = info.modes?.availableModes.map((mode) => mode.id) ?? [];
+  const selectors = info.configOptions.filter((item) => item.category === "mode" || item.id === "mode")
+    .map((item) => item.type === "select" ? choices(item).map((choice) => choice.id) : []);
+  const lists = [...(listed.length ? [listed] : []), ...selectors];
+  return {
+    restrictedMode: restrictedMode === undefined ? null
+      : selectors.length <= 1 && lists.length > 0 && lists.every((modes) => modes.includes(restrictedMode)),
+    thoughtLevel: level ? { options: choices(level), current: level.currentValue } : null
   };
 }
 

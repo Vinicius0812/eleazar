@@ -14,6 +14,8 @@ export interface SessionView {
   /** Automatic edit decisions, in order. */
   autoDecisions: ExecutionEvent[];
   editPolicy: ExecutionEvent | null;
+  /** Restricted mode and reasoning level requested for the run; null when both were at the default. */
+  executionSettings: ExecutionEvent | null;
   /** Newest event that ended the run without success. */
   failure: ExecutionEvent | null;
   started: boolean;
@@ -22,7 +24,7 @@ export interface SessionView {
   settled: boolean;
 }
 
-const emptyView = (): SessionView => ({ items: [], plan: [], autoDecisions: [], editPolicy: null, failure: null, started: false, active: false, settled: false });
+const emptyView = (): SessionView => ({ items: [], plan: [], autoDecisions: [], editPolicy: null, executionSettings: null, failure: null, started: false, active: false, settled: false });
 
 /**
  * Accumulates the events of one execution. Each event is applied once, at a cost that does not
@@ -80,6 +82,7 @@ export class SessionLog {
       if (event.kind !== "completed") state.failure = event;
     }
     if (event.kind === "edit_policy") state.editPolicy = event;
+    if (event.kind === "execution_settings") state.executionSettings = event;
     if (event.kind === "permission_auto_decision") state.autoDecisions.push(event);
     if (event.kind === "agent_message_chunk") this.#message(event);
     if (event.kind === "tool_call" || event.kind === "tool_call_update") this.#tool(event);

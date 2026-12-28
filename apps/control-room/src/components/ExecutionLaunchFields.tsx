@@ -2,6 +2,7 @@ import type { ProviderStatus } from "../services/contracts.js";
 import type { ExecutionLaunch } from "./useExecutionLaunch.js";
 import { AutonomySummary } from "./AutonomySummary.js";
 import { EditPolicyFields } from "./EditPolicyFields.js";
+import { ExecutionSettingsNotice } from "./ExecutionSettingsNotice.js";
 import { Select } from "./Select.js";
 
 function choiceLabel({ label, available, authenticated }: ProviderStatus): string {
@@ -49,7 +50,8 @@ export function ExecutionLaunchFields({ launch, busy, roots = [], worktree = fal
           )}
         </div>
       )}
-      <AutonomySummary policy={launch.policy} providers={choices} review={launch.editPolicy === "review"} error={launch.policyError} conflict={launch.conflict} />
+      <AutonomySummary policy={launch.policy} providers={choices} review={launch.editPolicy === "review"} error={launch.policyError} conflict={launch.policyConflict} />
+      <ExecutionSettingsNotice summary={launch.executionSummary} conflict={launch.executionIssue} error={launch.executionError} />
       <details className="advanced-options">
         <summary>Opções avançadas</summary>
         <EditPolicyFields profile={!!launch.policy} value={launch.editPolicy} onChange={launch.setEditPolicy} busy={busy} supportsScope={!launch.provider || launch.provider === "auto" ? "auto" : Boolean(chosen?.editPolicies?.includes("scope"))} roots={roots} worktree={worktree} />

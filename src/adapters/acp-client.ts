@@ -184,8 +184,7 @@ export class AcpClient {
         // After the model, because each model announces its own levels.
         if (request.thoughtLevel) {
           const { thoughtLevel } = request;
-          const level = options.find((item): item is SelectOption => item.type === "select" &&
-            (item.category === "thought_level" || item.id === "thought_level" || item.id === "reasoning_effort"));
+          const level = thoughtLevelOption(options);
           const announced = level ? flattenOptions(level.options).map((item) => item.value) : [];
           if (level && announced.includes(thoughtLevel)) {
             if (level.currentValue !== thoughtLevel) await select(level, thoughtLevel, "o nível de raciocínio");
@@ -215,7 +214,7 @@ export class AcpClient {
         }
       }, (notification) => {
         const incomingKind: string = notification.update.sessionUpdate;
-        if (incomingKind === "edit_policy" || incomingKind === "permission_auto_decision" || incomingKind === "area_scope" || incomingKind === "autonomy_policy") return;
+        if (incomingKind === "edit_policy" || incomingKind === "permission_auto_decision" || incomingKind === "area_scope" || incomingKind === "autonomy_policy" || incomingKind === "execution_settings") return;
         // Configuration updates always feed the mode confirmation; nothing else counts outside the turn.
         if (notification.sessionId === sessionId) observed.accept(notification);
         if (!turn.active) return;
@@ -536,6 +535,12 @@ class ObservedSettings {
 export function modelOption(options: readonly acp.SessionConfigOption[]): SelectOption | undefined {
   const selects = options.filter((item): item is SelectOption => item.type === "select");
   return selects.find((item) => item.id === "model") ?? selects.find((item) => item.category === "model");
+}
+
+/** The reasoning selector of a session. The catalog and the runs must agree on it. */
+export function thoughtLevelOption(options: readonly acp.SessionConfigOption[]): SelectOption | undefined {
+  return options.find((item): item is SelectOption => item.type === "select" &&
+    (item.category === "thought_level" || item.id === "thought_level" || item.id === "reasoning_effort"));
 }
 
 /** Changes one setting. Some agents answer with the previous value and confirm in a later update; null means never confirmed. */

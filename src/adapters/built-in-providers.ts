@@ -2,15 +2,16 @@ import type { ProviderName } from "../core/contracts.js";
 import type { ProviderRegistration } from "../core/provider-registry.js";
 import { AcpAgentAdapter } from "./acp-agent-adapter.js";
 import type { AcpSessionInfo } from "./acp-client.js";
-import { AntigravityAcpClient, antigravityAcpLaunch } from "./antigravity-acp.js";
+import { AntigravityAcpClient, antigravityAcpLaunch, antigravityRestrictedMode } from "./antigravity-acp.js";
 import { antigravityCandidates, antigravityDirectories, resolveAntigravityRuntime } from "./antigravity-runtime.js";
 import { AntigravityAdapter } from "./antigravity.js";
 import { ClaudeAcpClient } from "./claude-acp.js";
 import { claudeAcpEntry, resolveClaudeRuntime } from "./claude-runtime.js";
 import { ClaudeAdapter } from "./claude.js";
-import { CodexAcpClient } from "./codex-acp.js";
+import { CodexAcpClient, codexRestrictedMode } from "./codex-acp.js";
 import { codexAcpEntry, codexDesktopDirectories, resolveCodexRuntime } from "./codex-runtime.js";
 import { CodexAdapter } from "./codex.js";
+import { groupUnavailable } from "./group-acp.js";
 import { findInstallations } from "./installations.js";
 
 export const builtInProviderIds: readonly ProviderName[] = ["codex", "claude", "antigravity"];
@@ -26,13 +27,14 @@ function codex(executablePath: () => string | null): ProviderRegistration {
   return {
     descriptor: {
       id: "codex", label: "Codex", transport: "acp", roles: { implementer: true, reviewer: true }, automaticByDefault: true,
+      restrictedExecution: { kind: "agent_mode", mode: codexRestrictedMode }, groupChat: { unavailable: groupUnavailable.codex },
       affinity: { implementation: 90, review: 86, planning: 78, research: 65, testing: 92, documentation: 78, unknown: 75 },
       loginCommand: "codex login", loginHint: "Entre com a sua conta ChatGPT no Codex.",
       executableNames: ["codex.exe", "codex"]
     },
     installations: (active) => findInstallations({ name: "codex", directories: codexDesktopDirectories(), active }),
     adapter: new AcpAgentAdapter(new CodexAdapter("default", resolveRuntime, client), {
-      client, confirmsLogin: () => false, catalogPolicy: { selectableModes: ["read-only", "workspace-write"] }
+      client, confirmsLogin: () => false, catalogPolicy: { selectableModes: ["read-only", "workspace-write"], restrictedMode: codexRestrictedMode }
     })
   };
 }
@@ -44,6 +46,7 @@ function claude(executablePath: () => string | null): ProviderRegistration {
     descriptor: {
       id: "claude", label: "Claude Code", transport: "acp", roles: { implementer: true, reviewer: true }, automaticByDefault: true,
       editPolicies: ["scope", "review"], areaExecution: true, supportsToolDenial: true, supportsAutonomy: true,
+      restrictedExecution: { kind: "read_tools" }, groupChat: "checked_on_open",
       // No terminal is exposed to Claude, so it cannot run the tests it writes.
       affinity: { implementation: 82, review: 90, planning: 86, research: 72, testing: 60, documentation: 84, unknown: 74 },
       loginCommand: "claude auth login", loginHint: "Entre com a sua conta Claude no Claude Code.",
@@ -62,6 +65,7 @@ function antigravity(executablePath: () => string | null): ProviderRegistration 
   return {
     descriptor: {
       id: "antigravity", label: "Antigravity", transport: "acp", roles: { implementer: true, reviewer: true }, automaticByDefault: true,
+      restrictedExecution: { kind: "agent_mode", mode: antigravityRestrictedMode }, groupChat: { unavailable: groupUnavailable.antigravity },
       affinity: { implementation: 72, review: 80, planning: 84, research: 90, testing: 70, documentation: 78, unknown: 73 },
       loginCommand: "agy", loginHint: "Abra o agy uma vez e entre com a sua conta Google.",
       executableNames: ["agy.exe", "agy"]
@@ -69,7 +73,7 @@ function antigravity(executablePath: () => string | null): ProviderRegistration 
     installations: (active) => findInstallations({ name: "agy", directories: antigravityDirectories(), active }),
     // The agy CLI has no login status command; the session answer carries the plan of the signed-in account.
     adapter: new AcpAgentAdapter(new AntigravityAdapter(resolveRuntime, client), {
-      client, confirmsLogin: reportsAccountTier, catalogPolicy: { selectableModes: ["default"] }
+      client, confirmsLogin: reportsAccountTier, catalogPolicy: { selectableModes: ["default"], restrictedMode: antigravityRestrictedMode }
     })
   };
 }

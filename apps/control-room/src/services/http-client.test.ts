@@ -39,6 +39,19 @@ describe("HTTP Control Room client", () => {
     expect(fetch).toHaveBeenNthCalledWith(6, "/api/control-room/tasks/t/execute", expect.objectContaining({ body: '{"provider":"auto"}' }));
     expect(fetch).toHaveBeenNthCalledWith(7, "/api/control-room/tasks/t/commit-suggestion", expect.objectContaining({ body: '{"provider":"claude","model":"sonnet"}' }));
   });
+  it("lê e grava as configurações de execução somente no escopo pedido", async () => {
+    const fetch = vi.fn(async () => Response.json({}));
+    stubApi(fetch);
+    const api = createHttpControlRoomClient("/api/control-room");
+    await api.getExecutionSettings!();
+    await api.saveExecutionSettings!({ mode: "restricted", thoughtLevels: { codex: null } }, "p/a&x");
+    await api.saveExecutionSettings!(null);
+    const base = "/api/control-room/execution-settings";
+    expect(fetch).toHaveBeenNthCalledWith(1, base, expect.anything());
+    expect(fetch).toHaveBeenNthCalledWith(2, base + "?projectId=p%2Fa%26x",
+      expect.objectContaining({ method: "POST", body: '{"settings":{"mode":"restricted","thoughtLevels":{"codex":null}}}' }));
+    expect(fetch).toHaveBeenNthCalledWith(3, base, expect.objectContaining({ method: "POST", body: '{"settings":null}' }));
+  });
   it.each(["tasks", "projects"] as const)("requests an edit for a selection in %s", async (scope) => {
     const result = { replacement: "Olá", provider: "fake" };
     const fetch = vi.fn().mockResolvedValue(Response.json(result));

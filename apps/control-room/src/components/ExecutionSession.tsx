@@ -51,6 +51,7 @@ export function ExecutionSession({ client, executionId, showRequest = true, show
   const queued = preparing && task.waitingForSlot;
   const editPolicy = session.view.editPolicy?.payload;
   const autonomy = recordedPolicy(editPolicy?.autonomy);
+  const settings = session.view.executionSettings?.payload;
   // Persisted fallback for runs without streamed text (legacy history or a reload). For a failed or
   // cancelled run it is kept as partial output, unless it merely repeats the reason shown above.
   const persisted = execution.output?.trim() || "";
@@ -74,6 +75,8 @@ export function ExecutionSession({ client, executionId, showRequest = true, show
       <div className="session-status" role="status" aria-live="polite">
         <span className={`connection-pill ${connection}`}>{queued ? "Na fila" : preparing && (connection === "connecting" || connection === "live") ? "Preparando…" : connectionCopy[connection]}</span>
         {execution.model && <span className="provider-tag">{execution.model}</span>}
+        {settings?.mode === "restricted" && <span className="provider-tag">Modo restrito</span>}
+        {typeof settings?.thoughtLevel === "string" && <span className="provider-tag">Raciocínio: {settings.thoughtLevel}</span>}
         {execution.transport === "legacy" && <span className="provider-tag">Legado</span>}
         {active && (
           <button className="secondary session-cancel" disabled={pendingAction} onClick={() => void session.cancel()}>

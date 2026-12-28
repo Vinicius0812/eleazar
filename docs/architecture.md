@@ -38,7 +38,7 @@ Traduzem o contrato interno para a interface oficial de cada agente:
 - Claude Code: ponte ACP sobre o CLI nativo, so com ferramentas de arquivo.
 - Antigravity: servidor ACP nativo do CLI (`agy acp`), com sandbox habilitado e modo `default`.
 
-`AgentRunRequest.restricted` pede a politica mais restrita do adaptador e nunca concede permissoes. Ele nao substitui `tools: "deny"`, que so existe em adaptadores com sessao sem ferramentas. `src/provider-probe.ts` usa os mesmos adaptadores para a [validacao dos provedores reais](validacao-provedores.md).
+`AgentRunRequest.restricted` pede a politica mais restrita do adaptador e nunca concede permissoes. Ele nao substitui `tools: "deny"`, que so existe em adaptadores com sessao sem ferramentas. No Control Room, `src/core/execution-settings.ts` resolve a heranca entre global e projeto e descreve as capacidades a partir do descritor e da ultima verificacao; o executor aplica o resultado no despacho. `src/provider-probe.ts` usa os mesmos adaptadores para a [validacao dos provedores reais](validacao-provedores.md).
 
 ### Credenciais
 

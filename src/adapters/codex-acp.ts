@@ -3,6 +3,8 @@ import { acpEnvironment, codexAcpEntry, resolveCodexRuntime, type CodexRuntime }
 
 export type CodexAcpSessionInfo = AcpSessionInfo & { runtime: CodexRuntime };
 
+export const codexRestrictedMode = "read-only";
+
 /** Codex policy: workspace write with explicit approval and no network. */
 export class CodexAcpClient extends AcpClient {
   constructor(deps: { entryPath: string; resolveRuntime: () => Promise<CodexRuntime> } = {
@@ -13,7 +15,7 @@ export class CodexAcpClient extends AcpClient {
       launch: () => nodeAcpLaunch(deps.entryPath),
       requiredMode: "workspace-write",
       // The bridge sends this mode's sandbox with every turn. Commands and skills stay available, so it is not `tools`.
-      restrictedMode: "read-only",
+      restrictedMode: codexRestrictedMode,
       environment: (runtime) => acpEnvironment(runtime.path)
     });
   }

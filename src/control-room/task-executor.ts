@@ -7,6 +7,7 @@ import { ProjectAreas } from "./project-areas.js";
 import { sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { turnAutonomy } from "../core/autonomy.js";
+import { executionSettings, restrictedConflict, thoughtLevelFor, type EffectiveExecutionSettings } from "../core/execution-settings.js";
 import type { Orchestrator, OrchestratorRun } from "../core/orchestrator.js";
 import type { ProviderRegistry } from "../core/provider-registry.js";
 import { resolvePurpose, validatePurposeChoice } from "../core/purpose-defaults.js";
@@ -158,10 +159,15 @@ export class ControlRoomTaskExecutor {
     const project = this.service.getProject(scope.projectId);
     if (!project) throw Object.assign(new Error("Projeto não encontrado."), { statusCode: 404 });
     const area = scope.areaId === null ? undefined : new ProjectAreas(this.service).require(scope.projectId, scope.areaId);
+    const autonomy = turnAutonomy(this.service.store, scope.projectId, "scope", area?.id);
+    const restricted = this.turnSettings(scope.projectId).mode === "restricted";
+    const refused = restricted ? restrictedConflict({ area: area !== undefined, autonomy: autonomy !== undefined }) : null;
+    if (refused) throw conflict(refused);
     const route = await this.runner.router.route({
       prompt: "", taskKind: scope.kind,
       ...(area ? { requireAreaExecution: true } : {}),
-      ...(turnAutonomy(this.service.store, scope.projectId, "scope", area?.id) ? { requireAutonomy: true } : {})
+      ...(autonomy ? { requireAutonomy: true } : {}),
+      ...(restricted ? { requireRestricted: true } : {})
     });
     return this.selectByHistory(scope, route, area?.directoryId ?? project.directories[0]!.id, true);
   }
@@ -466,6 +472,10 @@ export class ControlRoomTaskExecutor {
         throw conflict("A política de autonomia mudou durante a preparação. Revise e execute novamente.");
       }
     };
+    const execution = this.turnSettings(task.projectId);
+    const restricted = execution.mode === "restricted";
+    const refused = restricted ? restrictedConflict({ area: task.areaId !== undefined, autonomy: autonomy !== undefined }) : null;
+    if (refused) throw conflict(refused);
     const automatic = preferredProvider === "auto";
     if (automatic) preferredProvider = undefined;
     if (model && !preferredProvider) throw new Error("Selecione o provedor do modelo antes de executar.");
@@ -510,15 +520,17 @@ export class ControlRoomTaskExecutor {
     }
     const supportsAutonomy = (id: string) => this.usesAcp(id) && this.registry.get(id)?.descriptor.supportsAutonomy === true;
     if (autonomy && preferredProvider && !supportsAutonomy(preferredProvider)) throw conflict("O provedor escolhido não oferece suporte ao perfil de autonomia.");
+    if (restricted && preferredProvider && this.registry.get(preferredProvider)) this.requireRestrictedPolicy(preferredProvider);
     if (autonomy?.paths.length && !area) assertSeparateRoots(this.requireTaskDirectories(task));
     const briefing = area ? "" : this.catalog.briefing(task);
-    const request: AgentRunRequest = { ...makeRunRequest(task, area ? { ...directory, path: area.path } : directory, null, followUp, Boolean(sessionId), briefing),
+    const baseRequest: AgentRunRequest = { ...makeRunRequest(task, area ? { ...directory, path: area.path } : directory, null, followUp, Boolean(sessionId), briefing),
       ...(autonomy ? { autonomy } : {}), assertCurrentPolicy: checkPolicy };
     const route = await this.runner.router.route({
-      prompt: request.prompt,
+      prompt: baseRequest.prompt,
       taskKind: task.kind,
       ...(area ? { requireAreaExecution: true } : {}),
       ...(autonomy ? { requireAutonomy: true } : {}),
+      ...(restricted ? { requireRestricted: true } : {}),
       ...(preferredProvider ? { preferredProvider } : {})
     });
     if (autonomy && (!route.selected || !supportsAutonomy(route.selected) || (preferredProvider && preferredProvider !== route.selected))) {
@@ -535,6 +547,10 @@ export class ControlRoomTaskExecutor {
     if (imageInput && provider !== imageInput.provider) throw conflict("O roteador não selecionou o provedor autorizado para as imagens.");
     if (area && !supportsArea(provider)) throw conflict("Nenhum provedor ACP compatível pode executar esta Área.");
     const isAcp = this.usesAcp(provider);
+    if (restricted) this.requireRestrictedPolicy(provider);
+    const thoughtLevel = thoughtLevelFor(execution, provider);
+    if (thoughtLevel && !isAcp) throw conflict(`${this.registry.label(provider)} não usa ACP e não aceita o nível de raciocínio configurado.`);
+    const request: AgentRunRequest = { ...baseRequest, ...(restricted ? { restricted: true as const } : {}), ...(thoughtLevel ? { thoughtLevel } : {}) };
     if ((model || sessionId) && !isAcp) throw new Error("Modelo e sessao requerem um provedor ACP.");
     if (sessionId && !this.authorizedSession(task, provider, sessionId)) throw new Error("Sessao ACP nao pertence ao provedor e escopo desta tarefa, ou nao possui registro das raizes atuais. Inicie uma sessao nova.");
     if (imageInput) await this.requireImageSupport(provider, directory.id);
@@ -549,8 +565,10 @@ export class ControlRoomTaskExecutor {
       if (config?.models.some((item) => item.id === preferredModel)) model = preferredModel;
     }
     if (sessionId && !(await this.providerConfig(provider, directory.id)).capabilities?.loadSession) throw new Error("O provedor ACP não anuncia retomada de sessão.");
+    if (!area) await this.requireAnnouncedSettings(provider, directory.id, request, model, Boolean(sessionId));
 
     checkPolicy();
+    this.assertCurrentSettings(task.projectId, provider, request);
     this.assertOpen();
     if (this.runner.router.quotaExhausted?.(provider)) throw conflict(this.quotaMessage(provider));
     const queued = this.mustWait(task, provider, isolates);
@@ -649,6 +667,10 @@ export class ControlRoomTaskExecutor {
       sessionId: sessionId ?? "", kind: "edit_policy", payload: { mode: editPolicy, roots: directories.map((item) => canonicalRoot(item.path)), scopeExpansion: false,
         ...(request.autonomy ? { autonomy: request.autonomy } : {}) }
     });
+    // What was requested for this turn; turns without a choice keep the history they always had.
+    if (request.restricted || request.thoughtLevel) this.service.recordAgentUpdate(execution.id, dispatched.dispatchLease, {
+      sessionId: sessionId ?? "", kind: "execution_settings", payload: { mode: request.restricted ? "restricted" : "standard", thoughtLevel: request.thoughtLevel ?? null }
+    });
     // Nothing below can throw: from here on the turn always ends through `runAndPersist`.
     this.active.set(execution.id, controller);
     if (coordinated) this.service.store.holdWriteScope(task.id);
@@ -718,6 +740,7 @@ export class ControlRoomTaskExecutor {
       }
       request.signal?.throwIfAborted();
       request.assertCurrentPolicy?.();
+      this.assertCurrentSettings(task.projectId, selectedProvider, request);
       if (this.runner.router.quotaExhausted?.(selectedProvider)) throw conflict(this.quotaMessage(selectedProvider));
       const outcome = await this.runner.run(request, selectedProvider);
       try { request.assertAreaScope?.(); } catch (error) { snapshot = null; throw error; }
@@ -758,6 +781,44 @@ export class ControlRoomTaskExecutor {
 
   private usesAcp(provider: ProviderName): boolean {
     return this.registry.get(provider)?.descriptor.transport === "acp";
+  }
+
+  private turnSettings(projectId: string): EffectiveExecutionSettings {
+    return executionSettings(this.service.store, projectId).effective;
+  }
+
+  private requireRestrictedPolicy(provider: ProviderName): void {
+    if (this.usesAcp(provider) && this.registry.get(provider)?.descriptor.restrictedExecution) return;
+    throw conflict(`${this.registry.label(provider)} não oferece um modo restrito. Escolha outro provedor ou o modo padrão nas configurações de execução.`);
+  }
+
+  /** A turn that waited must not start with settings the operator has already replaced. A running turn keeps its own. */
+  private assertCurrentSettings(projectId: string, provider: ProviderName, request: AgentRunRequest): void {
+    const current = this.turnSettings(projectId);
+    if ((current.mode === "restricted") !== (request.restricted === true) || thoughtLevelFor(current, provider) !== request.thoughtLevel) {
+      throw conflict("As configurações de execução mudaram durante a preparação. Revise e execute novamente.");
+    }
+  }
+
+  /**
+   * Refuses early what the provider is known not to announce. Without an answer, or with a model whose levels were not
+   * listed, the session of the turn decides: it confirms mode and level, or fails, before the prompt.
+   */
+  private async requireAnnouncedSettings(provider: ProviderName, directoryId: string, { restricted, thoughtLevel }: AgentRunRequest,
+    model: string | undefined, resumed: boolean): Promise<void> {
+    const policy = this.registry.get(provider)?.descriptor.restrictedExecution;
+    const agentMode = restricted && policy?.kind === "agent_mode" ? policy.mode : null;
+    if (!agentMode && (!thoughtLevel || resumed)) return;
+    const config = await this.providerConfig(provider, directoryId).catch(() => null);
+    if (!config?.execution) return;
+    if (agentMode && config.execution.restrictedMode === false) {
+      throw conflict(`${this.registry.label(provider)} não anunciou o modo ${agentMode}, exigido pelo modo restrito. Nada foi enviado.`);
+    }
+    if (!thoughtLevel || resumed || (model && model !== config.defaultModel)) return;
+    const levels = config.execution.thoughtLevel?.options.map(({ id }) => id) ?? [];
+    if (!levels.includes(thoughtLevel)) {
+      throw conflict(`${this.registry.label(provider)} não anunciou o nível de raciocínio ${thoughtLevel}. Disponíveis: ${levels.join(", ") || "nenhum"}. Nada foi enviado.`);
+    }
   }
 
   private async requireImageSupport(provider: ProviderName, directoryId: string): Promise<void> {

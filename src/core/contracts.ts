@@ -39,6 +39,13 @@ export interface ProviderDescriptor {
   areaExecution?: true;
   /** The adapter enforces a session with no tools, including reads. */
   supportsToolDenial?: true;
+  /**
+   * How the adapter runs a `restricted` turn. `read_tools`: Eleazar leaves only the read tools. `agent_mode`: the
+   * agent's own mode, which must be announced and confirmed by the session. Absent: it refuses restricted turns.
+   */
+  restrictedExecution?: { kind: "read_tools" } | { kind: "agent_mode"; mode: string };
+  /** Place in the group chat. Absent: there is no reviewed text-only session for it. */
+  groupChat?: "checked_on_open" | { unavailable: string };
   id: ProviderName;
   label: string;
   transport: "acp" | "legacy";
@@ -104,8 +111,18 @@ export interface ProviderInstallation {
   active: boolean;
 }
 
+/** What an opened session announced about the advanced execution settings, for its default model. */
+export interface AnnouncedExecution {
+  /** Whether the agent's restricted mode is listed; null when the adapter does not use one. */
+  restrictedMode: boolean | null;
+  /** Null when the session has no reasoning selector. */
+  thoughtLevel: { options: Array<{ id: string; name: string }>; current: string } | null;
+}
+
 /** Result of opening and closing one agent session. No prompt is ever sent. */
 export interface AgentVerification {
+  /** Absent when no session was opened. */
+  execution?: AnnouncedExecution;
   provider: ProviderName;
   /** Whether the agent answered over its protocol. */
   connected: boolean;
@@ -215,6 +232,7 @@ export interface ProviderCatalog {
   models: Array<{ id: string; name: string }>;
   defaultModel: string | null;
   capabilities?: { loadSession?: boolean; promptImage?: boolean };
+  execution?: AnnouncedExecution;
 }
 
 /** Stable provider-neutral catalog returned by the local Control Room API. */
@@ -227,6 +245,8 @@ export interface RouteRequest {
   requireAreaExecution?: boolean;
   requireAutonomy?: boolean;
   requireToolDenial?: boolean;
+  /** Only providers that declare a restricted policy. */
+  requireRestricted?: boolean;
   prompt: string;
   preferredProvider?: ProviderName;
   taskKind?: TaskKind;

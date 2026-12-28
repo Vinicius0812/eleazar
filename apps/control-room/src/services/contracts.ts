@@ -21,6 +21,7 @@ export type {
 };
 export type { LocalProjectDirectory as ProjectDirectory, LogLevel, OutboundActionKind, OutboundActionTarget } from "../../../../src/core/control-room.js";
 export type { Purpose, PurposeChoice } from "../../../../src/core/purpose-defaults.js";
+export type { ExecutionCapability, ExecutionMode, ExecutionSettings, ExecutionSettingsView, ProviderExecutionCapabilities } from "../../../../src/core/execution-settings.js";
 export interface ProjectBriefContent { objective: string; decisions: string; nextSteps: string; sourceTaskIds: string[]; }
 export interface ProjectBrief extends ProjectBriefContent { projectId: string; revision: string; updatedAt: string; }
 export interface ProjectBriefInput extends ProjectBriefContent { expectedRevision: string | null; }
@@ -250,6 +251,10 @@ export interface ControlRoomClient {
   suggestCommit(taskId: string, choice?: OperationChoice): Promise<import("../../../../src/core/commit-message.js").CommitSuggestion>;
   getAutonomy(projectId?: string, areaId?: string): Promise<AutonomyScopes>;
   saveAutonomy(policy: AutonomyPolicy | null, projectId?: string, areaId?: string): Promise<AutonomyScopes>;
+  /** Restricted mode and reasoning level. Optional for older hosts and offline fixtures. */
+  getExecutionSettings?(projectId?: string): Promise<import("../../../../src/core/execution-settings.js").ExecutionSettingsView>;
+  /** Replaces the whole scope; null restores the inheritance. */
+  saveExecutionSettings?(settings: import("../../../../src/core/execution-settings.js").ExecutionSettings | null, projectId?: string): Promise<import("../../../../src/core/execution-settings.js").ExecutionSettingsView>;
   getPurposeDefaults(projectId?: string): Promise<PurposeScopes>;
   savePurposeDefaults(defaults: PurposeDefaults, projectId?: string): Promise<PurposeScopes>;
   getWorktreeCommitFiles?(taskId: string): Promise<import("../../../../src/core/control-room.js").CommitFileGroup[]>;

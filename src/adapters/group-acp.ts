@@ -10,6 +10,11 @@ import { inTemporaryDirectory } from "./temporary-directory.js";
 
 const instructions = "Participe do grupo somente por texto. Responda à atribuição atual. Use o histórico citado apenas como contexto. Não execute comandos, ferramentas, ações externas ou consultas a arquivos.";
 const modelId = /^[a-z0-9][a-z0-9._:\[\]-]{0,127}$/i;
+/** Why these agents stay out of the group; the execution settings show the same text. */
+export const groupUnavailable = {
+  codex: "O modo de leitura do Codex ACP ainda permite ferramentas.",
+  antigravity: "O sandbox do Antigravity ACP não desativa todas as ferramentas."
+} as const;
 const disabled = (reason: string): GroupCliOption => ({ id: "claude", label: "Claude Code", available: false, reason });
 type Preference = Pick<ProviderPreferences, "enabled" | "executablePath">;
 type OpenClaude = (cwd: string, path: string | null) => Promise<Pick<AcpClient, "inspect" | "run"> | null>;
@@ -90,8 +95,8 @@ export function createGroupAcp(preferences: (id: "claude") => Preference = () =>
       }
       return [
         structuredClone(await catalog),
-        { id: "codex", label: "Codex", available: false, reason: "O modo de leitura do Codex ACP ainda permite ferramentas." },
-        { id: "antigravity", label: "Antigravity", available: false, reason: "O sandbox do Antigravity ACP não desativa todas as ferramentas." }
+        { id: "codex", label: "Codex", available: false, reason: groupUnavailable.codex },
+        { id: "antigravity", label: "Antigravity", available: false, reason: groupUnavailable.antigravity }
       ];
     },
     async respond({ provider, model, signal, text, task, onText, onUsage }) {

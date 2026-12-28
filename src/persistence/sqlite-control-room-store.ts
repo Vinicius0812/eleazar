@@ -31,6 +31,7 @@ import type { ProviderPreferences } from "../core/contracts.js";
 import { comparablePath } from "../core/paths.js";
 import type { PurposeDefaults } from "../core/purpose-defaults.js";
 import { parseAutonomy, type AutonomyPolicy } from "../core/autonomy.js";
+import { parseExecutionSettings, type ExecutionSettings } from "../core/execution-settings.js";
 import type { ProjectBrief } from "../core/project-brief.js";
 import { memoryFingerprint, type MemorySource, type ProjectMemory } from "../core/project-memory.js";
 import type { StoredProjectArea } from "../core/project-area.js";
@@ -42,7 +43,7 @@ import {
 import type { ExecutionFeedback, RoutingDecision, RoutingDecisionFilter, RoutingEvidence, RoutingSettings, RoutingStore } from "../core/routing-intelligence-types.js";
 import type { UsageExecutionRow, UsagePlanningRow, UsageRunRow, UsageScope } from "../core/usage-history-types.js";
 import { scopesOverlap, type WriteScope } from "../core/write-scope.js";
-import { assertSupportedSchema, lookupIndexes, migrateSchema, type Migration } from "./control-room-migrations.js";
+import { assertSupportedSchema, executionPreferences, lookupIndexes, migrateSchema, type Migration } from "./control-room-migrations.js";
 import {
   groupRows, isPresent, mapAgentProfile, mapConversation, mapConversationMessage, mapDelegation, mapDirectory, mapEvent, mapExecution, mapExecutionFileChange, mapExecutionSummary,
   mapFeedback, mapLog, mapOutboundAction, mapPermission, mapPreferences, mapProject, mapSkill, mapTask, mapTransition, nullableString, parseUsage, stringValue, type Row
@@ -68,7 +69,7 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
     mkdirSync(dirname(databasePath), { recursive: true });
     this.#db = new Database(databasePath);
     try {
-      const migrations: Migration[] = [{ version: 1, up: () => this.#createBaseSchema() }, lookupIndexes];
+      const migrations: Migration[] = [{ version: 1, up: () => this.#createBaseSchema() }, lookupIndexes, executionPreferences];
       assertSupportedSchema(this.#db, migrations);
       this.#db.pragma("journal_mode = WAL");
       this.#db.pragma("foreign_keys = ON");
@@ -693,6 +694,22 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
   savePurposeDefaults(projectId: string | null, defaults: PurposeDefaults): void {
     this.#db.prepare(`INSERT INTO purpose_defaults (scope, project_id, defaults_json) VALUES (?, ?, ?)
       ON CONFLICT(scope) DO UPDATE SET defaults_json = excluded.defaults_json`).run(projectId ?? "", projectId, JSON.stringify(defaults));
+  }
+
+  /** A record that cannot be read stops the task instead of running it without the restriction. */
+  getExecutionSettings(projectId: string | null): ExecutionSettings {
+    const row = this.#db.prepare("SELECT settings_json FROM execution_preferences WHERE scope = ?").get(projectId ?? "") as { settings_json: string } | undefined;
+    return row ? parseExecutionSettings(JSON.parse(row.settings_json)) : {};
+  }
+
+  saveExecutionSettings(projectId: string | null, settings: ExecutionSettings | null): void {
+    const value = parseExecutionSettings(settings ?? {});
+    if (!Object.keys(value).length) {
+      this.#db.prepare("DELETE FROM execution_preferences WHERE scope = ?").run(projectId ?? "");
+      return;
+    }
+    this.#db.prepare(`INSERT INTO execution_preferences (scope, project_id, settings_json) VALUES (?, ?, ?)
+      ON CONFLICT(scope) DO UPDATE SET settings_json = excluded.settings_json`).run(projectId ?? "", projectId, JSON.stringify(value));
   }
 
   getProviderPreferences(providerId: string): ProviderPreferences | null {

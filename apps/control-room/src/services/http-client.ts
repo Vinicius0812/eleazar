@@ -192,6 +192,10 @@ export function createHttpControlRoomClient(baseUrl = apiBase): ControlRoomClien
     saveAutonomy(policy, projectId, areaId) {
       return request<import("./contracts.js").AutonomyScopes>("/autonomy" + scopeQuery(projectId, areaId), { method: "POST", body: JSON.stringify({ policy }) });
     },
+    getExecutionSettings(projectId) { return request("/execution-settings" + scopeQuery(projectId), { cache: "no-store" }); },
+    saveExecutionSettings(settings, projectId) {
+      return request("/execution-settings" + scopeQuery(projectId), { method: "POST", body: JSON.stringify({ settings }) });
+    },
     getPurposeDefaults(projectId) { return request<import("./contracts.js").PurposeScopes>(purposeDefaults(projectId)); },
     savePurposeDefaults(defaults, projectId) {
       return request<import("./contracts.js").PurposeScopes>(purposeDefaults(projectId), { method: "POST", body: JSON.stringify({ defaults }) });

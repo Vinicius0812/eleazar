@@ -9,6 +9,7 @@ export * from "./core/contracts.js";
 export { ProviderRegistry, type ProviderRegistration } from "./core/provider-registry.js";
 export * from "./core/cross-review.js";
 export * from "./core/control-room.js";
+export * from "./core/execution-settings.js";
 export { ControlRoomService } from "./core/control-room-service.js";
 export { GitWorktreeProvisioner, taskBranchName } from "./core/git-worktree-provisioner.js";
 export { OutboundActionService } from "./core/outbound-actions.js";

@@ -79,9 +79,32 @@ describe("banco do Control Room", () => {
       expect(store.getExecution("sem-provedor")).toMatchObject({ transport: null });
     } finally { store.close(); }
     const migrated = withDatabase((db) => ({ schema: schema(db), version: version(db) }));
-    expect(migrated.version).toBe(2);
+    expect(migrated.version).toBe(3);
     new SqliteControlRoomStore(path).close();
     expect(withDatabase((db) => ({ schema: schema(db), version: version(db) }))).toEqual(migrated);
+  });
+
+  it("acrescenta as configurações de execução a um banco da versão 2 e preserva o resto", () => {
+    oldestDatabase();
+    const previous = new SqliteControlRoomStore(path);
+    previous.saveAutonomy("p", { profile: "supervised", rules: {}, paths: [] });
+    previous.close();
+    withDatabase((db) => { db.exec("DROP TABLE execution_preferences"); db.pragma("user_version = 2"); });
+    const store = new SqliteControlRoomStore(path);
+    try {
+      expect(store.getExecutionSettings(null)).toEqual({});
+      expect(store.getExecutionSettings("p")).toEqual({});
+      expect(store.getAutonomy("p")).toMatchObject({ profile: "supervised" });
+      expect(store.getExecution("com-provedor")).toMatchObject({ summary: "ok" });
+      store.saveExecutionSettings("p", { mode: "restricted" });
+    } finally { store.close(); }
+    withDatabase((db) => {
+      expect(version(db)).toBe(3);
+      // An unreadable record must stop the task, never run it without the restriction.
+      db.prepare("UPDATE execution_preferences SET settings_json = ?").run('{"mode":"futuro"}');
+    });
+    const reopened = new SqliteControlRoomStore(path);
+    try { expect(() => reopened.getExecutionSettings("p")).toThrow("Modo de execução inválido"); } finally { reopened.close(); }
   });
 
   it("não rotula de novo execuções interrompidas antes de ter transporte", () => {
