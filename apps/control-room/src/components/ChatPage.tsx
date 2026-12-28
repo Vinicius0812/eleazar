@@ -23,6 +23,7 @@ import { CoordinationPanel, ParticipantSelect, eligibleProviders } from "./Coord
 import { WorkspaceSplitter, useCompactPanel, usePanelPreference, usePanelWidth } from "./WorkspaceSplitter.js";
 import { submitOnShortcut } from "./TaskComposer.js";
 import { placeTask } from "../services/board.js";
+import { cliNames, cliReplyProvider, cliSelection, cliTask, emptyPick, isGroupReply, maxCliPicks, type CliPick } from "../services/group-cli.js";
 import { taskStatusLabel } from "../services/labels.js";
 import { lastChatKey } from "../services/startup.js";
 import type { ControlRoomClient, Conversation, ConversationMessage, ConversationMode, ConversationSendContext, ConversationSpace, ConversationSpaceSettings, CoordinationParticipant, CreateCoordinationInput, GroupChatMode, GroupChatOptions, GroupCliProvider, GroupProvider, MemoryRef, Project, ProjectArea, ProviderStatus, Run, Task, TaskOutboundAction, TaskProposal, TaskPullRequest } from "../services/contracts.js";
@@ -47,22 +48,6 @@ export function preferredChatHash(): string {
 type ProposalDelivery = { provider: string; imageIds?: string[] };
 type DraftContext = { key: string; files: File[]; references: ChatReference[]; projectId: string | null };
 const emptyAssignments = { claude: "", codex: "" };
-type CliPick = { provider: GroupCliProvider | ""; model: string; task: string };
-const emptyPick: CliPick = { provider: "", model: "", task: "" };
-const cliReply = /^(claude|codex|antigravity)-(cli|acp)$/;
-const cliNames: Record<GroupCliProvider, string> = { claude: "Claude", codex: "Codex", antigravity: "Antigravity" };
-const cliMention = /(^|[^\w@])@(claude|codex|antigravity)(?![\w-])/gi;
-function cliMentions(text: string): GroupCliProvider[] {
-  const found = new Set<GroupCliProvider>();
-  for (const match of text.matchAll(cliMention)) found.add(match[2]!.toLowerCase() as GroupCliProvider);
-  return [...found];
-}
-function cliTask(text: string, mentioned: boolean) {
-  const stripped = mentioned ? text.replace(cliMention, "$1").replace(/[ \t]{2,}/g, " ").trim() : text.trim();
-  const task = stripped || text.trim();
-  return task.length > 2_000 ? "Responda à mensagem atual." : task;
-}
-function isGroupReply(provider?: string) { return provider === "claude-demo" || provider === "codex-demo" || provider === "claude-api" || provider === "codex-api" || cliReply.test(provider ?? ""); }
 const draftKey = (conversationId: string | null, projectId: string | null, space: ConversationSpace, areaId: string | null) =>
   `eleazar.chatDraft:${JSON.stringify(areaId ? [projectId, conversationId, areaId] : space === "chat" ? [projectId, conversationId, space] : [projectId, conversationId])}`;
 function readDraft(key: string): string {
@@ -125,7 +110,7 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
   const key = draftKey(conversationId, projectId ?? (areaId ? current?.projectId ?? draftProject : null), space, areaId);
   const newestGroupReply = [...chat.messages].reverse().find((message) => isGroupReply(message.provider));
   const previousMode: GroupChatMode | null = newestGroupReply?.provider?.endsWith("-api") ? "live"
-    : cliReply.test(newestGroupReply?.provider ?? "") ? "cli" : newestGroupReply ? "demo" : null;
+    : cliReplyProvider(newestGroupReply?.provider) ? "cli" : newestGroupReply ? "demo" : null;
   const groupMode = general ? (groupSelection?.key === key ? groupSelection.mode : previousMode) : null;
   const groupAvailable = Boolean(general && client.sendGroupMessage && groupOptions?.providers.length === 2);
   const demoAvailable = Boolean(groupAvailable && groupOptions?.demo);
@@ -138,26 +123,13 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
   const [memories, setMemories] = useState<MemoryRef[]>([]);
   const coordinationRequest = useRef<{ signature: string; id: string } | null>(null);
   const [cliPicks, setCliPicks] = useState<CliPick[]>([emptyPick]);
-  const cliEnabled = groupOptions?.cli?.state === "available" ? groupOptions.cli.providers.filter((provider) =>
-    provider.available === true && (provider.models?.length ?? 0) > 0) : [];
+  const cliEnabled = groupOptions?.cli?.state === "available" ? eligibleProviders(groupOptions.cli.providers) : [];
   const cliAvailable = Boolean(general && client.sendGroupCliMessage && cliEnabled.length > 0);
   const [draft, setDraft] = useState(() => ({ key, text: readDraft(key) }));
   const text = draft.key === key ? draft.text : readDraft(key);
-  const cliMentioned = cliMentions(text);
-  const pickValid = (pick: CliPick) => Boolean(pick.provider) &&
-    Boolean(cliEnabled.find((provider) => provider.id === pick.provider)?.models?.some((model) => model.id === pick.model));
-  const pickLabel = (pick: CliPick) => {
-    const provider = cliEnabled.find((item) => item.id === pick.provider);
-    return `${provider?.label ?? pick.provider} · ${provider?.models?.find((model) => model.id === pick.model)?.name ?? pick.model}`;
-  };
-  const cliPairs = cliPicks.map((pick) => `${pick.provider}\u0000${pick.model}`);
-  const cliDuplicate = cliPicks.length > 1 && new Set(cliPairs).size !== cliPairs.length;
-  // @menções filtram todos os participantes selecionados do provedor mencionado.
-  const cliTargets = cliMentioned.length ? cliPicks.filter((pick) => pick.provider && cliMentioned.includes(pick.provider)) : cliPicks;
-  const cliUnknownTarget = cliMentioned.some((id) => !cliEnabled.some((provider) => provider.id === id));
-  const cliUnselectedMention = !cliUnknownTarget && cliMentioned.some(id => !cliTargets.some(pick => pick.provider === id));
-  const cliReady = cliAvailable && cliPicks.length >= 1 && cliPicks.length <= 3 && cliPicks.every(pickValid) && !cliDuplicate &&
-    !cliUnknownTarget && !cliUnselectedMention && cliTargets.length >= 1;
+  const { mentioned: cliMentioned, targets: cliTargets, duplicate: cliDuplicate, unknownTarget: cliUnknownTarget,
+    unselectedMention: cliUnselectedMention, ready: cliPicksReady, isValid: pickValid, label: pickLabel } = cliSelection(cliPicks, cliEnabled, text);
+  const cliReady = cliAvailable && cliPicksReady;
   const updatePick = (index: number, patch: Partial<CliPick>) => {
     setExternalConsent(false);
     setCliPicks((previous) => previous.map((pick, i) => i === index ? { ...pick, ...patch } : pick));
@@ -599,7 +571,7 @@ export function ChatPage({ client, conversationId, facts, busy, projectId = null
                   aria-label={`Remover participante ${number}`} onClick={() => { setExternalConsent(false); setCliPicks((previous) => previous.filter((_, i) => i !== index)); }}>Remover</button>}
               </div>;
             })}
-            {cliPicks.length < 3 && <button type="button" className="secondary" disabled={sending || chat.active}
+            {cliPicks.length < maxCliPicks && <button type="button" className="secondary" disabled={sending || chat.active}
               onClick={() => { setExternalConsent(false); setCliPicks((previous) => [...previous, emptyPick]); }}>Adicionar participante</button>}
             {cliDuplicate && <p role="alert" className="chat-composer-hint">Cada par provedor/modelo só pode aparecer uma vez.</p>}
             {cliUnselectedMention && <p role="alert" className="chat-composer-hint">Selecione um participante para cada provedor mencionado.</p>}
@@ -816,7 +788,7 @@ function ChatMessage({ message, facts, busy, permissions, area, client, reloadAr
   }
   const demoLabel = message.provider === "claude-demo" ? "Claude" : message.provider === "codex-demo" ? "Codex" : null;
   const apiLabel = message.provider === "claude-api" ? "Anthropic API (Claude)" : message.provider === "codex-api" ? "OpenAI API" : null;
-  const cliId = cliReply.exec(message.provider ?? "")?.[1] as GroupCliProvider | undefined;
+  const cliId = cliReplyProvider(message.provider);
   const cliLabel = cliId ? `${cliNames[cliId]} (CLI${message.model ? ` · ${message.model}` : ""})` : null;
   const who = cliLabel ?? apiLabel ?? (demoLabel ? `${demoLabel} (simulado)` : message.mode === "coordinator" ? "Coordenador" : "Assistente");
   const sources = facts.tasks.filter((task) => message.briefSourceTaskIds?.includes(task.id));

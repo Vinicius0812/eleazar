@@ -556,3 +556,68 @@ A próxima entrega sugerida na análise é a Central Git independente das tarefa
 - Uma opção incompatível é recusada antes do prompt. O modo restrito não roda em Áreas nem com perfil de autonomia, e nenhuma das restrições é afrouxada para a tarefa seguir.
 - Nenhuma capacidade foi liberada: chat em grupo e Áreas continuam restritos ao Claude. O chat, os turnos de texto das coordenações e as sugestões de edição e commit não usam estas configurações. Veja [regras e limites](control-room.md#modo-restrito-e-nível-de-raciocínio).
 - Os testes usam agentes simulados. Falta uma rodada com provedores reais a partir do Control Room.
+
+## Etapa 7.4.2.1. Diagnóstico do isolamento dos agentes
+
+- O isolamento atual depende da cooperação do agente. As permissões do Node contêm um agente escrito em Node, mas não os CLIs nativos dos provedores. Veja o [diagnóstico, os limites e as recomendações](isolamento-agentes.md).
+- `tests/agent-isolation.test.ts` exercita o `AcpClient` real com um agente simulado e arquivos sintéticos, incluindo as fugas conhecidas.
+- O código de produção não mudou e nenhuma capacidade foi liberada. A prova passou no Windows, com 14 de 14 testes, em rodada local informada pelo mantenedor.
+
+## Etapas 7.4.2.2 a 7.4.2.5. Controles de isolamento no host
+
+- **7.4.2.2, camada compartilhada.** `src/core/isolation.ts` decide a elegibilidade por papel e separa a garantia do provedor de um sandbox do sistema, que não existe. Todo turno sem ferramentas é interrompido no primeiro evento de ferramenta.
+- **7.4.2.3, grupo.** O transporte de texto recusa provedores não elegíveis, mesmo que anunciem modelos. A tela de capacidades mostra a garantia ou o motivo do bloqueio.
+- **7.4.2.4, Áreas.** Uma pasta com vínculos é recusada antes do início. Uma ferramenta concluída sem autorização do host interrompe o turno e fica registrada.
+- **7.4.2.5, coordenação e revisão.** O plano é bloqueado quando um participante não tem a garantia do papel dele, e a execução registra as garantias usadas. A pasta só é liberada depois que o processo do agente encerra.
+- Codex e Antigravity continuam bloqueados no grupo e nas Áreas. Um agente que age sem informar continua sem contenção. Veja [controles e limites](isolamento-agentes.md#controles-aplicados).
+- Os testes passaram em rodada local informada pelo mantenedor: 627 do núcleo e 343 da interface, com 2 workers. Conter um CLI nativo exige uma etapa própria no sistema operacional.
+
+## Etapa 7.4.3. Validação multiagente
+
+- `tests/multiagent-integration.test.ts` percorre grupo, coordenação, escrita em Área, revisão e consolidação com um processo ACP simulado por turno. Cobre também recusas de Codex e Antigravity, aprovação, cancelamento e ferramenta não autorizada.
+- A revisão do caminho de produção encontrou duas omissões, já corrigidas. O nome da ferramenta concluída não era comparado com o Claude real, e a compactação automática do contexto interromperia uma tarefa de Área. Veja os [controles](isolamento-agentes.md#controles-aplicados).
+- `scripts/smoke-claude-multiagent.ts` prepara uma rodada opcional com o Claude real: dois papéis, dois prompts e nenhuma ferramenta. Veja [comando, limites e cenários não viáveis](validacao-provedores.md#smoke-multiagente-do-claude).
+- A [rodada real](validacao-provedores.md#rodada-real-do-smoke-em-28122026) de 28/12/2026 passou com o Claude Haiku: dois papéis, dois prompts e 31.170 ms. Os testes focais de isolamento e multiagente aprovaram 31 de 31. As duas rodadas foram informadas pelo mantenedor.
+- Nenhuma capacidade foi liberada. A garantia é cooperativa, não um sandbox, e não houve validação real entre provedores.
+
+## Etapa 7.5. Refatoração e dívida técnica
+
+Último lote antes da 8.0, sem mudança intencional de comportamento ou de contratos.
+
+| Arquivo | Antes | Depois | O que saiu |
+| --- | --- | --- | --- |
+| `src/control-room/task-executor.ts` | 957 linhas | 891 | As conferências de Área foram para `area-turn.ts` (71 linhas). O pedido ao agente, as pastas da tarefa e o evento `edit_policy`, antes montado em dois lugares, foram para `run-request.ts` (44) |
+| `runAndPersist`, no mesmo arquivo | 84 linhas | 51 | A preparação do turno de Área |
+| `apps/control-room/src/components/ChatPage.tsx` | 945 linhas | 917 | Menções e seleção de participantes de CLI foram para `services/group-cli.ts` (49). O filtro de provedores utilizáveis passou a ser o mesmo da coordenação |
+
+- O total de linhas de produção cresceu. O ganho está em separar responsabilidades e testá-las sem o executor nem a tela.
+- `tests/area-turn.test.ts` e `services/group-cli.test.ts` foram escritos, mas **ainda não executados**. Falta rodar `npm run check:all` com este lote.
+
+Dívida restante:
+
+- `start`, no executor, ainda reúne validação, escolha de provedor, configurações e fila em cerca de 155 linhas. A extração mais segura é a escolha de provedor e modelo.
+- `ChatPage.tsx` mantém rascunhos, envio e composer no mesmo componente. `App.tsx` (1.572 linhas) não foi alterado.
+- `styles.css` e o armazenamento SQLite continuam grandes.
+- Isolamento no sistema operacional, Codex e Antigravity no grupo e nas Áreas e escrita real em Área continuam pendentes.
+
+## Etapa 8.0. Automações agendadas (planejamento)
+
+Nada foi implementado nem agendado.
+
+**Condições de entrada:** `npm run check:all` aprovado com o lote 7.5 e as decisões abaixo confirmadas pelo mantenedor.
+
+**Escopo proposto para a primeira entrega:**
+
+- Uma automação guarda projeto, pedido, provedor, modelo, horário, fuso e estado. Ela nasce desativada e exige ativação explícita.
+- O agendador vive no host do Control Room e só funciona com ele aberto. Cada disparo cria uma tarefa comum e usa o `ControlRoomTaskExecutor`, com a mesma fila, cotas, políticas e histórico.
+- Cada horário dispara no máximo uma vez, mesmo após reinício. Não há disparo durante manutenção ou encerramento, nem sobre uma rodada anterior ainda ativa.
+- A interface permite pausar, ver a próxima execução e consultar o histórico. Os testes usam relógio e agentes simulados.
+
+**Fora da 8.0:** Agendador de Tarefas do Windows, execução com o Eleazar fechado, coordenações agendadas, aprovação automática de permissões, commit, push, publicação e merge.
+
+**Decisões pendentes:**
+
+1. Horário perdido: a recomendação é registrar e pular, sem recuperar em lote.
+2. Permissão pedida sem operador presente: a recomendação é recusar após um prazo e avisar.
+3. Primeiro modo de execução: a recomendação é começar pelo modo restrito. Escrita em Área fica para depois, porque a garantia atual é cooperativa.
+4. Limite de consumo: definir o máximo de execuções por dia e a pausa após falhas seguidas.

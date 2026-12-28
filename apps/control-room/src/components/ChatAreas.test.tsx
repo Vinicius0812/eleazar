@@ -70,7 +70,8 @@ it("selects an Area in Code, keeps a separate draft, and sends only scoped refer
   expect(screen.queryByRole("combobox", { name: "Área da conversa" })).not.toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Projeto e Área" }));
   expect(screen.getByRole("link", { name: "Nova conversa neste projeto" })).toHaveAttribute("href", "#/chat?space=code&project=p1&area=a1");
-});
+  // The longest flow of this file. Past the limit its body would keep typing into the next test's screen.
+}, 15_000);
 
 it("fails closed if an older server creates a conversation without the requested Area", async () => {
   window.history.replaceState(null, "", "#/chat?space=code&project=p1&area=a1");

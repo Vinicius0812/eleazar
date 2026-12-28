@@ -1,5 +1,6 @@
 import { defineConfig } from "vitest/config";
 import react from "@vitejs/plugin-react";
+import { platform } from "node:os";
 import { fileURLToPath } from "node:url";
 export default defineConfig({
   plugins: [react()],
@@ -14,5 +15,7 @@ export default defineConfig({
     setupFiles: "./src/test-setup.ts",
     include: ["src/**/*.test.{ts,tsx}"],
     restoreMocks: true,
+    // On Windows, one jsdom worker per core starves the long interaction tests until they time out.
+    ...(platform() === "win32" ? { maxWorkers: 2 } : {}),
   },
 });

@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -18,7 +18,12 @@ const pages = (total: () => number) => vi.fn(async ({ before, limit = historyPag
 });
 const view = (client: Partial<ControlRoomClient>, runs: Run[]) =>
   <RunHistory client={client as ControlRoomClient} runs={runs} tasks={[]} projectName={() => "Projeto"} latestLog={() => undefined} onOpen={() => undefined} />;
-const more = () => screen.queryByRole("button", { name: "Carregar mais" });
+/** Looks only in the footer: a role query over the whole screen also computes the name of every run's button. */
+const more = () => {
+  const footer = document.querySelector<HTMLElement>(".panel-footer");
+  if (!footer) throw new Error("The history footer is not on screen.");
+  return within(footer).queryByRole("button", { name: "Carregar mais" });
+};
 
 describe("RunHistory", () => {
   it("carrega as páginas seguintes até o fim, com o estado atual do snapshot", async () => {
