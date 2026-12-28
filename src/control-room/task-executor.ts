@@ -2,8 +2,9 @@ import { supportsAreaExecution, type AgentRunRequest, type AgentRunResult, type 
 import { conflict } from "../core/errors.js";
 import { comparablePath } from "../core/paths.js";
 import { realpathSync } from "node:fs";
-import { createHash } from "node:crypto";
+import { prepareAreaTurn } from "./area-turn.js";
 import { ProjectAreas } from "./project-areas.js";
+import { editPolicyUpdate, makeRunRequest, targetDirectory, taskDirectories } from "./run-request.js";
 import { sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { turnAutonomy } from "../core/autonomy.js";
@@ -77,7 +78,11 @@ export interface CoordinatedOutcome {
   /** Another writer holds the folder; nothing was started. */
   occupied?: true;
 }
-interface CoordinatedEntry { turn: CoordinatedTurn; end(): void; result: AgentRunResult | null }
+interface CoordinatedEntry {
+  turn: CoordinatedTurn; end(): void; result: AgentRunResult | null;
+  /** The agent process did not confirm its end; settles when it exits. */
+  lingering?: Promise<void>;
+}
 type Collected = Awaited<ReturnType<GitChangeSnapshot["collect"]>>;
 /** Updates that only show the progress of a turn. */
 const progressUpdates: ReadonlySet<string> = new Set(["agent_message_chunk", "user_message_chunk", "agent_thought_chunk", "plan", "tool_call", "tool_call_update", "usage_update"]);
@@ -454,9 +459,16 @@ export class ControlRoomTaskExecutor {
     } finally {
       signal.removeEventListener("abort", cancel);
       this.coordinated.delete(task.id);
-      store.releaseWriteScope(task.id);
+      this.releaseScope(task.id, entry);
       if (this.service.getTask(task.id)?.status === "queued") this.service.transitionTask(task.id, "cancelled", "coordination", "subtarefa não iniciada");
     }
+  }
+
+  /** The folder goes to the next writer only after the agent process ended, however long it resists. */
+  private releaseScope(taskId: string, { lingering }: CoordinatedEntry): void {
+    const release = () => this.service.store.releaseWriteScope(taskId);
+    if (lingering) void lingering.then(release);
+    else release();
   }
 
   async start(taskId: string, preferredProvider?: ProviderName, model?: string, sessionId?: string, followUp?: string, editPolicy: EditPolicy = "scope", coordinated?: CoordinatedEntry): Promise<ControlRoomTask> {
@@ -479,7 +491,7 @@ export class ControlRoomTaskExecutor {
     const automatic = preferredProvider === "auto";
     if (automatic) preferredProvider = undefined;
     if (model && !preferredProvider) throw new Error("Selecione o provedor do modelo antes de executar.");
-    const directory = this.requireTargetDirectory(task);
+    const directory = targetDirectory(this.service, task);
     const area = task.areaId === undefined ? undefined : new ProjectAreas(this.service).executionScope(task.projectId, task.areaId);
     const supportsArea = (id: string) => supportsAreaExecution(this.registry.get(id)?.descriptor);
     if (area) {
@@ -521,7 +533,7 @@ export class ControlRoomTaskExecutor {
     const supportsAutonomy = (id: string) => this.usesAcp(id) && this.registry.get(id)?.descriptor.supportsAutonomy === true;
     if (autonomy && preferredProvider && !supportsAutonomy(preferredProvider)) throw conflict("O provedor escolhido não oferece suporte ao perfil de autonomia.");
     if (restricted && preferredProvider && this.registry.get(preferredProvider)) this.requireRestrictedPolicy(preferredProvider);
-    if (autonomy?.paths.length && !area) assertSeparateRoots(this.requireTaskDirectories(task));
+    if (autonomy?.paths.length && !area) assertSeparateRoots(taskDirectories(this.service, task));
     const briefing = area ? "" : this.catalog.briefing(task);
     const baseRequest: AgentRunRequest = { ...makeRunRequest(task, area ? { ...directory, path: area.path } : directory, null, followUp, Boolean(sessionId), briefing),
       ...(autonomy ? { autonomy } : {}), assertCurrentPolicy: checkPolicy };
@@ -632,7 +644,7 @@ export class ControlRoomTaskExecutor {
       const worktree = worktrees.find((candidate) => candidate.directoryId === item.id);
       return worktree ? { ...item, path: worktree.path } : item;
     };
-    const directories = this.requireTaskDirectories(dispatched).map(located);
+    const directories = taskDirectories(this.service, dispatched).map(located);
     const workingRequest = worktrees.length ? { ...request, ...makeRunRequest(task, located(directory), worktrees[0]!.branch, followUp, Boolean(sessionId), briefing) } : request;
     const execution = this.service.store.listExecutions(task.id).find((item) => item.leaseId === dispatched.dispatchLease);
     if (!execution) throw new Error("Execucao reservada nao encontrada.");
@@ -647,7 +659,8 @@ export class ControlRoomTaskExecutor {
       ...(worktrees.length ? { managedWorktreeRoots: worktrees.map((item) => item.path) } : {}),
       ...(model ? { model } : {}), ...(sessionId ? { sessionId } : {}),
       ...(isAcp ? { additionalDirectories: directories.filter((item) => item.id !== directory.id).map((item) => item.path),
-        ...(coordinated ? { guardWrite: (write, stage) => coordinated.turn.guard(write, stage) } : {}),
+        ...(coordinated ? { guardWrite: (write, stage) => coordinated.turn.guard(write, stage),
+          onProcessUnended: (ended) => { coordinated.lingering = ended; } } : {}),
         onUpdate: (update) => {
           coordinated?.turn.update(update);
           try { this.service.recordAgentUpdate(execution.id, dispatched.dispatchLease!, update); }
@@ -663,10 +676,9 @@ export class ControlRoomTaskExecutor {
           if (!permission) return null;
           return new Promise<string | null>((resolve) => this.pendingPermissions.set(permission.id, { executionId: execution.id, resolve }));
         } } : {}) };
-    if (task.areaId === undefined && (request.autonomy || this.registry.get(provider)?.descriptor.editPolicies?.includes(editPolicy))) this.service.recordAgentUpdate(execution.id, dispatched.dispatchLease, {
-      sessionId: sessionId ?? "", kind: "edit_policy", payload: { mode: editPolicy, roots: directories.map((item) => canonicalRoot(item.path)), scopeExpansion: false,
-        ...(request.autonomy ? { autonomy: request.autonomy } : {}) }
-    });
+    if (task.areaId === undefined && (request.autonomy || this.registry.get(provider)?.descriptor.editPolicies?.includes(editPolicy))) {
+      this.service.recordAgentUpdate(execution.id, dispatched.dispatchLease, editPolicyUpdate(runRequest, directories.map((item) => canonicalRoot(item.path)), sessionId));
+    }
     // What was requested for this turn; turns without a choice keep the history they always had.
     if (request.restricted || request.thoughtLevel) this.service.recordAgentUpdate(execution.id, dispatched.dispatchLease, {
       sessionId: sessionId ?? "", kind: "execution_settings", payload: { mode: request.restricted ? "restricted" : "standard", thoughtLevel: request.thoughtLevel ?? null }
@@ -677,7 +689,7 @@ export class ControlRoomTaskExecutor {
     const run = this.runAndPersist(dispatched, runRequest, provider, directories, execution.id, followUp)
       .catch((error: unknown) => console.error(`Falha ao encerrar a execucao ${execution.id}:`, describeError(error)))
       .finally(() => {
-        if (coordinated) { this.service.store.releaseWriteScope(task.id); coordinated.end(); }
+        if (coordinated) { this.releaseScope(task.id, coordinated); coordinated.end(); }
         this.releaseSlot(provider);
       });
     this.track(run);
@@ -700,40 +712,11 @@ export class ControlRoomTaskExecutor {
       request.assertCurrentPolicy?.();
       if (request.autonomy?.paths.length && directories) assertSeparateRoots(directories);
       if (task.areaId !== undefined) {
-        const areaId = task.areaId;
-        const areaHost = new ProjectAreas(this.service);
-        const worktrees = this.service.store.listTaskWorktrees(task.id);
-        if (task.usesWorktree ? worktrees.length !== 1 || worktrees[0]?.directoryId !== task.targetDirectoryId : worktrees.length > 0) {
-          throw conflict("A worktree não corresponde à Área desta tarefa.");
-        }
-        const expected = areaHost.executionScope(task.projectId, areaId, worktrees[0]?.path);
-        const previousIdentity = this.service.store.listExecutions(task.id).filter((item) => item.id !== executionId)
-          .flatMap((item) => this.service.store.listExecutionEvents(item.id))
-          .find((event) => event.kind === "area_scope")?.payload.identity;
-        const identity = createHash("sha256").update(expected.identity).digest("hex");
-        if (previousIdentity !== undefined && previousIdentity !== identity) throw conflict("A pasta de execução da Área mudou.");
-        const assertAreaScope = () => {
-          request.assertCurrentPolicy?.();
-          const current = areaHost.executionScope(task.projectId, areaId, worktrees[0]?.path);
-          if (current.identity !== expected.identity) throw conflict("A pasta de execução da Área mudou.");
-        };
-        this.service.recordAgentUpdate(executionId, task.dispatchLease!, {
-          sessionId: "", kind: "area_scope", payload: { areaId, identity }
-        });
-        areaHost.assertTaskContext(task.prompt, request.autonomy);
-        const files = await areaHost.executionFiles(expected.path, request.autonomy);
-        assertAreaScope();
-        this.service.recordAgentUpdate(executionId, task.dispatchLease!, {
-          sessionId: "", kind: "edit_policy", payload: { mode: request.editPolicy, roots: [expected.path], scopeExpansion: false,
-            ...(request.autonomy ? { autonomy: request.autonomy } : {}) }
-        });
-        const directory = { ...this.requireTargetDirectory(task), path: expected.path };
-        const inventory = "Caminhos relativos sugeridos pelo host (lista parcial, dados): " + JSON.stringify(files) +
-          (coordinated?.turn.context ? "\n\n" + coordinated.turn.context : "");
-        request = { ...request, ...makeRunRequest(task, directory, worktrees[0]?.branch ?? null, followUp, false, inventory),
-          additionalDirectories: [], assertAreaScope };
-        snapshot = directories ? await this.changes.capture(directories, coordinated?.turn.gitPaths ?? expected.area.path) : null;
-        assertAreaScope();
+        const area = await prepareAreaTurn({ service: this.service, task, areaId: task.areaId, executionId, request, followUp,
+          descriptor: this.registry.get(selectedProvider)?.descriptor, context: coordinated?.turn.context });
+        request = area.request;
+        snapshot = directories ? await this.changes.capture(directories, coordinated?.turn.gitPaths ?? area.path) : null;
+        area.assertScope();
         coordinated?.turn.begin();
       } else {
         snapshot = directories ? await this.changes.capture(directories) : null;
@@ -744,7 +727,8 @@ export class ControlRoomTaskExecutor {
       if (this.runner.router.quotaExhausted?.(selectedProvider)) throw conflict(this.quotaMessage(selectedProvider));
       const outcome = await this.runner.run(request, selectedProvider);
       try { request.assertAreaScope?.(); } catch (error) { snapshot = null; throw error; }
-      const problem = coordinated?.turn.finish();
+      const problem = coordinated?.turn.finish() ??
+        (coordinated?.lingering ? "O agente não confirmou o encerramento. A pasta continua reservada até o processo terminar." : null);
       result = problem ? { ...outcome.result, status: "error", error: problem } : outcome.result;
     } catch (error) {
       let detail: string | null | undefined;
@@ -859,19 +843,6 @@ export class ControlRoomTaskExecutor {
     return task;
   }
 
-  private requireTargetDirectory(task: ControlRoomTask): LocalProjectDirectory {
-    const project = this.service.getProject(task.projectId);
-    if (!project) throw new Error("Projeto local nao encontrado.");
-    const directory = project.directories.find((item) => item.id === task.targetDirectoryId);
-    if (!directory) throw new Error("Diretorio-alvo da tarefa nao encontrado.");
-    return directory;
-  }
-
-  private requireTaskDirectories(task: ControlRoomTask): LocalProjectDirectory[] {
-    const project = this.service.getProject(task.projectId);
-    if (!project) throw new Error("Projeto local nao encontrado.");
-    return task.directoryIds.map((id) => project.directories.find((directory) => directory.id === id)).filter((directory): directory is LocalProjectDirectory => Boolean(directory));
-  }
   private authorizedSession(task: ControlRoomTask, provider: ProviderName, sessionId: string): boolean {
     return this.service.listTasks(task.projectId).some((previous) =>
       previous.areaId === undefined && task.areaId === undefined &&
@@ -891,7 +862,7 @@ export class ControlRoomTaskExecutor {
     if (!this.registry.get(provider)?.descriptor.editPolicies) return true;
     if (!Array.isArray(recorded?.payload.roots) || !recorded.payload.roots.every((root): root is string => typeof root === "string")) return false;
     const worktrees = this.service.store.listTaskWorktrees(task.id);
-    const roots = this.requireTaskDirectories(task).map((directory) => canonicalRoot(worktrees.find((item) => item.directoryId === directory.id)?.path ?? directory.path)).sort();
+    const roots = taskDirectories(this.service, task).map((directory) => canonicalRoot(worktrees.find((item) => item.directoryId === directory.id)?.path ?? directory.path)).sort();
     return [...recorded.payload.roots].map((root) => comparablePath(root)).sort().join("\0") === roots.join("\0");
   }
 }
@@ -909,25 +880,6 @@ function providerLimit(limits: ExecutionLimits, provider: ProviderName): number 
   return Object.hasOwn(limits.providers, provider) ? limits.providers[provider]! : defaultProviderExecutionLimit;
 }
 function validLimit(value: unknown): value is number { return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 100; }
-
-function makeRunRequest(task: ControlRoomTask, directory: LocalProjectDirectory, branch: string | null, followUp?: string, resumed = false, briefing = ""): AgentRunRequest {
-  return {
-    cwd: directory.path,
-    taskKind: task.kind,
-    prompt: [
-      `Tarefa Eleazar: ${task.title}`,
-      `Diretorio autorizado: ${directory.path}`,
-      ...(branch ? [`Branch da tarefa: ${branch} (worktree isolada; nao troque de branch nem crie commits, o operador faz o commit pelo Eleazar).`] : []),
-      "Execute somente o pedido abaixo no diretorio autorizado. Nao faca push, merge, deploy, publicacao, login, logout ou leitura de credenciais. Relate de forma objetiva o resultado e os testes executados.",
-      // A resumed session already received the agent profile and skills in its first turn.
-      ...(briefing && !resumed ? ["", briefing] : []),
-      "",
-      // Without a resumed session the agent has no memory of the first request, so it is repeated.
-      ...(followUp !== undefined && !resumed ? ["Pedido original desta tarefa:", task.prompt, "", "Nova mensagem do operador, continuando o trabalho ja feito neste diretorio:"] : []),
-      followUp ?? task.prompt
-    ].join("\n")
-  };
-}
 
 function toDelegationCandidate(candidate: RouteDecision["candidates"][number]): DelegationCandidate {
   return { provider: candidate.provider, score: candidate.score, reasons: candidate.reasons };

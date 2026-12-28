@@ -80,6 +80,8 @@ export class AcpClient {
     sessionMeta?: (request: AgentRunRequest) => Record<string, unknown>;
     strictFileScope?: boolean;
     supportsToolDenial?: boolean;
+    /** Tool name of an update that leaves `name` out, for agents that send it only as extension data. */
+    reportedToolName?: (tool: acp.ToolCallUpdate) => string | undefined;
     autonomyDecision?: (tool: acp.ToolCallUpdate, roots: readonly string[], policy: EditPolicy, autonomy: EffectiveAutonomy,
       managedRoots?: readonly string[], area?: boolean) => ScopedEditDecision & { identity?: string };
     areaReadDecision?: (tool: acp.ToolCallUpdate, root: string) => ScopedEditDecision;
@@ -143,7 +145,7 @@ export class AcpClient {
     let sessionId: string | undefined;
     const response = new ResponseText();
     const observed = new ObservedSettings();
-    const turn: TurnState = { active: false };
+    const turn = newTurn();
     const warnings: string[] = [];
     const configured = turnLimits();
     const limits: ConnectionLimits = { totalMs: request.timeoutMs ?? configured.totalMs, idleMs: request.idleTimeoutMs ?? configured.idleMs };
@@ -218,6 +220,23 @@ export class AcpClient {
         // Configuration updates always feed the mode confirmation; nothing else counts outside the turn.
         if (notification.sessionId === sessionId) observed.accept(notification);
         if (!turn.active) return;
+        const undue = undueToolActivity(request, notification.update, turn.approved, this.deps.reportedToolName);
+        if (undue) {
+          // The window closes first: nothing the agent sends from here on is part of the turn, not even its end.
+          turn.active = false;
+          const tool = notification.update as acp.ToolCallUpdate;
+          const { toolCallId, kind, status, locations } = tool;
+          const name = tool.name ?? this.deps.reportedToolName?.(tool);
+          turn.violation = new Error(undue);
+          try {
+            if (request.assertAreaScope) request.onUpdate?.({ sessionId: notification.sessionId, kind: "permission_auto_decision", payload: {
+              toolCallId, toolName: name === "Read" || name === "Edit" || name === "Write" ? name : "Ferramenta não elegível",
+              locations: (locations ?? []).slice(0, 20).flatMap((item) => typeof item?.path === "string" ? [localPath(item.path).slice(0, 500)] : []),
+              mode: request.editPolicy, decision: "denied", optionId: null, reason: undue } });
+            request.onUpdate?.({ sessionId: notification.sessionId, kind: incomingKind, payload: { toolCallId, title: "Ferramenta não autorizada", kind, status } });
+          } finally { turn.stop?.(turn.violation); }
+          return;
+        }
         if (notification.update.sessionUpdate === "tool_call") response.toolCall();
         if (request.autonomy && (notification.update.sessionUpdate === "tool_call" || notification.update.sessionUpdate === "tool_call_update")) {
           const { toolCallId, name, kind, status } = notification.update;
@@ -247,7 +266,7 @@ export class AcpClient {
     { totalMs, idleMs }: ConnectionLimits,
     operation: (agent: acp.ClientContext, state: Omit<AcpSessionInfo, "sessionId" | "configOptions" | "modes" | "meta">, setActiveSession: (id: string) => void) => Promise<T>,
     onUpdate?: (notification: acp.SessionNotification) => void,
-    turn: TurnState = { active: false },
+    turn: TurnState = newTurn(),
     warnings: string[] = []
   ): Promise<T> {
     // Activity watchdog: any message from the agent counts. A permission waiting for the operator, or a tool
@@ -277,7 +296,15 @@ export class AcpClient {
       .onRequest(acp.methods.client.session.requestPermission, async ({ params }) => {
         touch();
         activity.waitingOperator += 1;
-        try { return await answerPermission(params); } finally { activity.waitingOperator -= 1; touch(); }
+        try {
+          const answer = await answerPermission(params);
+          const { outcome } = answer;
+          // What the agent later reports as done is compared with what the host really granted.
+          if (outcome.outcome === "selected" && params.options.some((item) => item.optionId === outcome.optionId && item.kind.startsWith("allow"))) {
+            turn.approved.set(params.toolCall.toolCallId, params.toolCall.name ?? null);
+          }
+          return answer;
+        } finally { activity.waitingOperator -= 1; touch(); }
       });
     const answerPermission = async (params: acp.RequestPermissionRequest) => {
         // A permission asked outside the turn (replayed history, or late during teardown) is not an
@@ -297,6 +324,8 @@ export class AcpClient {
           try { request.assertAreaScope?.(); return true; } catch { return false; }
         };
         if (!live() || !stillScoped()) return cancelled;
+        // The scope was granted to this session only.
+        if (request.assertAreaScope && params.sessionId !== activeSession) return cancelled;
         const options = params.options.map((item) => ({ id: item.optionId, name: item.name, kind: item.kind }));
         const rawLocations = (params.toolCall.locations ?? []).map((item) => ({ path: typeof item?.path === "string" ? localPath(item.path) : "" }));
         const locations = rawLocations.slice(0, 20).map((item) => item.path.slice(0, 500));
@@ -402,6 +431,7 @@ export class AcpClient {
     let abortListener: (() => void) | undefined;
     let activeSession: string | undefined;
     const interruption = new Promise<never>((_, reject) => {
+      turn.stop = reject;
       if (totalMs !== null) {
         timer = setTimeout(() => reject(new Error(`Tempo ACP esgotado apos ${describeDuration(totalMs)}: limite total do turno (ELEAZAR_AGENT_TURN_TIMEOUT_MINUTES).`)), Math.min(totalMs, maxTimerMs));
       }
@@ -419,16 +449,24 @@ export class AcpClient {
       child.once("exit", (code) => reject(new Error(`${this.provider} ACP encerrou antes do resultado (codigo ${code ?? "desconhecido"}).`)));
     });
     try {
-      return await Promise.race([interruption, (async () => {
+      const settled = await Promise.race([interruption, (async () => {
+        // Without this capability the Claude bridge reports an automatic context compaction as a finished tool call,
+        // which a turn that watches tool activity would take for a tool nobody granted.
+        const watchesTools = request.tools === "deny" || request.assertAreaScope !== undefined;
         const init = await connection.agent.request(acp.methods.agent.initialize, {
-          protocolVersion: acp.PROTOCOL_VERSION, clientCapabilities: { configOptions: { boolean: {} } },
+          protocolVersion: acp.PROTOCOL_VERSION,
+          clientCapabilities: { configOptions: { boolean: {} }, ...(watchesTools ? { session: { compaction: {} } } : {}) },
           clientInfo: { name: "eleazar", version: "0.1.0" }
         }) as acp.InitializeResponse;
         if (init.protocolVersion !== acp.PROTOCOL_VERSION) throw new Error(`Versao ACP incompativel: ${init.protocolVersion}`);
         return operation(connection.agent, { runtime, protocolVersion: init.protocolVersion,
           agentName: init.agentInfo?.name ?? null, capabilities: init.agentCapabilities ?? {} }, (id) => { activeSession = id; });
       })()]);
-    } catch (error) {
+      if (turn.violation) throw turn.violation; // the agent ended its answer together with the undue activity
+      return settled;
+    } catch (caught) {
+      // A caller may also abort on the same event; the violation is still what ended the turn.
+      const error: unknown = turn.violation ?? caught;
       turn.active = false; // interruption: close the window before cancelling and tearing down
       if (activeSession) {
         let limit: ReturnType<typeof setTimeout> | undefined;
@@ -457,6 +495,10 @@ export class AcpClient {
         const warning = `O processo do agente ${this.provider} pode continuar aberto: ${error instanceof Error ? error.message : String(error)}`;
         warnings.push(warning);
         console.warn(warning);
+        request.onProcessUnended?.(new Promise<void>((resolve) => {
+          if (child.exitCode !== null || child.signalCode !== null) resolve();
+          else child.once("exit", () => resolve());
+        }));
       }
       // Each channel closes even if another one fails.
       for (const close of [() => connection.close(), () => child.stdin.end(), () => child.stdout.destroy(), () => child.stderr.destroy()]) {
@@ -500,7 +542,32 @@ export class ResponseText {
  * Explicit window of the new turn: opened right before `session/prompt` is sent and closed when it
  * settles, or earlier when the connection is interrupted (timeout, abort, exit) or cleaned up.
  */
-interface TurnState { active: boolean }
+interface TurnState {
+  active: boolean;
+  /** Tool of each call the host granted, by call id. */
+  approved: Map<string, string | null>;
+  /** Undue tool activity that ended the turn. */
+  violation?: Error;
+  /** Interrupts the connection of this turn. */
+  stop?: (error: Error) => void;
+}
+const newTurn = (): TurnState => ({ active: false, approved: new Map() });
+
+/**
+ * Why a reported tool ends the turn. A turn without tools accepts none, not even a loose update of one. In an Area only a
+ * finished tool counts, since a call is announced before its permission and a refused one ends as failed. It only sees
+ * what the agent reports: one that acts in silence is not detected here.
+ */
+function undueToolActivity(request: AgentRunRequest, update: acp.SessionNotification["update"], approved: ReadonlyMap<string, string | null>,
+  reportedToolName?: (tool: acp.ToolCallUpdate) => string | undefined): string | null {
+  if (update.sessionUpdate !== "tool_call" && update.sessionUpdate !== "tool_call_update") return null;
+  if (request.tools === "deny") return "O agente iniciou uma ferramenta em um turno sem ferramentas. O turno foi interrompido.";
+  if (!request.assertAreaScope || update.status !== "completed") return null;
+  const granted = approved.get(update.toolCallId);
+  const name = update.name ?? reportedToolName?.(update);
+  if (granted !== undefined && (!name || name === granted)) return null;
+  return "O agente concluiu uma ferramenta sem autorização do Eleazar. O turno foi interrompido; confira os arquivos.";
+}
 
 function permissionRequiresElevation(tool: acp.ToolCallUpdate, locations: string[], roots: string[]): boolean {
   if (tool.kind === "fetch") return true;

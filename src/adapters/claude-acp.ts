@@ -24,6 +24,12 @@ export function groupTextOptions() {
   };
 }
 
+/** The bridge reports the end of a tool without `name`; the tool is only in `_meta.claudeCode.toolName`. */
+function claudeToolName({ _meta }: { _meta?: Record<string, unknown> | null }): string | undefined {
+  const claude = _meta?.claudeCode;
+  return claude && typeof claude === "object" && "toolName" in claude && typeof claude.toolName === "string" ? claude.toolName : undefined;
+}
+
 /** Claude's manual permission mode with no inherited user/project tool grants. */
 export class ClaudeAcpClient extends AcpClient {
   constructor(deps: { entryPath: string | (() => string); resolveRuntime: () => Promise<ClaudeRuntime>; groupText?: boolean } = {
@@ -35,6 +41,7 @@ export class ClaudeAcpClient extends AcpClient {
       requiredMode: "default",
       strictFileScope: true,
       supportsToolDenial: true,
+      reportedToolName: claudeToolName,
       editDecision: claudeEditDecision,
       areaReadDecision: claudeAreaReadDecision,
       autonomyDecision: claudeAutonomyDecision,

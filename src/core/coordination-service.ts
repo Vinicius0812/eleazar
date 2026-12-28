@@ -6,12 +6,13 @@ import { conversationTitle, type Conversation, type ConversationStore } from "./
 import {
   basicPlan, buildReport, consolidationTurn, coordinationError as failure, parseCoordinationPlan, parseParticipant, parsePlannerReply, planningTask, requestContext, subtaskTurn,
   type Coordination, type CoordinationParticipant, type CoordinationPlan, type CoordinationResult, type CoordinationRun, type CoordinationStore, type CoordinationSubtask,
-  type CoordinationAreaReview, type CoordinationDecision, type CoordinationIndex, type CoordinationIndexFilter, type CoordinationIndexRow, type CoordinationReviewFile,
+  type CoordinationAreaReview, type CoordinationDecision, type CoordinationIndex, type CoordinationIsolation, type CoordinationIndexFilter, type CoordinationIndexRow, type CoordinationReviewFile,
   type CoordinationReviewStatus, type CoordinationStep, type CoordinationSummary, type CoordinationTurn, type CoordinationView, type CoordinationWriteGrant, type CoordinationWriteRecord, type IndexedCoordinationRun
 } from "./coordination.js";
 import { captureProblem, diffHashOf, newReview, parseReviewReply, reviewTurn, testEvidence, type ReviewCapture } from "./coordination-review.js";
 import type { ControlRoomStore } from "./control-room.js";
 import type { GroupAcp, GroupCliOption } from "./group-chat.js";
+import type { IsolationReader, IsolationRole } from "./isolation.js";
 import { memoryContext, selectMemories, suggestProjectMemories, type MemorySuggestionResult, type ProjectMemoryStore, type UsedMemory } from "./project-memory.js";
 
 export interface CoordinationDeps {
@@ -24,6 +25,8 @@ export interface CoordinationDeps {
   context(conversation: Conversation, references: unknown, mode: "verify" | "refresh"): Promise<{ references: ChatReference[]; context: string }>;
   /** Runs write subtasks. Without it the coordination is text-only. */
   writer?: CoordinationWriter;
+  /** What each provider guarantees in a role. A participant without it blocks the plan and is never replaced. */
+  isolation?: IsolationReader;
   /** Facts for the index that the coordination does not store. */
   areaName?(areaId: string): string | null;
   /** Pending questions and the usage the provider reported, if any. */
@@ -130,6 +133,7 @@ export class CoordinationService {
       return this.#reserve(id, conversationId, async (active) => {
         const options = await this.#options();
         const coordinator = parseParticipant(body.coordinator, options);
+        this.#requireIsolation({ coordinator, subtasks: [] });
         const { references, context } = await this.deps.context(conversation, body.references, "verify");
         if (active.stop.signal.aborted) throw failure(cancelledBeforeSend, 409);
         const memories = this.#memories(conversation, body.memories);
@@ -156,6 +160,7 @@ export class CoordinationService {
     this.assertIdle(conversationId);
     return this.#reserve(id, conversationId, async () => {
       const plan = parseCoordinationPlan(body.plan, await this.#options());
+      this.#requireIsolation(plan);
       const conversation = this.#conversation(conversationId);
       const references = body.refreshContext ? (await this.deps.context(conversation, current.references, "refresh")).references : current.references;
       const { grants: _previous, memories: selected, ...kept } = current;
@@ -186,6 +191,7 @@ export class CoordinationService {
       this.assertIdle(conversationId);
       return this.#reserve(id, conversationId, async (active) => {
         const plan = parseCoordinationPlan(current.plan, await this.#options());
+        const isolation = this.#requireIsolation(plan);
         const conversation = this.#conversation(conversationId);
         const { references, context } = await this.deps.context(conversation, current.references, "verify");
         if (active.stop.signal.aborted) throw failure(cancelledBeforeSend, 409);
@@ -195,7 +201,7 @@ export class CoordinationService {
         const runId = randomUUID();
         const session = writes ? this.#writer().open(conversation, runId, plan, current.grants ?? []) : null;
         const running: Coordination = { ...current, status: "running", notice: null, updatedAt: at };
-        const run: CoordinationRun = { id: runId, coordinationId: id, revision, plan, ...(current.grants ? { grants: current.grants } : {}), references, ...(memories.length ? { memories } : {}), status: "running", report: null, startedAt: at, finishedAt: null,
+        const run: CoordinationRun = { id: runId, coordinationId: id, revision, plan, ...(current.grants ? { grants: current.grants } : {}), ...(isolation.length ? { isolation } : {}), references, ...(memories.length ? { memories } : {}), status: "running", report: null, startedAt: at, finishedAt: null,
           results: plan.subtasks.map((item) => ({ subtaskId: item.id, status: "pending", content: "", error: null, startedAt: null, finishedAt: null,
             ...(item.reviewer ? { review: newReview(item.reviewer) } : {}) })) };
         if (!this.store.startCoordinationRun(running, run)) throw failure("O plano mudou antes da execução. Nada foi enviado.", 409);
@@ -543,6 +549,18 @@ export class CoordinationService {
   #acp(): GroupAcp {
     if (!this.deps.groupAcp) throw failure("CLI/ACP indisponível. Nada foi enviado.", 409);
     return this.deps.groupAcp;
+  }
+  /** Checks every participant in its own role and returns what the run records. The first one without the guarantee stops the plan. */
+  #requireIsolation(plan: CoordinationPlan): CoordinationIsolation[] {
+    const assess = this.deps.isolation;
+    if (!assess) return []; // text only: the group transport already decided who is eligible
+    const check = (role: IsolationRole, participant: CoordinationParticipant, subtaskId: string | null): CoordinationIsolation => {
+      const { eligible, guarantee, osSandbox, reason } = assess(participant.provider, role);
+      if (!eligible) throw failure(`${subtaskId === null ? "Coordenador" : `Subtarefa ${subtaskId}${role === "reviewer" ? ", revisor" : ""}`}: ${reason}`, 409);
+      return { role, subtaskId, participant, guarantee, osSandbox };
+    };
+    return [check("coordinator", plan.coordinator, null), ...plan.subtasks.flatMap(({ id, participant, write, reviewer }) =>
+      [check(write ? "area" : "group", participant, id), ...(reviewer ? [check("reviewer", reviewer, id)] : [])])];
   }
   #writer(): CoordinationWriter {
     if (!this.deps.writer) throw failure("Este servidor não tem um executor para escrever em Áreas.", 409);

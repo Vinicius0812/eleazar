@@ -7,6 +7,7 @@ import type { ConversationStore } from "../core/conversations.js";
 import { CoordinationService, type CoordinationDeps } from "../core/coordination-service.js";
 import { coordinationError as failure, type CoordinationStore } from "../core/coordination.js";
 import type { GroupAcp } from "../core/group-chat.js";
+import { isolationReader } from "../core/isolation.js";
 import { createAreaWriter } from "./area-write.js";
 import { readEditable, TaskFileExplorer } from "./file-explorer.js";
 import { eligible, ProjectAreas } from "./project-areas.js";
@@ -22,7 +23,7 @@ export function createCoordinationService(store: CoordinationStore & Conversatio
     areaName: (areaId) => service.store.getArea(areaId)?.name ?? null,
     execution: (executionId) => ({ usage: service.store.getExecution(executionId)?.usage ?? null,
       permissions: service.store.listExecutionPermissions(executionId).filter((item) => item.status === "pending").map(({ leaseId: _lease, ...item }) => item) }),
-    ...(executor ? { writer: createAreaWriter(service, executor) } : {}) });
+    ...(executor ? { writer: createAreaWriter(service, executor), isolation: isolationReader(executor.registry) } : {}) });
 }
 
 /** Contents of the selected files only. Folders are sent as paths, never listed. */

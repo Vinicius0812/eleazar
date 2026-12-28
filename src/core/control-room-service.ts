@@ -725,7 +725,11 @@ function missingCheckout(): Error {
 function visibleAgentPayload(update: AgentUpdate): Record<string, unknown> | null {
   const value = update.payload;
   if (update.kind === "area_scope" && typeof value.areaId === "string" && typeof value.identity === "string") {
-    return { areaId: value.areaId, identity: value.identity };
+    const count = (item: unknown) => typeof item === "number" && Number.isSafeInteger(item) && item >= 0 ? item : null;
+    return { areaId: value.areaId, identity: value.identity,
+      // Who limited the agent and what the link check covered. Records older than these fields do not have them.
+      ...(value.guarantee === "cooperative" ? { guarantee: value.guarantee, osSandbox: false,
+        itemsChecked: count(value.itemsChecked), itemsSkipped: count(value.itemsSkipped) } : {}) };
   }
   if (update.kind === "execution_settings") {
     if (value.mode !== "standard" && value.mode !== "restricted") return null;

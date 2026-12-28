@@ -178,6 +178,8 @@ export interface AgentRunRequest {
   /** Ends the turn when the agent sends nothing for this long; time spent waiting for the operator does not count. */
   idleTimeoutMs?: number;
   onUpdate?: (update: AgentUpdate) => void;
+  /** Called when the agent process did not confirm its end in time; `ended` settles when it finally exits. */
+  onProcessUnended?: (ended: Promise<void>) => void;
   onPermission?: (request: AgentPermissionRequest) => Promise<string | null> | string | null;
 }
 

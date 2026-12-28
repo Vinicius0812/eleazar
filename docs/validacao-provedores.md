@@ -68,6 +68,59 @@ Limites desta rodada:
 - O resultado vale para as versões e os modelos da tabela. Recusa de permissões, cancelamento, cota esgotada e tarefas longas não foram exercitados com modelos reais.
 - `gpt-6-luna` e `gemini-4-neon` não têm nome reconhecido como econômico; para repetir, informe `--provider` e `--model`.
 
+## Smoke multiagente do Claude
+
+`scripts/smoke-claude-multiagent.ts` executa uma coordenação mínima com o Claude real. Já passou em uma [rodada real](#rodada-real-do-smoke-em-28122026). Para repetir, na raiz do Eleazar, no PowerShell:
+
+```powershell
+# Sem opt-in: explica o que faria e termina com código 2, sem abrir o CLI
+node --import tsx scripts/smoke-claude-multiagent.ts
+
+# Com opt-in: envia dois prompts mínimos (usa cota)
+node --import tsx scripts/smoke-claude-multiagent.ts --send-prompts --json
+```
+
+1. O participante escolhe um número de seis dígitos e responde só com ele.
+2. O coordenador recebe essa resposta e a consolida. O teste passa se a síntese repetir o número, que não aparece em nenhum outro texto enviado.
+
+Os dois papéis usam o mesmo modelo, o que as regras da coordenação permitem. O script escolhe um Haiku anunciado; `--model "<id>"` troca o modelo.
+
+- **Prompts:** no máximo dois, sem nova tentativa. Antes deles, o CLI é consultado sem prompt sobre versão, login, isolamento e modelos.
+- **Ferramentas:** o caminho é o mesmo do grupo. A sessão abre sem ferramentas, MCP, plugins ou hooks, toda permissão é recusada e o primeiro evento de ferramenta interrompe o turno. O serviço é criado sem executor de escrita. A garantia é cooperativa, como descrito em [isolamento](isolamento-agentes.md#o-que-estes-controles-não-garantem).
+- **Dados:** projeto vazio, SQLite e arquivos temporários ficam em uma pasta `eleazar-smoke-*`, removida no fim. O script não lê o banco do Eleazar, suas preferências, provedores personalizados nem `.env`. Por isso, um caminho de CLI configurado na interface é ignorado.
+- **Login:** o script não faz login nem lê credenciais. O CLI oficial usa a sessão já conectada e pode atualizar os próprios arquivos fora da pasta temporária; o Eleazar não controla isso.
+- **Tempo:** até 60 segundos por turno e 150 no total, mais a limpeza. `Ctrl+C` cancela e encerra os processos.
+
+O código de saída é `0` quando tudo passa, `1` em falha e `2` sem opt-in. O JSON não inclui conta, caminhos nem respostas. `reason` traz o motivo: `unavailable`, `no_economical_model`, `model_unavailable`, `participant_failed`, `consolidation_failed`, `unexpected_answer`, `answer_not_used`, `timeout`, `interrupted`, `cleanup_failed` ou `error`. `promptsSent` conta os turnos iniciados, mesmo que o CLI tenha falhado antes do envio.
+
+### Rodada real do smoke em 28/12/2026
+
+Executada e informada pelo mantenedor, com o Claude Haiku nos dois papéis:
+
+| Item | Resultado |
+| --- | --- |
+| Prompts enviados | 2 |
+| Duração total | 31.170 ms |
+| Resposta do participante entregue ao coordenador (`answerDelivered`) | `true` |
+| Resposta usada na síntese (`answerUsed`) | `true` |
+| Pasta temporária | Projeto intacto, pasta removida |
+| Processos | Encerrados |
+
+- É uma amostra única, só de texto. A duração não serve como benchmark.
+- A garantia é cooperativa, não um sandbox do sistema operacional.
+- Não houve validação real entre provedores: os dois papéis usaram o Claude. Escrita em Área e revisão reais também não foram exercitadas.
+
+### Cenários não viáveis ou fora do smoke
+
+| Cenário | Situação |
+| --- | --- |
+| Codex ou Antigravity no grupo, na coordenação, na revisão ou em Áreas | Bloqueados. Nenhum comprova a garantia exigida, e o smoke não a contorna |
+| Coordenação real entre provedores diferentes | Inviável enquanto só o Claude for elegível |
+| Um participante do grupo usar a resposta de outro na mesma rodada | O grupo responde em paralelo. A resposta só entra no histórico da rodada seguinte. Por isso, o smoke usa a coordenação |
+| Revisor com o mesmo modelo do executor | Recusado pelas regras. Dois modelos do Claude funcionam |
+| Escrita em Área e revisão com o Claude real | Possível, mas fora deste smoke, que não usa ferramentas. Cobertas com agentes simulados |
+| Agente que usa ferramentas sem informar | Não é detectável por este teste. Exige contenção do sistema operacional |
+
 ## Cobertura de versões
 
 | Provedor | Referência | Origem da referência |

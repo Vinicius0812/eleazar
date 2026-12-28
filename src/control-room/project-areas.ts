@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, realpathSync, type Stats } from "node:fs";
-import { readdir } from "node:fs/promises";
+import { lstat, readdir } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { ChatReference } from "../core/chat-reference-types.js";
 import type { ControlRoomService } from "../core/control-room-service.js";
@@ -10,6 +10,8 @@ import { areaPathDecision, autonomyAllowsRead } from "../core/autonomy-rules.js"
 import { checkedPath, readEditable, safeSegments } from "./file-explorer.js";
 
 const maxFiles = 2_000;
+/** Above this an Area cannot be checked for links in reasonable time, so it is refused instead of partly checked. */
+const maxLinkChecks = 50_000;
 const maxResults = 200;
 const maxContext = 32 * 1024;
 const excluded = new Set(["node_modules", "dist", "build", "target", "credentials", "credentials.json", "id_rsa", "id_ed25519"]);
@@ -114,6 +116,37 @@ export class ProjectAreas {
       }
       return join(canonicalRoot, ...parts);
     }
+  }
+
+  /**
+   * Refuses an execution folder with symbolic links, junctions or files with several hard links, which could lead outside
+   * the Area. Names the per-file policy always refuses (hidden, dependencies, build output, credentials) are only counted.
+   * It describes one moment: each permission still resolves its own path again.
+   */
+  async assertLinkFree(root: string, signal?: AbortSignal): Promise<{ checked: number; skipped: number }> {
+    const actualRoot = checkedPath(root, []).absolute;
+    const pending = [actualRoot];
+    let checked = 0;
+    let skipped = 0;
+    while (pending.length) {
+      signal?.throwIfAborted();
+      const folder = pending.pop()!;
+      for (const name of await readdir(folder)) {
+        if (!eligible(name)) { skipped += 1; continue; }
+        if (++checked > maxLinkChecks) throw fail(`A Área passa de ${maxLinkChecks} itens e não pode ser conferida antes de executar. Escolha uma pasta menor.`, 409);
+        const path = join(folder, name);
+        const info = await lstat(path).catch((error: NodeJS.ErrnoException) => {
+          if (error.code === "ENOENT") return null; // removed while the folder was being read
+          throw error;
+        });
+        if (!info) continue;
+        if (info.isSymbolicLink() || (info.isFile() && info.nlink > 1)) {
+          throw fail(`A Área contém um vínculo que pode levar para fora dela: ${relative(actualRoot, path).split(sep).join("/")}. Remova o vínculo antes de executar.`, 409);
+        }
+        if (info.isDirectory()) pending.push(path);
+      }
+    }
+    return { checked, skipped };
   }
 
   /** Small relative inventory replaces unrestricted provider search tools in Area turns. */

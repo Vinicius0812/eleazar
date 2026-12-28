@@ -1,4 +1,5 @@
-import { isProviderName, supportsAreaExecution, type AnnouncedExecution, type ProviderName } from "./contracts.js";
+import { isProviderName, type AnnouncedExecution, type ProviderName } from "./contracts.js";
+import { assessIsolation } from "./isolation.js";
 import type { ProviderRegistration, ProviderRegistry } from "./provider-registry.js";
 
 /** Advanced execution settings of ACP tasks. No Node APIs here: the interface previews the inheritance with the same code. */
@@ -120,7 +121,9 @@ function capabilitiesOf({ descriptor, adapter }: ProviderRegistration): Omit<Pro
   const unknown: ExecutionCapability = { state: "unknown", reason: !verification ? "Nenhuma sessão recente informou isto. Verifique a conexão para consultar."
     : !verification.connected ? "A última verificação de conexão falhou." : "A última verificação não chegou a abrir uma sessão." };
   const available: ExecutionCapability = { state: "available", reason: null };
-  const { restrictedExecution: policy, groupChat } = descriptor;
+  const { restrictedExecution: policy } = descriptor;
+  const area = assessIsolation(descriptor, "area");
+  const group = assessIsolation(descriptor, "group");
   const acp = descriptor.transport === "acp";
   const noAcp = unavailable("O provedor não usa ACP neste host.");
 
@@ -139,8 +142,8 @@ function capabilitiesOf({ descriptor, adapter }: ProviderRegistration): Omit<Pro
     restricted: { ...restricted, kind: acp && policy ? policy.kind : null, mode: acp && policy?.kind === "agent_mode" ? policy.mode : null },
     thoughtLevel: { ...thoughtLevel, options: acp ? levels?.options ?? [] : [], current: acp ? levels?.current ?? null : null,
       model: verification?.defaultModel ?? null },
-    area: supportsAreaExecution(descriptor) ? available : unavailable("O provedor não comprova uma sessão limitada aos arquivos da Área."),
-    group: groupChat === "checked_on_open" ? { state: "unknown", reason: "Login, isolamento e modelos são conferidos ao abrir o grupo no Chat." }
-      : unavailable(groupChat?.unavailable ?? "O provedor não tem uma sessão só de texto revisada para o grupo.")
+    area: { state: area.eligible ? "available" : "unavailable", reason: area.reason },
+    group: group.eligible ? { state: "unknown", reason: `${group.reason} Login, isolamento e modelos são conferidos ao abrir o grupo no Chat.` }
+      : unavailable(group.reason)
   };
 }

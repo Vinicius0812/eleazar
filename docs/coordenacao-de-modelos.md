@@ -24,7 +24,8 @@ Durante a execução:
 - Escopos independentes rodam em paralelo, dentro dos limites de execução. Escopos iguais, pai e filho, ou que apontam para a mesma pasta física rodam um de cada vez.
 - O Eleazar confere política, pasta e arquivos antes de iniciar cada subtarefa e antes de autorizar cada escrita. No fim, compara o escopo inteiro.
 - Uma mudança não autorizada para a subtarefa com **Parada por conflito** e impede o início das dependentes. Nada é desfeito nem sobrescrito.
-- Outra tarefa ou publicação na mesma pasta também impede o início. Enquanto o agente não encerra, mesmo depois de cancelado, a pasta continua reservada.
+- Outra tarefa ou publicação na mesma pasta também impede o início. Enquanto o agente não encerra, mesmo depois de cancelado, a pasta continua reservada. Se ele não confirmar o encerramento a tempo, a subtarefa falha e as outras escritas na mesma pasta não começam.
+- Uma Área com links simbólicos, junctions ou arquivos com vários hard links é recusada antes de o agente iniciar.
 - O resultado lista providências, arquivos afetados e conflitos, com um link para a Central Git da Área. Perguntas de escrita aparecem no próprio cartão.
 
 Limites:
@@ -136,5 +137,7 @@ Garantias e limites da memória:
 - Depois de reiniciar o Eleazar, um planejamento interrompido volta como plano básico editável. Uma execução interrompida é encerrada com as respostas salvas, sem reenvio automático.
 - Planos, referências e respostas ficam no SQLite local e entram no backup. O Eleazar não grava ali o conteúdo dos arquivos de contexto, mas uma resposta pode citá-lo. Excluir a conversa remove seus planos.
 - Cancelar não desfaz o consumo de um pedido já recebido pelo provedor.
-- Somente participantes com isolamento comprovado são elegíveis. Hoje, isso limita a coordenação aos modelos do Claude. Codex e Antigravity aparecem com o motivo do bloqueio.
+- Cada participante precisa da garantia do papel dele: sessão sem ferramentas para texto, coordenação e revisão, ou acesso autorizado por arquivo para escrita. Sem ela, o plano é bloqueado com o motivo, sem troca de provedor. Hoje, isso limita a coordenação aos modelos do Claude. A garantia é aplicada pelo provedor e não é um sandbox do sistema operacional; veja [os limites](isolamento-agentes.md#o-que-estes-controles-não-garantem).
+- Um turno de texto é interrompido se o participante informar o uso de uma ferramenta. A subtarefa falha com uma mensagem geral, as dependentes são bloqueadas e as demais continuam.
+- Para conferir o fluxo com o Claude real, há um [smoke opcional de dois prompts](validacao-provedores.md#smoke-multiagente-do-claude).
 - Os participantes não executam comandos nem publicam alterações. Só editam arquivos nas subtarefas em que você permitiu.

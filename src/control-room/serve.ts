@@ -16,6 +16,7 @@ import { createConversationService } from "./conversations.js";
 import { createCoordinationService } from "./coordinations.js";
 import { configureGroupApis } from "../adapters/group-chat-http.js";
 import { createGroupAcp } from "../adapters/group-acp.js";
+import { isolatedGroup, isolationReader } from "../core/isolation.js";
 import { groupChatDemo } from "./group-chat-demo.js";
 import { AcpConversationAgent } from "../adapters/acp-conversation-agent.js";
 import { createControlRoomBackup } from "../persistence/control-room-backup.js";
@@ -54,7 +55,7 @@ const providers = new ProviderStatusService(orchestrator, service);
 orchestrator.router.useQuota((provider) => providers.quotaSignal(provider));
 const terminals = new ProjectTerminals(service);
 // The main chat and its coordinator run on the Claude account the operator already connected, never with write tools.
-const groupAcp = createGroupAcp(id => orchestrator.registry.preferences(id));
+const groupAcp = isolatedGroup(createGroupAcp(id => orchestrator.registry.preferences(id)), isolationReader(orchestrator.registry));
 const coordinations = createCoordinationService(store, service, groupAcp, executor);
 coordinations.recoverInterrupted();
 const conversations = createConversationService(store, service, orchestrator.registry,

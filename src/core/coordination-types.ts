@@ -191,6 +191,16 @@ export interface CoordinationReport {
 
 export type CoordinationRunStatus = "running" | "consolidating" | "done" | "partial" | "failed" | "cancelled" | "interrupted";
 
+/** What limited one participant of a run, by the role it had. `osSandbox` is false: no agent process is confined by the system. */
+export interface CoordinationIsolation {
+  role: "group" | "coordinator" | "reviewer" | "area";
+  /** Null for the coordinator. */
+  subtaskId: string | null;
+  participant: CoordinationParticipant;
+  guarantee: "none" | "cooperative";
+  osSandbox: false;
+}
+
 /** One approved execution. It keeps its own copy of the plan, so later edits never change authorship. */
 export interface CoordinationRun {
   id: string;
@@ -199,6 +209,8 @@ export interface CoordinationRun {
   plan: CoordinationPlan;
   /** The write scopes the operator approved for this run. */
   grants?: CoordinationWriteGrant[];
+  /** Checked at the approval. Absent in records older than this field and in hosts without a provider registry. */
+  isolation?: CoordinationIsolation[];
   references: ChatReference[];
   /** The memory versions sent to the participants of this run. */
   memories?: UsedMemory[];
