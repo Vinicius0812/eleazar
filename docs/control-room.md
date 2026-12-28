@@ -116,7 +116,7 @@ Os comandos auxiliares (Git, `gh`, diagnóstico dos CLIs) encerram a árvore int
 
 ### Interface de sessão ACP
 
-`#/tasks/:id` e `#/executions/:id` compartilham o componente de sessão: a conversa com o agente em ordem cronológica (mensagens em Markdown conforme chegam, intercaladas com as chamadas de ferramenta), o plano mais recente quando o agente publica um, estado da conexão (com reconexão pelo último `Last-Event-ID`, sem duplicar texto), botões de permissão com título e caminhos, e cancelamento enquanto a execução está ativa. Durante o turno, a conversa acompanha o texto novo até o operador rolar para cima; **Ir para o fim** volta a acompanhar. Em `#/tasks/:id`, **Turnos anteriores** lista os turnos já encerrados e carrega a conversa de cada um quando aberta. Do texto do agente, só `payload.text` é exibido; pensamento do agente não é gravado nem exibido. O evento `plan` guarda até 50 itens de 500 caracteres, só com texto e estado. Execuções legadas sem eventos mostram `output` ou `summary`. Uma permissão ACP pendente aparece em `#/approvals` como link para a sessão, separada da aprovação de escopo (execução em andamento com `dispatchLease` ativo).
+`#/tasks/:id` e `#/executions/:id` compartilham o componente de sessão: a conversa com o agente em ordem cronológica (mensagens em Markdown conforme chegam, intercaladas com as chamadas de ferramenta), o plano mais recente quando o agente publica um, estado da conexão (com reconexão pelo último `Last-Event-ID`, sem duplicar texto), botões de permissão com título e caminhos, e cancelamento enquanto a execução está ativa. Durante o turno, a conversa acompanha o texto novo até o operador rolar para cima; **Ir para o fim** volta a acompanhar. Em `#/tasks/:id`, **Turnos anteriores** lista os turnos já encerrados e carrega a conversa de cada um quando aberta. Do texto do agente, só `payload.text` é exibido; pensamento do agente não é gravado nem exibido. O evento `plan` guarda até 50 itens de 500 caracteres, só com texto e estado. Execuções legadas sem eventos mostram `output` ou `summary`. Uma permissão ACP pendente aparece em `#/inbox` (**Precisa de você**), onde pode ser respondida ou aberta na tarefa, separada da aprovação de escopo (execução em andamento com `dispatchLease` ativo).
 
 No diálogo **Executar**, a lista vem dos provedores registrados e ativos, e todos usam o mesmo fluxo: a UI consulta o catálogo do diretório-alvo da tarefa, mostra o modelo padrão anunciado e a versão e origem do runtime, e só envia um `model` presente no catálogo. Falha de catálogo fica visível e a execução segue com o padrão do provedor. Trocar o provedor descarta o modelo escolhido, e respostas de catálogo atrasadas são ignoradas. A retomada de sessão é opcional, vem desmarcada e só é oferecida quando há uma execução anterior do mesmo provedor ACP, projeto e escopo **e** o catálogo carregado declara `capabilities.loadSession: true`. Se o campo faltar, for `false` ou o catálogo falhar, a opção não aparece. Mesmo oferecida, a API ainda valida a sessão e pode recusar a retomada; a recusa aparece no diálogo.
 
@@ -344,7 +344,7 @@ npm run control-room
 
 - `POST /providers/:id/settings` também aceita `dailyTokenBudget` (inteiro positivo ou `null`), salvo em `provider_settings.daily_token_budget`.
 - `usage.quota` em `GET /providers/status` traz `{ usedPercent, source, dailyTokenBudget, todayTokens, state }`: o limite da conta quando o provedor o informa (Codex), ou os tokens das execuções encerradas hoje contra o orçamento, valendo o mais apertado.
-- O roteador lê a cota sem abrir processos: a partir de 80% o provedor perde 40 pontos e, com 100%, o Automático deixa de escolhê-lo. A escolha explícita de um provedor continua valendo.
+- O roteador lê a cota sem abrir processos: a partir de 80% o provedor perde 40 pontos e, com 100%, o Automático deixa de escolhê-lo. A escolha explícita também é bloqueada com a cota esgotada: o pedido é recusado com o motivo, sem trocar de provedor. A cota é conferida de novo ao sair da fila e antes de chamar o agente; se tiver acabado, a execução falha com a mesma mensagem. Aguarde a renovação ou revise o orçamento diário. Entre 80% e 99%, a escolha explícita continua valendo.
 
 ### Inteligência de roteamento
 
@@ -452,5 +452,17 @@ Remove-Item $bench -Recurse
 ```
 
 O atalho serve quando as duas versões têm as mesmas dependências; se o `package-lock.json` mudou, rode `npm ci` na pasta extraída. A comparação mostra o número de consultas SQL, a latência (p50 e p95), a memória e o tamanho da resposta. Ela termina com código 1 se o número de consultas depender da quantidade de registros, se o snapshot não fizer menos consultas que antes ou se o p95 passar do limite. Os 250 ms são uma meta inicial, não um requisito medido: ajuste com `--max-p95-ms`.
+
+Resultado medido de `4712e4c` para `a52d815`, com 1.000 tarefas, 5.000 execuções e 10.000 logs sintéticos:
+
+| Snapshot JSON | `4712e4c` | `a52d815` |
+|---|---|---|
+| Consultas SQL | 8.014 | 9 |
+| Latência p50 | 1.733,36 ms | 55,18 ms |
+| Latência p95 | 1.748,94 ms | 59,21 ms |
+| RSS máximo | 327,71 MB | 283,57 MB |
+| Tamanho da resposta | 3,9 MB | 3,9 MB |
+
+O p95 caiu cerca de 97%. O tamanho da resposta não mudou e ainda cresce com o histórico. Os números são de uma máquina e servem para comparar as duas versões, não como garantia de latência.
 
 As fixtures existentes ficam apenas nos testes. A aplicacao de producao usa `createHttpControlRoomClient`; nao ha dados, textos ou cliente de demonstracao em memoria.

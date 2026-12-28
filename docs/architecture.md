@@ -1,9 +1,9 @@
-# Arquitetura inicial
+# Arquitetura
 
 ## Fluxo
 
 ```text
-CLI / futura interface
+CLI / Control Room
         |
         v
    Orchestrator
@@ -22,11 +22,11 @@ CLI / futura interface
 
 ### Orchestrator
 
-Coordena uma execucao e mantem a interface publica independente dos provedores. Neste primeiro marco ele executa um unico agente por tarefa.
+Coordena uma execucao e mantem a interface publica independente dos provedores. Cada chamada a `run` executa um unico agente. Fila, turnos, comparacoes e coordenacoes ficam nos servicos do Control Room, que fazem uma chamada por execucao.
 
 ### Router
 
-Classifica a tarefa com regras deterministicas e pontua cada provedor. A afinidade vem do descritor de cada provedor. O Automatico so escolhe provedores ativos com autenticacao confirmada, e uma escolha explicita nunca e trocada por outro provedor.
+Classifica a tarefa com regras deterministicas e pontua cada provedor. A afinidade vem do descritor de cada provedor. O Automatico so escolhe provedores ativos com autenticacao confirmada, e uma escolha explicita nunca e trocada por outro provedor. Cota esgotada bloqueia os dois casos.
 
 O roteamento deterministico e intencional no inicio: ele e barato, auditavel e pode ser testado sem consumir creditos. No Control Room, `RoutingSelector` escolhe entre os candidatos que o Router aceitou, usando o historico do SQLite, tambem sem chamar modelos. Veja [Inteligencia de roteamento](control-room.md#inteligência-de-roteamento).
 
@@ -73,10 +73,14 @@ O operador fixa os IDs do projeto e da tarefa ao configurar o processo. A ferram
 
 A configuração local não é um sandbox para o aplicativo cliente. Use um cliente confiável e considere que ele pode enviar a resposta para um provedor externo. Para mudar ou revogar o escopo, reconfigure ou remova o servidor no cliente e encerre a conexão existente. Veja o [exemplo de configuração](../README.md#piloto-mcp-consulte-uma-tarefa-local).
 
-## Proximos marcos
+## Marcos iniciais
 
-1. Persistir tarefas, execucoes e metricas em SQLite.
-2. Emitir eventos de progresso em streaming.
-3. Criar worktrees isoladas por execucao.
-4. Adicionar revisao cruzada e fallback seguro.
-5. Expor uma API local e um painel visual.
+Entregues:
+
+- Tarefas, execuções e métricas em SQLite (`src/persistence`).
+- Eventos de progresso em streaming, por SSE.
+- Worktrees isoladas, uma por tarefa e diretório, reutilizadas entre os turnos.
+- Revisão cruzada (`src/core/cross-review.ts`).
+- API local e painel visual (`src/control-room` e `apps/control-room`).
+
+Não há troca automática de provedor depois de uma falha: o operador retoma a tarefa ou escolhe outro. As próximas etapas ficam no [roadmap](roadmap.md).

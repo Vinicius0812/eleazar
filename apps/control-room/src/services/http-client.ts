@@ -1,4 +1,3 @@
-import { readableProviderMessage } from "./run-messages.js";
 import { controlRoomInstanceHeader, controlRoomProtocolHeader, controlRoomProtocolVersion, type ControlRoomHostInfo } from "../../../../src/core/control-room-host.js";
 import type { CommitSuggestion, GitPreview, HostConnection, ProjectGitHistory } from "./contracts.js";
 import { isLiveExecution, terminalEventKinds, type Approval, type AcpProvider, type CodexConfig, type ProviderConfig, type ExecuteOptions, type EventStreamOptions, type ExecutionEvent, type ControlRoomClient, type ExecutionLimits, type OutboundActionInput, type TaskOutboundAction, type TaskPullRequest, type PullRequestRefresh, type ExplorerRoot, type ExplorerListing, type ExplorerChanges, type ExplorerFile, type ExplorerSearch, type ComparisonStart, type TaskTemplate, type Skill, type AgentProfile, type CatalogImportPreview, type CatalogImportResult, type TerminalEvent, type TerminalSession, ControlRoomSnapshot, CreateTaskInput, ExecutionDetail, ExecutionProvider, Project, ProviderStatus, RegisterProjectInput, Run, Task } from "./contracts.js";
@@ -214,20 +213,8 @@ export function createHttpControlRoomClient(baseUrl = apiBase): ControlRoomClien
         description: "A tarefa esta aguardando uma decisao do operador no nucleo local.",
         action: "Liberar para a fila ou cancelar tarefa"
       }));
-      const failedRuns = snapshot.executions.filter((run) => run.status === "failed");
-      const pendingActions = (snapshot.actions ?? []).filter((action) => action.status === "pending");
-      const alerts = [
-        ...(approvals.length ? [{ id: "waiting-approval", level: "warning" as const, title: "Pastas aguardando aprovação", message: `${approvals.length} tarefa(s) aguardam a sua aprovação.` }] : []),
-        ...(pendingActions.length ? [{ id: "pending-actions", level: "warning" as const, title: "Entrega pendente", message: `${pendingActions.length} commit, push ou pull request aguarda(m) a sua aprovação na tarefa.` }] : []),
-        ...failedRuns.map((run) => ({
-          id: `failed-${run.id}`,
-          level: "error" as const,
-          title: `Parou com erro${run.provider ? ` no ${run.provider}` : ""}`,
-          message: readableProviderMessage(run.summary)
-        }))
-      ];
       return { projects: snapshot.projects, tasks: snapshot.tasks, runs: snapshot.executions, logs: snapshot.logs, approvals,
-        alerts, actions: snapshot.actions ?? [], pullRequests: snapshot.pullRequests ?? [] } satisfies ControlRoomSnapshot;
+        actions: snapshot.actions ?? [], pullRequests: snapshot.pullRequests ?? [] } satisfies ControlRoomSnapshot;
     },
     getTaskFileRoots(taskId) { return request<ExplorerRoot[]>(`/tasks/${encodeURIComponent(taskId)}/files/roots`); },
     suggestFileEdit(scope, id, input, areaId) {

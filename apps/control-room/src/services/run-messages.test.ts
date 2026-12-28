@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { failureHint, readableProviderMessage, readableRunSummary, readableSummary } from "./run-messages.js";
+import { failureHint,readableRunSummary, readableSummary } from "./run-messages.js";
 
 describe("run message normalization", () => {
   it("extracts the message nested in a real provider error envelope", () => {
@@ -40,10 +40,9 @@ describe("run message normalization", () => {
     expect(failureHint("falha qualquer", "legacy")).toBe("Veja a mensagem e o registro abaixo antes de tentar de novo.");
   });
 
-  it("uses distinct fallbacks only when there is no content", () => {
+  it("uses the fallback only when there is no content", () => {
     expect(readableSummary(null)).toBeNull();
     expect(readableSummary("   ")).toBeNull();
     expect(readableRunSummary(null)).toContain("não retornou detalhes adicionais");
-    expect(readableProviderMessage("")).toContain("consulte os registros");
   });
 });

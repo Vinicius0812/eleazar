@@ -138,7 +138,6 @@ describe("HTTP Control Room client", () => {
     stubApi(fetch);
     const snapshot = await createHttpControlRoomClient("http://127.0.0.1:4317/api/control-room").getSnapshot();
     expect(snapshot.approvals).toMatchObject([{ taskId: "task-1", action: "Liberar para a fila ou cancelar tarefa" }]);
-    expect(snapshot.alerts).toHaveLength(1);
   });
 
   it("does not count a leased ACP decision as scope approval, including legacy snapshots without a lease field", async () => {
@@ -200,14 +199,14 @@ describe("HTTP Control Room client", () => {
     expect(fetch).toHaveBeenNthCalledWith(2, "http://127.0.0.1:4317/api/control-room/providers/quarto/settings", expect.objectContaining({ method: "POST", body: JSON.stringify({ automatic: false }) }));
   });
 
-  it("turns persisted provider failures into actionable dashboard alerts", async () => {
+  it("keeps persisted provider failures in the snapshot runs", async () => {
     const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({
       projects: [], tasks: [], logs: [],
       executions: [{ id: "run-1", taskId: "task-1", provider: "codex", status: "failed", startedAt: null, finishedAt: null, summary: '{"detail":"Atualize o Codex"}' }]
     }), { status: 200 }));
     stubApi(fetch);
     const snapshot = await createHttpControlRoomClient("http://127.0.0.1:4317/api/control-room").getSnapshot();
-    expect(snapshot.alerts).toMatchObject([{ level: "error", title: "Parou com erro no codex", message: "Atualize o Codex" }]);
+    expect(snapshot.runs).toMatchObject([{ id: "run-1", provider: "codex", status: "failed", summary: '{"detail":"Atualize o Codex"}' }]);
   });
 
   it("parses frames split at any chunk boundary, ignoring comments and malformed data", () => {

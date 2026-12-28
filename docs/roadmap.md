@@ -1,6 +1,8 @@
 # Análise geral do Eleazar
 
-Revisei o código atual, a documentação, as propostas de implementação e os principais fluxos da interface, considerando o último commit publicado, `450c40f`.
+> **Registro histórico.** A análise parte do commit `450c40f`. A tabela da seção 1 foi atualizada em 28/12/2026 nas linhas de chat, backup e validações; as seções 2 a 6 preservam o texto original, com notas de atualização onde houve entrega. Para o comportamento atual, consulte o [guia do Control Room](control-room.md).
+
+Revisei o código da época, a documentação, as propostas de implementação e os principais fluxos da interface, considerando o último commit publicado, `450c40f`.
 
 Minha avaliação é que o **Eleazar está em uma fase de consolidação do produto**, com funcionalidades suficientes para uso diário, mas ainda com oportunidades importantes de evolução em autonomia, colaboração entre provedores e experiência de uso.
 
@@ -20,15 +22,15 @@ Hoje, eu priorizaria tornar o Eleazar um ambiente de desenvolvimento cada vez ma
 | Commit personalizado e push | 🟢 Implementado | Fluxo guiado, aprovação e sugestão automática |
 | Atualização dos CLIs | 🟢 Implementado | Consulta de versões e atualização |
 | Permissões inteligentes | 🟡 Parcial | Cobertura diferente entre provedores |
-| Chat com múltiplos provedores | 🟡 Parcial | Piloto via API e demonstração |
+| Chat com múltiplos provedores | 🟡 Parcial | API, demonstração e CLIs via ACP, conforme a [disponibilidade de cada provedor](chat-em-grupo-cli.md) |
 | Comparação de implementações | 🟡 Parcial | Limitações de modelos e execução |
 | Áreas isoladas | 🟡 Piloto | Algumas operações indisponíveis |
 | Memória do projeto | 🟡 Evolutivo | Base existente com espaço para expansão |
 | Integração MCP | 🟡 Piloto | Consulta de tarefas compartilhadas |
-| Automação de validações | 🟡 Parcial | Suítes separadas |
-| Backup e restauração completos | 🔴 Não localizado | Persistência local sem fluxo completo de recuperação |
+| Automação de validações | 🟢 Implementado | `npm run check:all` reúne núcleo e interface; o CI também roda no Windows |
+| Backup e restauração completos | 🟢 Implementado | Cópia local pela interface ou terminal; [restauração offline](control-room.md#dados-e-armazenamento) |
 
-A última validação realizada passou em **343 testes do núcleo e 240 testes da interface**. A base está em uma situação melhor para receber novas funcionalidades.
+Na análise original, a validação passou em **343 testes do núcleo e 240 testes da interface**. As contagens posteriores estão em [Continuidade](#continuidade).
 
 # 2. Pendências de implementação confirmadas
 
@@ -518,3 +520,8 @@ A próxima entrega sugerida na análise é a Central Git independente das tarefa
 - Implementados Início com atividade e consumo locais, abertura configurável, navegação de Configurações e painéis recolhíveis com larguras persistidas. O guia do Control Room descreve as novas rotas e os controles por teclado.
 - `npm run check:all` passou fora da sandbox com 347 testes do núcleo, 245 da interface, verificações de tipos e builds. Os testes de regressão cobrem rotas diretas, abertura configurável, conversa removida e preferências dos painéis. O build do Vite reportou um chunk acima de 500 kB.
 - O Chrome com dados simulados confirmou o arraste dos três painéis em 1440 px e a navegação em 390 px, com capturas nos temas claro e escuro. `npm run doctor` detectou os três provedores sem enviar prompts. Os dois comandos podem ser repetidos na raiz na retomada.
+
+## Etapa 7.1.4. Desempenho e documentação
+
+- Entre `4712e4c` e `a52d815`, o snapshot passou de 8.014 para 9 consultas SQL e o p95 caiu de 1.748,94 para 59,21 ms, com 1.000 tarefas, 5.000 execuções e 10.000 logs sintéticos. A resposta continua com 3,9 MB. Veja a [medição completa](control-room.md#benchmark-das-leituras).
+- A documentação foi alinhada ao código em cotas, rotas e marcos já entregues.

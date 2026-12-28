@@ -44,10 +44,6 @@ export function readableRunSummary(summary: string | null): string {
   return readableSummary(summary) ?? "O agente não retornou detalhes adicionais.";
 }
 
-export function readableProviderMessage(summary: string | null): string {
-  return readableSummary(summary) ?? "O agente não retornou detalhes. Abra a tarefa e consulte os registros.";
-}
-
 /**
  * Advice for a failed run. The "newer Codex" advice depends on how the run was executed:
  * the SDK hint applies only to confirmed legacy runs, ACP runs use the CLI runtime, and
