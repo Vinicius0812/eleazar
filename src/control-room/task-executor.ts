@@ -1,8 +1,10 @@
-import type { AgentRunRequest, AgentRunResult, AgentUpdate, EditPolicy, ProviderConfig, ProviderName, RouteDecision } from "../core/contracts.js";
+import { supportsAreaExecution, type AgentRunRequest, type AgentRunResult, type AgentUpdate, type EditPolicy, type ProviderConfig, type ProviderName, type RouteDecision } from "../core/contracts.js";
+import { conflict } from "../core/errors.js";
+import { comparablePath } from "../core/paths.js";
 import { realpathSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { ProjectAreas } from "./project-areas.js";
-import { resolve, sep } from "node:path";
+import { sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { turnAutonomy } from "../core/autonomy.js";
 import type { Orchestrator, OrchestratorRun } from "../core/orchestrator.js";
@@ -469,7 +471,7 @@ export class ControlRoomTaskExecutor {
     if (model && !preferredProvider) throw new Error("Selecione o provedor do modelo antes de executar.");
     const directory = this.requireTargetDirectory(task);
     const area = task.areaId === undefined ? undefined : new ProjectAreas(this.service).executionScope(task.projectId, task.areaId);
-    const supportsArea = (id: string) => this.usesAcp(id) && this.registry.get(id)?.descriptor.areaExecution === true;
+    const supportsArea = (id: string) => supportsAreaExecution(this.registry.get(id)?.descriptor);
     if (area) {
       if (sessionId || (preferredProvider && !supportsArea(preferredProvider))) {
         throw conflict("A Área exige um provedor ACP compatível e uma sessão nova por turno.");
@@ -557,6 +559,7 @@ export class ControlRoomTaskExecutor {
     let waiting: ControlRoomTask | undefined;
     const preparation = this.service.dispatch(task.id, {
       selectedProvider: provider,
+      descriptor: this.registry.get(provider)?.descriptor,
       reason: chosen && routing ? routing.reason : routeReason(route),
       ...(routing ? { routing: { ...routing, selected: { provider, model: model ?? null } } } : {}),
       candidates: route.candidates.map(toDelegationCandidate),
@@ -828,26 +831,23 @@ export class ControlRoomTaskExecutor {
     if (!Array.isArray(recorded?.payload.roots) || !recorded.payload.roots.every((root): root is string => typeof root === "string")) return false;
     const worktrees = this.service.store.listTaskWorktrees(task.id);
     const roots = this.requireTaskDirectories(task).map((directory) => canonicalRoot(worktrees.find((item) => item.directoryId === directory.id)?.path ?? directory.path)).sort();
-    return [...recorded.payload.roots].map(normalizedRoot).sort().join("\0") === roots.join("\0");
+    return [...recorded.payload.roots].map((root) => comparablePath(root)).sort().join("\0") === roots.join("\0");
   }
 }
 
 function assertSeparateRoots(directories: LocalProjectDirectory[]): void {
-  const roots = directories.map((directory) => normalizedRoot(realpathSync.native(directory.path)));
+  const roots = directories.map((directory) => comparablePath(realpathSync.native(directory.path)));
   if (roots.some((root, i) => roots.some((other, j) => i !== j && (other === root || other.startsWith(root.endsWith(sep) ? root : root + sep))))) {
     throw conflict("As restrições por caminho exigem diretórios sem sobreposição.");
   }
 }
 
-function normalizedRoot(path: string): string { const root = resolve(path); return process.platform === "win32" ? root.toLowerCase() : root; }
-function canonicalRoot(path: string): string { try { return normalizedRoot(realpathSync.native(path)); } catch { return normalizedRoot(path); } }
+function canonicalRoot(path: string): string { try { return comparablePath(realpathSync.native(path)); } catch { return comparablePath(path); } }
 
 function providerLimit(limits: ExecutionLimits, provider: ProviderName): number {
   return Object.hasOwn(limits.providers, provider) ? limits.providers[provider]! : defaultProviderExecutionLimit;
 }
 function validLimit(value: unknown): value is number { return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 100; }
-
-function conflict(message: string): Error { return Object.assign(new Error(message), { statusCode: 409 }); }
 
 function makeRunRequest(task: ControlRoomTask, directory: LocalProjectDirectory, branch: string | null, followUp?: string, resumed = false, briefing = ""): AgentRunRequest {
   return {

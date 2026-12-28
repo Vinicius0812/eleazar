@@ -1,3 +1,4 @@
+import { supportsAreaExecution, type ProviderDescriptor } from "../core/contracts.js";
 import type { ControlRoomService } from "../core/control-room-service.js";
 import { ConversationService, type ConversationServiceDeps } from "../core/conversation-service.js";
 import type { ConversationAgent, ConversationStore, CoordinatorCatalog, ConversationWorkspace } from "../core/conversations.js";
@@ -29,6 +30,7 @@ export function createConversationService(store: ConversationStore, service: Con
     },
     workspace: (projectId) => conversationWorkspace(service, projectId),
     areas: new ProjectAreas(service),
+    areaAgents: () => implementers(registry).filter(supportsAreaExecution).map(({ id, label }) => ({ id, label })),
     briefContext: (projectId, revision) => {
       const brief = readProjectBriefSelection(service.store, projectId, revision);
       return { context: projectBriefContext(brief), sourceTaskIds: brief.sourceTaskIds };
@@ -52,9 +54,13 @@ export function conversationCatalog(service: ControlRoomService, registry: Provi
   return {
     projects: service.store.listProjects().map((project) => ({ id: project.id, name: project.name,
       directories: project.directories.map((directory) => ({ id: directory.id, name: directory.name, path: directory.path, isGitRepository: directory.isGitRepository })) })),
-    agents: registry.list().filter((entry) => entry.descriptor.roles.implementer && registry.preferences(entry.descriptor.id).enabled)
-      .map((entry) => ({ id: entry.descriptor.id, label: entry.descriptor.label }))
+    agents: implementers(registry).map(({ id, label }) => ({ id, label }))
   };
+}
+
+/** Enabled providers that may implement tasks. */
+function implementers(registry: ProviderRegistry): ProviderDescriptor[] {
+  return registry.list().map(({ descriptor }) => descriptor).filter(({ id, roles }) => roles.implementer && registry.preferences(id).enabled);
 }
 
 /** The pinned project's folders, or every registered folder when the chat is not tied to a project. */

@@ -2,7 +2,7 @@ import { join, resolve } from "node:path";
 
 import { SqliteControlRoomStore } from "../persistence/sqlite-control-room-store.js";
 import { createEleazar, loadCustomProviders } from "../create-eleazar.js";
-import { createControlRoomServer } from "./local-api.js";
+import { createControlRoomApi } from "./local-api.js";
 import { createLocalControlRoomService } from "./local-service.js";
 import { ControlRoomTaskExecutor } from "./task-executor.js";
 import { ProviderStatusService } from "./provider-status.js";
@@ -10,7 +10,6 @@ import { OutboundActionService } from "../core/outbound-actions.js";
 import { GitRepositoryPublisher } from "../adapters/git-publisher.js";
 import { PullRequestService } from "../core/pull-requests.js";
 import { GhPullRequestInspector } from "../adapters/gh-pull-requests.js";
-import { TaskFileExplorer } from "./file-explorer.js";
 import { ProjectTerminals } from "./project-terminal.js";
 import { CommitSuggestionService } from "./commit-suggestion.js";
 import { createConversationService } from "./conversations.js";
@@ -20,7 +19,7 @@ import { createGroupAcp } from "../adapters/group-acp.js";
 import { groupChatDemo } from "./group-chat-demo.js";
 import { AcpConversationAgent } from "../adapters/acp-conversation-agent.js";
 import { createControlRoomBackup } from "../persistence/control-room-backup.js";
-import { controlRoomRestartExitCode, HostMaintenance } from "./host-maintenance.js";
+import { controlRoomRestartExitCode, HostMaintenance, scheduleAutomaticBackup } from "./host-maintenance.js";
 import { acquireHostLock, assertPortFree, listenError, type HostLock } from "./host-lock.js";
 import { shutDownHost } from "./host-shutdown.js";
 import { agentProcesses } from "../adapters/process-tree.js";
@@ -83,26 +82,23 @@ const host = new HostMaintenance({
     server.closeAllConnections();
   } } : {})
 });
-const server = createControlRoomServer(service, executor, providers, actions, pullRequests, new TaskFileExplorer(service), terminals,
-  new CommitSuggestionService(store, publisher, orchestrator), conversations, host, coordinations);
+const server = createControlRoomApi({ service, executor, providers, actions, pullRequests, terminals,
+  suggestions: new CommitSuggestionService(store, publisher, orchestrator), conversations, host, coordinations });
 if (Number.isFinite(pollSeconds) && pollSeconds > 0) {
   // Not a request: a slow GitHub answer must not refuse a backup or a restart. The pass stops when one begins.
   setInterval(() => {
     if (!host.inMaintenance) void pullRequests.refreshAll(() => !host.inMaintenance).catch(() => undefined);
   }, Math.max(pollSeconds, 15) * 1_000).unref();
 }
-if (automaticBackupHours > 0) {
-  setInterval(() => {
-    if (host.info().busy.length) return;
-    void host.backup().catch((error: unknown) => console.error("Falha no backup automático:", error instanceof Error ? error.message : error));
-  }, automaticBackupHours * 3_600_000).unref();
-}
+const stopBackups = automaticBackupHours > 0 ? scheduleAutomaticBackup(host, automaticBackupHours * 3_600_000,
+  (error) => console.error("Falha no backup automático:", error instanceof Error ? error.message : error)) : undefined;
 // Agents, shells and logins belong to this host: they end with it. A repeated signal waits for the same shutdown.
 let ending = false;
 const shutdown = () => {
   if (ending) return;
   ending = true;
   const reason = "O Eleazar foi encerrado durante a execução.";
+  stopBackups?.();
   host.close();
   server.close();
   server.closeAllConnections();

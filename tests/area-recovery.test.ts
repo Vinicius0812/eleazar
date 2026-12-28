@@ -12,7 +12,7 @@ import { ProjectAreas } from "../src/control-room/project-areas.js";
 import type { AgentRunResult } from "../src/core/contracts.js";
 import type { LocalProject } from "../src/core/control-room.js";
 import { SqliteControlRoomStore } from "../src/persistence/sqlite-control-room-store.js";
-import { acpRegistry } from "./helpers.js";
+import { acpRegistry, descriptorOf } from "./helpers.js";
 
 let temp: string;
 let root: string;
@@ -94,7 +94,7 @@ it("recovers an Area that an earlier version left without its registered folder"
 it("does not change an Area while a task works in it", async () => {
   const a = areas.create(project.id, directoryId, "a", "A");
   const task = service.createTask({ projectId: project.id, areaId: a.id, title: "Ativa", prompt: "Pedido" });
-  await service.dispatch(task.id, { selectedProvider: "claude", reason: "teste", candidates: [], requestedActions: ["read_project"] });
+  await service.dispatch(task.id, { selectedProvider: "claude", descriptor: descriptorOf("claude"), reason: "teste", candidates: [], requestedActions: ["read_project"] });
   expect(() => areas.archive(project.id, a.id)).toThrow("tarefa em andamento");
   expect(states()).toEqual({ A: "active" });
 });

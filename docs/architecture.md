@@ -57,6 +57,17 @@ ControlRoomService (validação, seleção e política)
 SQLite: projects -> project_directories <- tasks.target_directory_id
 ```
 
+### Módulos da API local
+
+- `src/control-room/local-api.ts` monta o servidor: origem, CORS, protocolo, manutenção e a ordem das rotas. `createControlRoomApi({ service, ... })` recebe os serviços por nome. `createControlRoomServer`, com parâmetros posicionais, continua como invólucro para quem já o usa.
+- `src/control-room/routes/` tem um módulo por domínio (projetos, Áreas, tarefas, arquivos, execuções, publicação, conversas, coordenações, provedores, catálogo, terminais, configurações e indicadores). Cada função responde e retorna `true`, ou retorna `false` quando o endereço é de outro domínio.
+- As rotas que validam a Área por conta própria vêm antes de `assertAreaBoundary`. Todas as demais passam por essa verificação. Uma rota nova entra no segundo grupo, salvo se validar `areaId`.
+- `src/control-room/http.ts` lê o corpo com limite e traduz erros. `src/control-room/local-request.ts` verifica loopback, origem e interface direta. `src/core/errors.ts` cria os erros com status usados pelos serviços.
+- `src/control-room/event-stream.ts` é o único emissor SSE, e `git-output.ts` concentra a leitura das saídas do Git. Ambos já estavam extraídos e foram mantidos.
+- `src/persistence/control-room-rows.ts` converte linhas do SQLite em objetos, sem consultar o banco.
+
+A interface importa de `src/core` apenas tipos, quando o contrato é igual nos dois lados. Os tipos que ela declara de forma mais flexível são conferidos em `apps/control-room/src/services/contracts.compat.test.ts` pela verificação de tipos.
+
 `project_directories` é uma lista ordenada e contém `id`, `name`, `path`, `createdAt` e `isGitRepository`. `task_directory_scopes` persiste a lista ordenada dos diretórios afetados por cada tarefa. As migrações criam um diretório sintético para cada projeto legado que só possui `projects.path` e vinculam cada tarefa antiga a um escopo de um diretório. O campo `projects.path` permanece como diretório principal apenas para compatibilidade. As migrações são versionadas e aplicadas em uma única transação; veja [Dados e armazenamento](control-room.md#dados-e-armazenamento).
 
 Cada tarefa declara um `targetDirectoryId` principal e uma lista `directoryIds` que sempre o inclui. Isso torna explícito que um projeto com vários checkouts não significa que toda tarefa tocará todos eles. Um escopo com mais de um diretório nasce em `waiting_approval`; o operador aprova a transição para `queued` antes de qualquer claim de despacho.

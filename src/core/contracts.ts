@@ -54,6 +54,17 @@ export interface ProviderDescriptor {
   executableNames: readonly string[];
 }
 
+/** What the core checks before handing an Area to a provider. */
+export type AreaCapability = Pick<ProviderDescriptor, "id" | "areaExecution" | "transport">;
+
+/**
+ * Only a provider that declares the restricted per-file policy and runs over ACP, where the host answers every
+ * permission, may work in an Area. An unknown provider never can.
+ */
+export function supportsAreaExecution(descriptor: Pick<AreaCapability, "areaExecution" | "transport"> | null | undefined): boolean {
+  return descriptor?.areaExecution === true && descriptor.transport === "acp";
+}
+
 /** Operator choices for one provider. They never hold credentials. */
 export interface ProviderPreferences {
   enabled: boolean;

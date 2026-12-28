@@ -537,7 +537,7 @@ describe("local Control Room API", () => {
     expect((await send(address.port, "/api/control-room/projects", [Buffer.from("{}")])).status).toBe(415);
     expect((await send(address.port, "/api/control-room/projects", [Buffer.from("{}")], { "content-type": "application/jsonp" })).status).toBe(415);
     expect((await send(address.port, "/api/control-room/tasks", [], { host: "example.test" }, "GET")).status).toBe(403);
-    expect((await send(address.port, "/api/control-room/projects", [Buffer.alloc(1_000_001)], { "content-type": "application/json" })).status).toBe(400);
+    expect((await send(address.port, "/api/control-room/projects", [Buffer.alloc(1_000_001)], { "content-type": "application/json" })).status).toBe(413);
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
     store.close();
   });

@@ -17,7 +17,7 @@ export { GhPullRequestInspector } from "./adapters/gh-pull-requests.js";
 export { GitRepositoryPublisher } from "./adapters/git-publisher.js";
 export { Orchestrator } from "./core/orchestrator.js";
 export { classifyTask, Router } from "./core/router.js";
-export { createControlRoomServer } from "./control-room/local-api.js";
+export { createControlRoomApi, createControlRoomServer, type ControlRoomApiServices } from "./control-room/local-api.js";
 export { ControlRoomTaskExecutor } from "./control-room/task-executor.js";
 export { ProviderStatusService } from "./control-room/provider-status.js";
 export { SqliteControlRoomStore } from "./persistence/sqlite-control-room-store.js";

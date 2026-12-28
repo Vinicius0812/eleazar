@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import { controlRoomProtocolVersion, type ControlRoomBackupResult, type ControlRoomHostInfo } from "../core/control-room-host.js";
+import { conflict } from "../core/errors.js";
 
 export const controlRoomRestartExitCode = 75;
 
@@ -11,8 +12,6 @@ export interface HostMaintenanceOptions {
   automaticBackupHours?: number;
   coordination?: boolean;
 }
-
-function conflict(message: string): Error { return Object.assign(new Error(message), { statusCode: 409 }); }
 
 export class HostMaintenance {
   #requests = 0;
@@ -72,4 +71,31 @@ export class HostMaintenance {
     if (blockers.length) throw conflict(`Aguarde antes de continuar: ${blockers.join(", ")}.`);
     this.#maintenance = action;
   }
+}
+
+/** How often a due backup looks for an idle host. */
+export const idleCheckMs = 15_000;
+
+/**
+ * One backup per interval. A backup that comes due while the host works waits for the first idle check instead of
+ * being skipped, and the next interval counts from its end, so late ones never pile up. A failure waits for the
+ * next interval. Returns how to stop it; the timer never keeps the process alive.
+ */
+export function scheduleAutomaticBackup(host: Pick<HostMaintenance, "info" | "backup">, intervalMs: number, report: (error: unknown) => void): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let stopped = false;
+  const wait = (ms: number) => {
+    if (stopped) return;
+    timer = setTimeout(() => void attempt(), ms);
+    timer.unref();
+  };
+  const attempt = async () => {
+    try {
+      if (host.info().busy.length) return wait(idleCheckMs);
+      await host.backup();
+    } catch (error) { report(error); }
+    wait(intervalMs);
+  };
+  wait(intervalMs);
+  return () => { stopped = true; clearTimeout(timer); };
 }

@@ -1,4 +1,4 @@
-import type { AgentAdapter, AgentHealth, ProviderQuotaReader, ProviderQuotaSignal, RouteCandidate, RouteDecision, RouteRequest, TaskKind } from "./contracts.js";
+import { supportsAreaExecution, type AgentAdapter, type AgentHealth, type ProviderQuotaReader, type ProviderQuotaSignal, type RouteCandidate, type RouteDecision, type RouteRequest, type TaskKind } from "./contracts.js";
 import type { ProviderRegistration, ProviderRegistry } from "./provider-registry.js";
 
 const taskPatterns: ReadonlyArray<readonly [TaskKind, RegExp]> = [
@@ -51,7 +51,7 @@ export class Router {
     const explicit = request.preferredProvider !== undefined;
     const pool = this.registry.list().filter(({ descriptor }) => {
       if (request.requireToolDenial && !descriptor.supportsToolDenial) return false;
-      if (request.requireAreaExecution && (!descriptor.areaExecution || descriptor.transport !== "acp")) return false;
+      if (request.requireAreaExecution && !supportsAreaExecution(descriptor)) return false;
       if (request.requireAutonomy && (!descriptor.supportsAutonomy || descriptor.transport !== "acp")) return false;
       if (explicit) return descriptor.id === request.preferredProvider;
       const preferences = this.registry.preferences(descriptor.id);

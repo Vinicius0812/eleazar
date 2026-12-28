@@ -1,4 +1,4 @@
-import type { AgentHealth, AgentRunRequest, AgentRunResult, ProviderName, RouteDecision } from "./contracts.js";
+import { supportsAreaExecution, type AgentHealth, type AgentRunRequest, type AgentRunResult, type ProviderName, type RouteDecision } from "./contracts.js";
 import type { ProviderRegistry } from "./provider-registry.js";
 import { Router } from "./router.js";
 
@@ -36,7 +36,7 @@ export class Orchestrator {
       throw new Error("Nenhum provedor apto para esta tarefa. Consulte `eleazar doctor` e `eleazar plan`.");
     }
 
-    if (request.assertAreaScope && this.registry.get(route.selected)?.descriptor.areaExecution !== true) {
+    if (request.assertAreaScope && !supportsAreaExecution(this.registry.get(route.selected)?.descriptor)) {
       throw new Error("O provedor não oferece o escopo exigido pela Área.");
     }
     request.assertCurrentPolicy?.();

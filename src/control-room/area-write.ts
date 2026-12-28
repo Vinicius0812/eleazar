@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from "node:util";
 
 import { turnAutonomy } from "../core/autonomy.js";
 import { areaPathDecision, autonomyAllowsRead, type EffectiveAutonomy } from "../core/autonomy-rules.js";
-import type { AgentUpdate } from "../core/contracts.js";
+import { supportsAreaExecution, type AgentUpdate } from "../core/contracts.js";
 import type { ControlRoomService } from "../core/control-room-service.js";
 import type { Conversation } from "../core/conversations.js";
 import { hasSecret, sensitivePath, sha256, type ReviewCapture } from "../core/coordination-review.js";
@@ -304,7 +304,7 @@ export function createAreaWriter(service: ControlRoomService, executor: Pick<Con
       const label = `Subtarefa ${subtask.id}`;
       if (areaId !== undefined && subtask.write.areaId !== areaId) throw failure(`${label}: esta conversa só pode escrever na própria Área.`);
       const provider = executor.registry.get(subtask.participant.provider)?.descriptor;
-      if (provider?.transport !== "acp" || !provider.areaExecution) throw failure(`${label}: o participante não oferece escrita restrita por Área.`, 409);
+      if (!supportsAreaExecution(provider)) throw failure(`${label}: o participante não oferece escrita restrita por Área.`, 409);
       try { return [subtask.id, inspect(service, projectId, subtask.write)] as const; }
       catch (error) { throw failure(`${label}: ${messageOf(error)}`, (error as { statusCode?: number }).statusCode ?? 400); }
     }));

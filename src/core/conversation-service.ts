@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { agentImage, attachmentMetadata, parseImages, type ConversationImage } from "./conversation-attachments.js";
 import type { ChatReference } from "./chat-reference-types.js";
+import { statusError as failure } from "./errors.js";
 import type { ProjectArea } from "./project-area.js";
 import { describeError, PendingWrites } from "./pending-writes.js";
 import { purposeChoice, type PurposeChoice } from "./purpose-defaults.js";
@@ -23,6 +24,8 @@ export interface ConversationServiceDeps {
     require(projectId: string, areaId: string): ProjectArea;
     references(projectId: string, areaId: string, input: unknown, includeContents: boolean): { references: ChatReference[]; context: string };
   };
+  /** Agents able to work in an Area, by declared capability. Without it, no agent is offered for one. */
+  areaAgents?(): CoordinatorCatalog["agents"];
   /**
    * Called after the coordinator proposed tasks. Returns the proposals that were run right away
    * (projects set to "Delegar sem perguntar"); the others stay as cards.
@@ -51,8 +54,6 @@ interface SendOptions {
 const groupReplyTimeout = Symbol("groupReplyTimeout");
 /** How much of an answer in progress a crash of the host can lose. */
 const partialSaveMs = 1_000;
-
-function failure(message: string, statusCode: number): Error { return Object.assign(new Error(message), { statusCode }); }
 
 /**
  * Runs the main chat: persists every message, streams the answer as replayable events and, in
@@ -493,7 +494,7 @@ export class ConversationService {
       const area = conversation.areaId !== undefined ? this.#area(conversation) : undefined;
       const all = area ? {
         projects: [{ id: area.projectId, name: area.name, directories: [{ id: area.directoryId, name: area.name, path: ".", isGitRepository: false }] }],
-        agents: [{ id: "claude", label: "Claude" }]
+        agents: this.deps.areaAgents?.() ?? []
       } : mode === "general" ? { projects: [], agents: [] } : this.deps.catalog();
       const catalog = pinCatalog ? { ...all, projects: all.projects.filter((item) => item.id === conversation.projectId) } : all;
       const prompts = area && mode === "chat" ? { prompt: areaChatPrompt(area.name, text, previous) } : mode === "general" ? generalChatPrompt(text, previous) : { prompt: mode === "chat"
@@ -534,7 +535,8 @@ export class ConversationService {
       const parsed = parseCoordinatorReply(result.text, catalog);
       const proposals = parsed.proposals.map((item): TaskProposal => ({
         ...item, id: randomUUID(), status: "proposed", taskId: null,
-        ...(area ? { areaId: area.id, agent: "claude" } : {}),
+        // With a single compatible agent the card already names it; otherwise Automático chooses among the compatible ones.
+        ...(area ? { areaId: area.id, agent: item.agent === "auto" && catalog.agents.length === 1 ? catalog.agents[0]!.id : item.agent } : {}),
         ...(user.attachments?.length ? { attachments: user.attachments } : {}),
         ...(user.references?.length ? { references: user.references } : {})
       }));

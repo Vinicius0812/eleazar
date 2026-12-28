@@ -525,3 +525,10 @@ A próxima entrega sugerida na análise é a Central Git independente das tarefa
 
 - Entre `4712e4c` e `a52d815`, o snapshot passou de 8.014 para 9 consultas SQL e o p95 caiu de 1.748,94 para 59,21 ms, com 1.000 tarefas, 5.000 execuções e 10.000 logs sintéticos. A resposta continua com 3,9 MB. Veja a [medição completa](control-room.md#benchmark-das-leituras).
 - A documentação foi alinhada ao código em cotas, rotas e marcos já entregues.
+
+## Etapas 7.1.4 e 7.1.5. Capacidades, erros e módulos
+
+- **F21**: tarefas e propostas de Área dependem da capacidade `areaExecution` sobre ACP, e não do nome do provedor. O despacho exige o descritor do provedor escolhido e recusa quando ele falta.
+- **F22**: corpo acima do limite responde `413` e conflitos de cadastro respondem `409` com texto claro. O backup automático é adiado até o servidor ficar ocioso.
+- **F24**: as rotas saíram de `local-api.ts` para módulos por domínio, sem mudar endereços. Os conversores de linhas saíram do armazenamento SQLite, e a interface passou a importar os tipos idênticos do núcleo. A [arquitetura](architecture.md#módulos-da-api-local) descreve a divisão.
+- Continuam grandes: `ChatPage.tsx`, `App.tsx`, `styles.css`, `task-executor.ts` e o restante do armazenamento SQLite. O chat do Code continua restrito ao Claude.

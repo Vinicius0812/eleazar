@@ -1,31 +1,33 @@
 /**
- * JSON transport mirror of the Control Room contracts in src/core/control-room.ts.
- * It deliberately contains no Node, database, or provider SDK imports so it can run
- * in the browser. The local API is the only boundary between this UI and the core.
+ * JSON transport contracts of the local API, as the interface reads them. Types that are the same on both sides come
+ * from src/core as types only, so no Node, database or provider code reaches the browser. The ones declared here are
+ * deliberately looser (older hosts, offline fixtures, open lists of provider ids and kinds) or exist only in the
+ * interface; contracts.compat.test.ts checks that what the core sends still fits them.
  */
-export type Priority = "low" | "normal" | "high" | "critical";
-export type TaskStatus = "queued" | "planning" | "running" | "waiting_approval" | "completed" | "failed" | "cancelled";
-export type ExecutionStatus = "planned" | "running" | "completed" | "failed" | "cancelled";
-export type LogLevel = "debug" | "info" | "warn" | "error";
-export interface TokenUsage { input?: number; output?: number; thinking?: number; cacheRead?: number; total?: number; }
-export interface ProjectDirectory { id: string; name: string; path: string; createdAt: string; isGitRepository: boolean; }
-/** Where agents work: an isolated worktree per task, or the project's own folders. */
-export type ProjectIsolation = "worktree" | "direct";
-export interface Project { id: string; name: string; path: string; directories: ProjectDirectory[]; isolation: ProjectIsolation; autoDelegate?: boolean; createdAt: string; }
+import type { EditPolicy, ProviderInstallation, ProviderPreferences, TokenUsage } from "../../../../src/core/contracts.js";
+import type {
+  AgentProfile, EditSuggestion, ExecutionEvent, ExecutionFileChange, ExecutionLimits, ExecutionLog as LogEntry, ExecutionStatus, LocalProject as Project, ProjectGitHistory,
+  ProjectGitPreview as GitPreview, ProjectIsolation, ProviderPreferencesPatch, ProviderQuotaStatus, ProviderUsageSource, Skill, SkillSource, TaskOutboundAction, TaskPriority as Priority, TaskPullRequest, TaskStatus
+} from "../../../../src/core/control-room.js";
+import type { ConversationAttachment, ImageMime as ConversationImageType } from "../../../../src/core/conversation-attachments.js";
+import type { Conversation, ConversationMode, ConversationSpace } from "../../../../src/core/conversations.js";
+import type { ProjectArea, ProjectAreaStatus } from "../../../../src/core/project-area.js";
+import type { PurposeDefaults } from "../../../../src/core/purpose-defaults.js";
+
+export type {
+  AgentProfile, Conversation, ConversationAttachment, ConversationImageType, ConversationMode, ConversationSpace, EditPolicy, EditSuggestion, ExecutionEvent, ExecutionFileChange,
+  ExecutionLimits, ExecutionStatus, GitPreview, LogEntry, Priority, Project, ProjectArea, ProjectAreaStatus, ProjectGitHistory, ProjectIsolation, ProviderInstallation, ProviderPreferences,
+  ProviderPreferencesPatch, ProviderQuotaStatus, ProviderUsageSource, PurposeDefaults, Skill, SkillSource, TaskOutboundAction, TaskPullRequest, TaskStatus, TokenUsage
+};
+export type { LocalProjectDirectory as ProjectDirectory, LogLevel, OutboundActionKind, OutboundActionTarget } from "../../../../src/core/control-room.js";
+export type { Purpose, PurposeChoice } from "../../../../src/core/purpose-defaults.js";
 export interface ProjectBriefContent { objective: string; decisions: string; nextSteps: string; sourceTaskIds: string[]; }
 export interface ProjectBrief extends ProjectBriefContent { projectId: string; revision: string; updatedAt: string; }
 export interface ProjectBriefInput extends ProjectBriefContent { expectedRevision: string | null; }
-export interface ExecutionLimits { global: number; providers: Record<string, number>; }
 export type TaskPurpose = "implementation" | "review" | "planning" | "research" | "testing" | "documentation";
-export type Purpose = TaskPurpose | "conversation" | "editor" | "commit";
-export interface PurposeChoice { provider: string; model: string | null; }
-export type PurposeDefaults = Partial<Record<Purpose, PurposeChoice>>;
 export interface PurposeScopes { global: PurposeDefaults; project: PurposeDefaults; }
 export interface OperationChoice { provider?: string; model?: string; }
 export interface Task { profileGuidanceOnly?: true; areaId?: string; waitingForSlot?: true; id: string; projectId: string; targetDirectoryId: string | null; directoryIds: string[]; usesWorktree: boolean; title: string; prompt: string; priority: Priority; status: TaskStatus; kind: string; worktreePath: string | null; branch?: string | null; dispatchLease?: string | null; comparisonId?: string | null; pinnedAt?: string | null; agentProfileId?: string | null; skillIds?: string[]; createdAt: string; updatedAt: string; }
-export type SkillSource = "eleazar" | "claude" | "codex";
-/** Instructions in the SKILL.md format; they travel in the prompt, so any provider can follow them. */
-export interface Skill { id: string; slug: string; name: string; description: string; content: string; source: SkillSource; sourcePath: string | null; supportFiles: string[]; importedHash: string | null; createdAt: string; updatedAt: string; }
 export interface SkillInput { name: string; description?: string; content: string; }
 /** Files of a catalog import: a folder or loose files read as text, or a .zip in base64. */
 export type CatalogImportSource = { files: Array<{ path: string; text: string }> } | { zipBase64: string };
@@ -44,14 +46,9 @@ export interface CatalogImportResult {
   skillsTotal: number;
   agentsTotal: number;
 }
-/** A reusable agent of the Eleazar: role, standing instructions, skills and preferred provider (null: Automático). */
-export interface AgentProfile { id: string; name: string; role: string; instructions: string; skillIds: string[]; provider: string | null; model: string | null; createdAt: string; updatedAt: string; }
 export interface AgentProfileInput { name: string; role?: string; instructions?: string; skillIds?: string[]; provider?: string | null; model?: string | null; }
 export interface Run { id: string; taskId: string; provider: string | null; status: ExecutionStatus; startedAt: string | null; finishedAt: string | null; summary: string | null; prompt?: string | null; output?: string | null; usage?: TokenUsage | null; transport?: "acp" | "legacy" | null; model?: string | null; sessionId?: string | null; }
-export interface LogEntry { id: string; executionId: string; level: LogLevel; message: string; createdAt: string; }
-export interface ExecutionFileChange { id: string; executionId: string; directoryId: string; path: string; kind: "added" | "modified" | "deleted" | "untracked" | "preexisting"; additions: number | null; deletions: number | null; }
 export interface ExecutionDetail { execution: Run; task: Task; project: Project; logs: LogEntry[]; files: ExecutionFileChange[]; history: Run[]; events?: ExecutionEvent[]; permissions?: ExecutionPermission[]; feedback?: import("../../../../src/core/routing-intelligence-types.js").ExecutionFeedback; }
-export interface ExecutionEvent { executionId: string; sequence: number; id: string; kind: string; payload: Record<string, unknown>; createdAt: string; }
 export const terminalEventKinds: readonly string[] = ["completed", "failed", "cancelled", "interrupted"];
 /**
  * A run is live while it is running and its task still holds a dispatch lease. The backend
@@ -81,15 +78,8 @@ export interface AutonomyPolicy {
 }
 export interface EffectiveAutonomy extends AutonomyPolicy { rules: Record<AutonomyAction, AutonomyDecision>; }
 export interface AutonomyScopes { global: AutonomyPolicy | null; project: AutonomyPolicy | null; area?: AutonomyPolicy | null; effective: EffectiveAutonomy | null; }
-export type EditPolicy = "scope" | "review";
 export interface ExecuteOptions { model?: string; sessionId?: string; editPolicy?: EditPolicy; }
 export interface EventStreamOptions { afterId?: string | undefined; signal: AbortSignal; onEvent(event: ExecutionEvent): void; }
-export type OutboundActionKind = "commit" | "push" | "pull_request";
-export interface OutboundActionTarget { directoryId: string; directoryName: string; branch: string; remote: string | null; changedFiles: number; files: string[]; commitsAhead: number; }
-/** Commit, push or pull request recorded for a task; it runs only after the operator approves it. */
-export interface TaskOutboundAction { id: string; taskId: string; kind: OutboundActionKind; status: "pending" | "running" | "completed" | "failed" | "rejected"; title: string | null; body: string | null; targets: OutboundActionTarget[]; result: string | null; requestedBy: string; createdAt: string; decidedAt: string | null; finishedAt: string | null; }
-/** Last known pull request of one task directory, as read from GitHub by the local host. */
-export interface TaskPullRequest { taskId: string; directoryId: string; headBranch: string; number: number; url: string; title: string; state: "open" | "closed" | "merged"; isDraft: boolean; reviewDecision: "approved" | "changes_requested" | "review_required" | null; mergeable: "mergeable" | "conflicting" | "unknown"; checks: { total: number; passed: number; failed: number; pending: number; failing: string[] }; fetchedAt: string; }
 export interface PullRequestRefresh { pullRequests: TaskPullRequest[]; warnings: string[]; }
 /** `confirmed`: sent from the review screen, so the host records and runs it in one step. */
 export type OutboundActionInput = import("../../../../src/core/outbound-actions.js").OutboundActionInput & { confirmed?: boolean };
@@ -97,17 +87,10 @@ export type { CommitFileGroup } from "../../../../src/core/control-room.js";
 export type ExecutionHistoryPage = import("../../../../src/core/control-room.js").ExecutionHistoryPage;
 export type DirectPublishingDirectory = import("../../../../src/core/control-room.js").DirectPublishingDirectory;
 export interface Approval { id: string; taskId: string; title: string; description: string; action: string; }
-export type ProviderUsageSource = "codex_account" | "eleazar_executions" | "unavailable";
-/** What the Automatico mode reads before choosing a provider: the account limit or the operator's daily budget. */
-export interface ProviderQuotaStatus { usedPercent: number; source: "account" | "budget"; dailyTokenBudget: number | null; todayTokens: number | null; state: "ok" | "low" | "exhausted"; }
 export interface ProviderUsageStatus { source: ProviderUsageSource; usedPercent: number | null; resetAt: string | null; windowDurationMins: number | null; totalTokens: number | null; lifetimeTokens: number | null; todayTokens: number | null; quota?: ProviderQuotaStatus | null; }
-export interface ProviderPreferences { enabled: boolean; automatic: boolean; executablePath: string | null; defaultModel: string | null; dailyTokenBudget?: number | null; }
-export type ProviderPreferencesPatch = Partial<ProviderPreferences>;
 /** Result of opening and closing one session of the provider, without a prompt. */
 export interface ProviderVerification { connected: boolean; authenticated: boolean | null; detail: string; models: Array<{ id: string; name: string }>; defaultModel: string | null; checkedAt: string; }
 export type ProviderLoginState = "idle" | "waiting" | "cancelling" | "checking" | "confirmed" | "unconfirmed" | "cancelled" | "expired" | "failed";
-/** One copy of a provider's CLI found on this computer; `active` is the one the Eleazar runs. */
-export interface ProviderInstallation { path: string; method: "npm" | "native" | "winget" | "scoop" | "homebrew" | "desktop" | "bundled" | "other"; version: string | null; active: boolean; }
 export interface ProviderStatus { supportsAutonomy?: true; areaExecution?: true; supportedTasks?: string[]; supportsToolDenial?: boolean; installations?: ProviderInstallation[]; editPolicies?: readonly EditPolicy[]; provider: string; label: string; available: boolean; authenticated: boolean | null; version: string | null; detail: string; executable: { path: string; source: string } | null; transport: "acp" | "legacy"; roles: { implementer: boolean; reviewer: boolean }; login: { command: string; hint: string }; preferences: ProviderPreferences; verification: ProviderVerification | null; fetchedAt: string; updateCommand?: string; updateAvailability?: { state: "available" | "current"; version: string } | { state: "unavailable" }; interactiveLogin?: boolean; usage: ProviderUsageStatus; }
 export interface ControlRoomSnapshot { projects: Project[]; tasks: Task[]; runs: Run[]; logs: LogEntry[]; approvals: Approval[]; actions?: TaskOutboundAction[]; pullRequests?: TaskPullRequest[]; }
 /** New state of a project: directories with an `id` are kept (path fixed), the others are added, missing ones removed. */
@@ -133,19 +116,13 @@ export interface ExplorerEntry { name: string; path: string; type: "file" | "dir
 export interface ExplorerListing { root: ExplorerRoot; path: string; entries: ExplorerEntry[]; truncated: boolean; }
 export interface ExplorerChange { path: string; previousPath: string | null; kind: ExplorerChangeKind; additions: number | null; deletions: number | null; preexisting?: boolean; }
 export interface ExplorerSearch { root: ExplorerRoot; query: string; paths: string[]; truncated: boolean; }
-export interface ProjectGitHistory { branch: string | null; commits: Array<{ hash: string; subject: string; author: string; date: string }>; }
 export type GitPreviewInput = { kind: "commit"; files: string[]; title: string; body: string } | { kind: "push" };
-export interface GitPreview {
-  id: string; kind: "commit" | "push"; branch: string; head: string; remote: string | null;
-  files: string[]; title: string; body: string; commits: number; newBranch?: boolean;
-}
 export interface ExplorerChanges { root: ExplorerRoot; changes: ExplorerChange[]; warnings: string[]; }
 export interface ExplorerSaveInput { content: string; revision: string | null; reviewed?: true; }
 export interface EditSuggestionInput {
   directoryId: string; path: string; revision: string; selection: string; instruction: string;
   provider?: string; model?: string; reviewed?: true;
 }
-export interface EditSuggestion { replacement: string; provider: string; }
 export interface ExplorerFile { root: ExplorerRoot; path: string; exists: boolean; size: number | null; binary: boolean; content: string | null; tooLarge: boolean; change: ExplorerChange | null; diff: string | null; diffTruncated: boolean; revision: string | null; editUnavailable: string | null; }
 
 /** A bash shell the host runs in one of the project's folders. */
@@ -155,20 +132,12 @@ export interface TerminalStreamOptions { afterId?: string | undefined; signal: A
 
 export type { CommitSuggestion } from "../../../../src/core/commit-message.js";
 
-/** Main chat (mirror of src/core/conversations.ts). "chat" only reads files; "coordinator" proposes tasks. */
-export type ConversationMode = "chat" | "coordinator" | "general";
-export type ConversationSpace = "code" | "chat";
+/** Main chat. The host adds the model in use and the ones it may offer to what the core stores. */
 export interface ConversationSpaceSettings { space: ConversationSpace; model: string | null; defaultMode: ConversationMode; activeModel: string | null; models: Array<{ id: string; name: string }>; }
-export interface ProjectArea { id: string; projectId: string; directoryId: string; name: string; path: string; }
-/** "unavailable": the folder is gone, was replaced or left the project; nothing runs there until it is linked again. */
-export interface ProjectAreaStatus extends ProjectArea { state: "active" | "unavailable" | "archived"; }
 export interface AreaScope { projectId: string; areaId: string; }
 export interface AreaFile { path: string; kind: "file" | "folder"; revision: string; }
 export interface AreaTasks { tasks: Task[]; runs: Run[]; }
 export interface AreaFileDiff { path: string; diff: string; truncated: boolean; base: "worktree" | "head"; }
-export interface Conversation { areaId?: string; id: string; title: string; space: ConversationSpace; projectId: string | null; createdAt: string; updatedAt: string; }
-export type ConversationImageType = "image/png" | "image/jpeg" | "image/webp";
-export interface ConversationAttachment { id: string; name: string; mimeType: ConversationImageType; size: number }
 export interface ConversationSendContext extends OperationChoice {
   images?: { name: string; mimeType: ConversationImageType; data: string }[];
   references?: import("./chat-reference-types.js").ChatReference[];

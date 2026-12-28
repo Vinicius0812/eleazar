@@ -33,7 +33,9 @@ import {
   type TaskStatus,
   taskPriorities
 } from "./control-room.js";
-import { taskKinds, type AgentPermissionRequest, type AgentRunResult, type AgentUpdate, type ProviderName } from "./contracts.js";
+import { supportsAreaExecution, taskKinds, type AgentPermissionRequest, type AgentRunResult, type AgentUpdate, type AreaCapability, type ProviderName } from "./contracts.js";
+import { conflict } from "./errors.js";
+import { comparablePath } from "./paths.js";
 import { feedbackRatings, type ExecutionFeedback, type RoutingRecord } from "./routing-intelligence-types.js";
 
 export interface WorktreeProvisioner {
@@ -61,6 +63,8 @@ export interface WorktreeProvisioner {
 
 export interface DispatchRequest {
   selectedProvider: ProviderName | null;
+  /** Registered descriptor of `selectedProvider`, supplied by the host and never by an API caller. Area tasks require it. */
+  descriptor?: AreaCapability | undefined;
   reason: string;
   candidates: readonly DelegationCandidate[];
   requestedActions: readonly TaskAction[];
@@ -107,7 +111,7 @@ export class ControlRoomService {
       if (!isAbsolute(directory.path)) throw new Error("O caminho do diretorio deve ser absoluto.");
       const path = resolve(directory.path);
       if (!existsSync(path) || !statSync(path).isDirectory()) throw new Error(`O caminho nao existe ou nao e um diretorio: ${path}`);
-      const normalized = normalizeDirectoryPath(path);
+      const normalized = comparablePath(path);
       if (paths.has(normalized)) throw new Error("Um projeto nao pode conter diretorios duplicados.");
       paths.add(normalized);
       return {
@@ -119,6 +123,7 @@ export class ControlRoomService {
       };
     });
     if (directories.some((directory) => !directory.name)) throw new Error("O rotulo do diretorio e obrigatorio.");
+    this.assertPrimaryPathFree(directories[0]!.path);
     const project: LocalProject = {
       id: randomUUID(),
       name: input.name.trim(),
@@ -149,11 +154,11 @@ export class ControlRoomService {
         const existing = current.directories.find((directory) => directory.id === item.id);
         if (!existing) throw new Error("Diretorio nao pertence ao projeto.");
         if (kept.has(existing.id)) throw new Error("Um projeto nao pode conter diretorios duplicados.");
-        if (item.path !== undefined && normalizeDirectoryPath(item.path) !== normalizeDirectoryPath(existing.path)) {
+        if (item.path !== undefined && comparablePath(item.path) !== comparablePath(existing.path)) {
           throw new Error(`O caminho de ${existing.name} nao pode mudar; remova o diretorio e adicione o novo caminho.`);
         }
         kept.add(existing.id);
-        paths.add(normalizeDirectoryPath(existing.path));
+        paths.add(comparablePath(existing.path));
         return { ...existing, name: item.name?.trim() || existing.name };
       }
       if (!item.path || !isAbsolute(item.path)) throw new Error("O caminho do diretorio deve ser absoluto.");
@@ -162,7 +167,7 @@ export class ControlRoomService {
       return { id: randomUUID(), name: item.name?.trim() || defaultDirectoryName(path), path, createdAt: now(), isGitRepository: isGitRepository(path) };
     });
     for (const directory of directories.filter((item) => !kept.has(item.id))) {
-      const normalized = normalizeDirectoryPath(directory.path);
+      const normalized = comparablePath(directory.path);
       if (paths.has(normalized)) throw new Error("Um projeto nao pode conter diretorios duplicados.");
       paths.add(normalized);
     }
@@ -172,6 +177,7 @@ export class ControlRoomService {
       if (bound.length) throw conflict(`${removed.name} contem Areas deste projeto (${bound.join(", ")}); arquive essas Areas antes de remover o diretorio.`);
       if (this.store.isDirectoryInUse(removed.id)) throw conflict(`${removed.name} e usado por tarefas deste projeto; exclua essas tarefas antes de remover o diretorio.`);
     }
+    if (comparablePath(directories[0]!.path) !== comparablePath(current.path)) this.assertPrimaryPathFree(directories[0]!.path, projectId);
     const updated = this.store.updateProject({ ...current, name, isolation, path: directories[0]!.path, directories });
     if (!updated) throw Object.assign(new Error("Projeto nao encontrado."), { statusCode: 404 });
     return updated;
@@ -361,8 +367,9 @@ export class ControlRoomService {
 
   async dispatch(taskId: string, request: DispatchRequest, waitForSlot?: (task: ControlRoomTask, executionId: string, signal: AbortSignal) => Promise<void>): Promise<ControlRoomTask> {
     const original = this.requireTask(taskId);
-    if (original.areaId !== undefined && request.selectedProvider !== "claude") {
-      throw conflict("Tarefas de Área só podem ser despachadas pelo executor Claude ACP.");
+    // Fails closed: without the descriptor of exactly the selected provider, the Area is never handed over.
+    if (original.areaId !== undefined && (!request.descriptor || request.descriptor.id !== request.selectedProvider || !supportsAreaExecution(request.descriptor))) {
+      throw conflict("Tarefas de Área exigem um provedor ACP que declare execução em Áreas.");
     }
     assertSafeTaskActions(request.requestedActions);
     if (!this.useWorktrees && request.requestedActions.includes("create_worktree")) {
@@ -684,6 +691,13 @@ export class ControlRoomService {
     return this.store.readSnapshot(excludeAreaTasks);
   }
 
+  /** Two projects may share other folders, but each main folder belongs to one project. */
+  private assertPrimaryPathFree(path: string, projectId?: string): void {
+    const wanted = comparablePath(path);
+    const owner = this.store.listProjects().find((project) => project.id !== projectId && comparablePath(project.path) === wanted);
+    if (owner) throw conflict(`Esta pasta já é a principal do projeto ${owner.name}. Abra esse projeto ou escolha outra pasta principal.`);
+  }
+
   private requireTask(id: string): ControlRoomTask {
     const task = this.store.getTask(id);
     if (!task) throw new Error("Tarefa nao encontrada.");
@@ -705,9 +719,6 @@ export class ControlRoomService {
 }
 
 function now(): string { return new Date().toISOString(); }
-function conflict(message: string): Error {
-  return Object.assign(new Error(message), { statusCode: 409 });
-}
 function missingCheckout(): Error {
   return new Error("Falta a copia separada de uma das pastas da tarefa; nada foi executado na pasta original.");
 }
@@ -773,11 +784,6 @@ function formatProviderLog(result: AgentRunResult): string {
   const outcome = result.status === "success" ? "concluiu" : "falhou";
   const detail = result.status === "success" ? "" : ` Motivo: ${summarizeProviderResult(result)}`;
   return `${result.provider} ${outcome} em ${result.durationMs} ms${usage}.${detail}`;
-}
-
-function normalizeDirectoryPath(path: string): string {
-  const normalized = resolve(path);
-  return process.platform === "win32" ? normalized.toLocaleLowerCase() : normalized;
 }
 
 function defaultDirectoryName(path: string): string {

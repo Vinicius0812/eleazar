@@ -71,7 +71,7 @@ O host de produção cria o serviço com `createLocalControlRoomService(store, {
 
 Áreas herdam o resultado global/do projeto, com caminhos rebatidos para a raiz da Área. Uma regra em pasta ancestral limita toda a Área; regras de descendentes continuam relativas a ela. `GET/POST /api/control-room/autonomy?projectId=<id>&areaId=<id>` consulta ou grava uma política adicional da Área no mesmo formato. A resposta inclui `global`, `project`, `area` e `effective`. O perfil da Área só pode manter ou apertar permissões herdadas, inclusive quando é **Automático** ou uma regra avançada pede `allow`. Caminhos negados e leituras que exigem aprovação ficam fora do inventário criado pelo host e das referências enviadas ao agente. A política é revalidada antes da rodada e durante a verificação do escopo; mudança durante uma preparação ou aprovação interrompe o turno. A auditoria registra o perfil efetivo.
 
-Uma tarefa de Área exige um provedor ACP que declare `areaExecution`; com perfil efetivo, também exige `supportsAutonomy`. Hoje apenas Claude atende a esses requisitos. O turno sempre usa sessão nova e as ferramentas ficam restritas ao escopo da Área. Codex e Antigravity ainda não garantem uma sessão consultiva sem ferramentas, por isso não são elegíveis nesse modo.
+Uma tarefa de Área exige um provedor ACP que declare `areaExecution`; com perfil efetivo, também exige `supportsAutonomy`. O núcleo confere o descritor registrado do provedor escolhido, nunca o nome dele, e recusa com `409` quando falta a capacidade. Entre os provedores integrados, apenas Claude atende a esses requisitos hoje. Agentes de `.eleazar/providers.json` não podem declarar `areaExecution`. O chat do Code, inclusive nas Áreas, continua respondido pelo Claude; os cards propostos por ele oferecem os provedores compatíveis. O turno sempre usa sessão nova e as ferramentas ficam restritas ao escopo da Área. Codex e Antigravity ainda não garantem uma sessão consultiva sem ferramentas, por isso não são elegíveis nesse modo.
 
 Sem perfil configurado, o fluxo de tarefas mantém o comportamento anterior. Terminal, explorador, chat do projeto e revisão cruzada não recebem permissões novas desse perfil; uma tarefa criada por outro fluxo ainda passa pelo executor e recebe a política efetiva. Os perfis não concedem acesso a shell, rede, publicação, merge ou ações fora das pastas da tarefa.
 
@@ -295,9 +295,16 @@ O botão **Reiniciar servidor local** fica disponível ao iniciar a API com `npm
 
 O endpoint `GET /api/control-room/host/status` é independente da sessão do navegador. Ele responde com `protocolVersion`, `instanceId`, `nodeVersion`, `capabilities`, `busy` e `automaticBackupHours`. Mutações do painel enviam `X-Eleazar-Protocol` e `X-Eleazar-Instance`. Uma instância diferente exige nova consulta. Use a versão do protocolo para mudanças incompatíveis e anuncie funcionalidades opcionais em `capabilities`.
 
+### Erros da API local
+
+Toda falha responde `{ "error": "..." }` com o motivo em português.
+
+- `409`: o pedido conflita com um registro ou com uma operação em andamento. Cadastrar uma pasta principal que já pertence a outro projeto informa o nome desse projeto. Outra restrição do SQLite também responde `409`, sem expor o SQL.
+- `413`: o corpo passou do limite da rota, informado na mensagem. O limite padrão é 1 MB. O servidor descarta o excedente sem guardá-lo e mantém a conexão para que o cliente receba a resposta.
+
 ### Dados e armazenamento
 
-Use **Configurações → Sistema → Dados e backup → Criar backup local** quando o servidor estiver ocioso. A cópia fica em `.eleazar/backups` por padrão. Para automatizar a cópia enquanto o Control Room está aberto, defina `ELEAZAR_CONTROL_ROOM_BACKUP_HOURS` antes de iniciar o Eleazar. Use de `1` a `168` horas, ou `0` para desativar. Um intervalo que coincida com tarefas, sessões ou outras operações ativas é pulado. Cada cópia permanece disponível para o operador gerenciar.
+Use **Configurações → Sistema → Dados e backup → Criar backup local** quando o servidor estiver ocioso. A cópia fica em `.eleazar/backups` por padrão. Para automatizar a cópia enquanto o Control Room está aberto, defina `ELEAZAR_CONTROL_ROOM_BACKUP_HOURS` antes de iniciar o Eleazar. Use de `1` a `168` horas, ou `0` para desativar. Se o horário coincidir com tarefas, sessões ou outras operações ativas, a cópia é adiada: o servidor verifica a cada 15 segundos e copia quando ficar ocioso. O próximo intervalo conta a partir do fim da cópia, então cópias atrasadas não se acumulam. Uma falha é registrada no terminal e a próxima tentativa ocorre no intervalo seguinte. Fechar o Eleazar descarta a cópia pendente. Cada cópia permanece disponível para o operador gerenciar.
 
 A cópia usa a API de backup do SQLite e inclui os anexos referenciados pelo banco. Ela preserva projetos cadastrados, histórico, conversas, agentes, skills, preferências e memórias. O formato tem um manifesto versionado com checksum do banco, verificação de integridade do SQLite e validação individual dos anexos. Guarde a pasta em local privado. Conversas, prompts e arquivos anexados podem conter dados sensíveis digitados pelo operador.
 
