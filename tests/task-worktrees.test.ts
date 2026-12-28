@@ -1,13 +1,13 @@
 import { existsSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import Database from "better-sqlite3";
 import { afterEach, describe, expect, it, onTestFailed, vi } from "vitest";
 
 import { GitRepositoryPublisher, withoutCredentials } from "../src/adapters/git-publisher.js";
-import { runGit } from "../src/adapters/git-runner.js";
+import { addWorktree, runGit, runGitStep, type GitStep } from "../src/adapters/git-runner.js";
 import { runProcess } from "../src/adapters/process-runner.js";
 import type { AgentRunRequest, AgentRunResult, ProviderName, RouteDecision } from "../src/core/contracts.js";
 import type { TaskWorktree } from "../src/core/control-room.js";
@@ -398,8 +398,12 @@ describe("tarefa isolada em worktree", () => {
     expect(store.listLogs(store.listExecutions(other.id)[0]!.id)).toMatchObject([{ level: "error", message: expect.stringContaining("recuperacao manual") }]);
   }, 30_000);
 
-  /** The provisioner over real Git, with a hook around `git worktree add` to simulate failures and other programs. */
-  async function provisionerFixture(add: (run: () => Promise<string>, target: string) => Promise<string> = (run) => run()) {
+  /**
+   * The provisioner over real Git, with a hook around `git worktree add` to simulate failures and other programs.
+   * `step` replaces the Git processes inside that command, to stop it between two stages.
+   */
+  async function provisionerFixture(add: (run: () => Promise<string>, target: string, repository: string) => Promise<string> = (run) => run(),
+    step: GitStep = runGitStep) {
     const { service, repository } = await fixture();
     await writeFile(join(repository, ".gitignore"), "*.local\n");
     await mkdir(join(repository, "src"));
@@ -411,8 +415,8 @@ describe("tarefa isolada em worktree", () => {
     const root = join(await temporary("eleazar-provisioner-"), "worktrees");
     const target = join(root, task.id, `0-${project.directories[0]!.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 24).replace(/^-+|-+$/g, "")}`);
     const provisioner = new GitWorktreeProvisioner(root, (cwd, args, signal) =>
-      args.includes("add") ? add(() => runGit(cwd, args, signal), target) : runGit(cwd, args, signal));
-    const prepare = () => provisioner.prepare(project, task, project.directories);
+      args.includes("add") ? add(() => addWorktree(step, cwd, args, signal)!, target, repository) : runGit(cwd, args, signal));
+    const prepare = (signal?: AbortSignal) => provisioner.prepare(project, task, project.directories, signal);
     const registered = async () => (await git(repository, ["worktree", "list", "--porcelain"])).match(/^worktree /gm)!.length - 1;
     const branches = async () => (await git(repository, ["branch", "--list", "eleazar/*"])).trim();
     return { provisioner, prepare, target, registered, branches };
@@ -489,6 +493,173 @@ describe("tarefa isolada em worktree", () => {
     await expect(prepare()).rejects.toThrow("bloqueada ou incompleta");
     expect(await readFile(join(target, file), "utf8")).toBe("manter\n");
   }, 30_000);
+
+  it("mantém a pasta e a branch quando o Git interrompido já apagou o registro da worktree", async () => {
+    // A plain `git worktree add` whose checkout child dies first starts its own cleanup: the record goes before the
+    // folder. `runGit` avoids that, but a folder without its record must still never be deleted.
+    const { prepare, target, registered, branches } = await provisionerFixture(async (run, folder, repository) => {
+      await run();
+      // Git computed the folder to delete, so it must be a direct child of this temporary repository's records.
+      const records = await realpath(join(repository, ".git", "worktrees"));
+      const record = await realpath((await git(folder, ["rev-parse", "--absolute-git-dir"])).trim());
+      if (!temporaryDirectories.includes(repository) || dirname(record) !== records) throw new Error(`Registro fora do repositorio temporario: ${record}`);
+      await rm(record, { recursive: true });
+      throw new Error("Git interrompido");
+    });
+    await expect(prepare()).rejects.toThrow(/^Git interrompido .*recuperacao manual: ela nao e uma worktree criada por esta tentativa/);
+    expect(await readFile(join(target, "src", "codigo.txt"), "utf8")).toMatch(/^codigo\r?\n$/);
+    expect(await registered()).toBe(0);
+    expect(await branches()).toMatch(/^eleazar\/desfazer-/);
+  }, 30_000);
+
+  it("cancelar durante o registro espera o Git terminar, não grava arquivos e desfaz tudo", async () => {
+    const controller = new AbortController();
+    const steps: Array<{ args: readonly string[]; signal: AbortSignal | undefined }> = [];
+    const { prepare, target, registered, branches } = await provisionerFixture(undefined, (cwd, args, signal, label) => {
+      steps.push({ args, signal });
+      controller.abort();
+      return runGitStep(cwd, args, signal, label);
+    });
+    await expect(prepare(controller.signal)).rejects.toThrow(/^Preparacao cancelada\.$/);
+    expect(steps).toHaveLength(1);
+    expect(steps[0]!.args).toContain("--no-checkout");
+    expect(steps[0]!.signal).toBeUndefined();
+    expect(existsSync(target)).toBe(false);
+    expect(await registered()).toBe(0);
+    expect(await branches()).toBe("");
+  }, 30_000);
+
+  /** Stops the stage that writes the files after `change`, leaving the record and the lock exactly as Git made them. */
+  const interruptedFiles = (change: (target: string) => Promise<void>): GitStep => async (cwd, args, signal, label) => {
+    const output = await runGitStep(cwd, args, signal, label);
+    if (!args.includes("checkout-index")) return output;
+    const gitDirectory = (await git(cwd, ["rev-parse", "--absolute-git-dir"])).trim();
+    if (!existsSync(join(gitDirectory, "locked"))) throw new Error("A worktree deveria estar travada");
+    await change(cwd);
+    throw new Error("Git interrompido");
+  };
+
+  it.each([
+    ["no meio", async (target: string) => { await rm(join(target, "README.md")); }],
+    ["logo depois do último arquivo", async () => undefined]
+  ])("limpa a worktree quando a gravação dos arquivos é interrompida %s", async (_name, change) => {
+    const { prepare, target, registered, branches } = await provisionerFixture(undefined, interruptedFiles(change));
+    await expect(prepare()).rejects.toThrow(/^Git interrompido$/);
+    expect(existsSync(target)).toBe(false);
+    expect(await registered()).toBe(0);
+    expect(await branches()).toBe("");
+  }, 30_000);
+
+  it("mantém o registro, a branch e o arquivo incerto quando a gravação é interrompida", async () => {
+    const { prepare, target, registered, branches } = await provisionerFixture(undefined,
+      interruptedFiles((folder) => writeFile(join(folder, "dados.local"), "manter\n")));
+    await expect(prepare()).rejects.toThrow(/^Git interrompido .*recuperacao manual/);
+    expect(await readFile(join(target, "dados.local"), "utf8")).toBe("manter\n");
+    expect(await registered()).toBe(1);
+    expect(await branches()).not.toBe("");
+  }, 30_000);
+
+  it("não sobrescreve o arquivo que outro programa criou entre o registro e a gravação", async () => {
+    const commands: string[] = [];
+    let folder = "";
+    const { prepare, target, registered } = await provisionerFixture((run, path) => { folder = path; return run(); }, async (cwd, args, signal, label) => {
+      commands.push(["read-tree", "checkout-index", "rev-parse"].find((name) => args.includes(name)) ?? "worktree");
+      const output = await runGitStep(cwd, args, signal, label);
+      await writeFile(join(folder, "README.md"), "manter\n");
+      return output;
+    });
+    await expect(prepare()).rejects.toThrow(/Outro programa criou arquivos.*recuperacao manual/);
+    expect(commands).toEqual(["worktree", "rev-parse"]);
+    expect(await readFile(join(target, "README.md"), "utf8")).toBe("manter\n");
+    expect(await registered()).toBe(1);
+  }, 30_000);
+
+  it.each([
+    ["um arquivo do commit", "README.md"],
+    ["uma pasta do commit", "src"]
+  ])("não sobrescreve o que ocupou o lugar de %s depois da última verificação", async (_name, name) => {
+    let collided = false;
+    const { prepare, target, registered, branches } = await provisionerFixture(undefined, async (cwd, args, signal, label) => {
+      // Every check has already passed here: only Git itself can still refuse the path.
+      if (args.includes("checkout-index")) {
+        await writeFile(join(cwd, name), "manter\n");
+        collided = true;
+      }
+      return runGitStep(cwd, args, signal, label);
+    });
+    await expect(prepare()).rejects.toThrow(/git worktree falhou.*recuperacao manual/);
+    expect(collided).toBe(true);
+    expect(await readFile(join(target, name), "utf8")).toBe("manter\n");
+    expect(await registered()).toBe(1);
+    expect(await branches()).not.toBe("");
+    await expect(prepare()).rejects.toThrow("bloqueada ou incompleta");
+  }, 30_000);
+
+  it.each([
+    ["outro repositório", "add", false],
+    ["outra worktree do mesmo repositório", "add", true],
+    ["outro repositório, já com o índice pronto", "read-tree", false]
+  ])("não grava arquivos quando o .git passa a apontar para %s", async (_name, after, sibling) => {
+    const other = (await fixture()).repository;
+    const commands: string[] = [];
+    let folder = "";
+    let source = "";
+    let index = "";
+    let before: Buffer | undefined;
+    const { prepare, target } = await provisionerFixture((run, path, repository) => { folder = path; source = repository; return run(); }, async (cwd, args, signal, label) => {
+      commands.push(["read-tree", "checkout-index", "rev-parse"].find((name) => args.includes(name)) ?? "worktree");
+      const output = await runGitStep(cwd, args, signal, label);
+      if (args.includes(after)) {
+        let gitDirectory = join(other, ".git");
+        if (sibling) {
+          const path = join(await temporary("eleazar-sibling-"), "irma");
+          await git(source, ["worktree", "add", "--detach", path]);
+          gitDirectory = (await git(path, ["rev-parse", "--absolute-git-dir"])).trim();
+        }
+        index = join(gitDirectory, "index");
+        before = await readFile(index);
+        // Removed first because Windows refuses to rewrite a hidden file.
+        await rm(join(folder, ".git"));
+        await writeFile(join(folder, ".git"), `gitdir: ${gitDirectory}\n`);
+      }
+      return output;
+    });
+    await expect(prepare()).rejects.toThrow(/nao corresponde ao registro.*recuperacao manual/);
+    expect(commands).toEqual(after === "add" ? ["worktree", "rev-parse"] : ["worktree", "rev-parse", "read-tree"]);
+    expect(await readFile(index)).toEqual(before);
+    expect(await readdir(target)).toEqual([".git"]);
+  }, 30_000);
+
+  it.each([
+    ["nova", (target: string) => ["-b", "eleazar/x", target, "abc123"]],
+    ["existente", (target: string) => [target, "eleazar/x"]]
+  ])("registra travado, grava os arquivos e só então destrava, com branch %s", async (_name, rest) => {
+    const target = await temporary("eleazar-stages-");
+    const common = await temporary("eleazar-common-");
+    const record = join(common, "worktrees", "simulada");
+    const settings = ["-c", "core.hooksPath=vazio"];
+    const located = [...settings, `--git-dir=${record}`, `--work-tree=${target}`];
+    const { signal } = new AbortController();
+    const calls: unknown[][] = [];
+    const step: GitStep = async (...call) => {
+      calls.push(call);
+      if (call[1].includes("add")) {
+        await mkdir(record, { recursive: true });
+        await writeFile(join(record, "gitdir"), `${join(target, ".git")}\n`);
+        await writeFile(join(target, ".git"), `gitdir: ${record}\n`);
+      }
+      return call[1].includes("rev-parse") ? `${common}\n` : "";
+    };
+    await addWorktree(step, "/repo", [...settings, "worktree", "add", ...rest(target)], signal);
+    expect(calls).toEqual([
+      ["/repo", [...settings, "worktree", "add", "--no-checkout", "--lock", ...rest(target)]],
+      ["/repo", ["rev-parse", "--git-common-dir"], signal, "worktree"],
+      [target, [...located, "read-tree", "--no-recurse-submodules", "HEAD"], signal, "worktree"],
+      [target, [...located, "checkout-index", "--all", "--index"], signal, "worktree"],
+      ["/repo", [...settings, "worktree", "unlock", target]]
+    ]);
+    expect(addWorktree(step, "/repo", ["worktree", "list"])).toBeNull();
+  });
 
   it("a remoção normal recusa arquivos ignorados e diz quais são", async () => {
     const { service, store, repository } = await fixture();

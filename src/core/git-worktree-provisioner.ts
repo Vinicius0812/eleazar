@@ -189,7 +189,7 @@ export class GitWorktreeProvisioner implements WorktreeProvisioner {
     if (existsSync(join(gitDirectory, "locked")) !== interrupted) throw new Error("o bloqueio da worktree nao corresponde ao desta tentativa.");
     const settled = record.branch !== null && record.head === head;
     if (!belongsTo(record, branch, head) || !(settled || interrupted)) throw new Error("a branch ou o commit da worktree mudou.");
-    // An interrupted checkout has no index yet, so its files are compared with the commit below instead.
+    // An interrupted checkout may have no index yet, so its files are compared with the commit below instead.
     if (!interrupted && await this.run(target, ["status", "--porcelain", "--ignored", "--untracked-files=all", "--ignore-submodules=none"])) {
       throw new Error("ela tem arquivos alterados, novos ou ignorados pelo Git.");
     }
@@ -339,7 +339,11 @@ interface PlannedCheckout extends Checkout { args: readonly string[]; ready: boo
 
 const removalRefused = "A worktree tem alteracoes sem commit ou esta em uso; faca commit ou descarte as alteracoes antes de remover.";
 
-export type GitRunner = (cwd: string, args: readonly string[], signal?: AbortSignal) => Promise<string>;
+/**
+ * Runs one Git command. A `worktree add` stopped by `signal` must keep the record and the lock of what it created:
+ * they are the evidence `discard` needs, and without them the folder is kept for manual recovery.
+ */
+export type GitRunner =(cwd: string, args: readonly string[], signal?: AbortSignal) => Promise<string>;
 
 /** `eleazar/<titulo>-<id curto>`: readable, unique per task and always a valid ref name. */
 export function taskBranchName(task: Pick<ControlRoomTask, "id" | "title">): string {
