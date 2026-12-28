@@ -43,7 +43,8 @@ import {
 import type { ExecutionFeedback, RoutingDecision, RoutingDecisionFilter, RoutingEvidence, RoutingSettings, RoutingStore } from "../core/routing-intelligence-types.js";
 import type { UsageExecutionRow, UsagePlanningRow, UsageRunRow, UsageScope } from "../core/usage-history-types.js";
 import { scopesOverlap, type WriteScope } from "../core/write-scope.js";
-import { assertSupportedSchema, executionPreferences, lookupIndexes, migrateSchema, type Migration } from "./control-room-migrations.js";
+import { SqliteAutomationStore } from "./sqlite-automation-store.js";
+import { assertSupportedSchema, automationTables, executionPreferences, lookupIndexes, migrateSchema, type Migration } from "./control-room-migrations.js";
 import {
   groupRows, isPresent, mapAgentProfile, mapConversation, mapConversationMessage, mapDelegation, mapDirectory, mapEvent, mapExecution, mapExecutionFileChange, mapExecutionSummary,
   mapFeedback, mapLog, mapOutboundAction, mapPermission, mapPreferences, mapProject, mapSkill, mapTask, mapTransition, nullableString, parseUsage, stringValue, type Row
@@ -64,12 +65,14 @@ export function readProviderPreferences(databasePath: string): Map<string, Provi
 export class SqliteControlRoomStore implements ControlRoomStore, ConversationStore, CoordinationStore {
   readonly #db: Database.Database;
   #closed = false;
+  readonly automations: SqliteAutomationStore;
 
   constructor(databasePath: string) {
     mkdirSync(dirname(databasePath), { recursive: true });
     this.#db = new Database(databasePath);
+    this.automations = new SqliteAutomationStore(this.#db);
     try {
-      const migrations: Migration[] = [{ version: 1, up: () => this.#createBaseSchema() }, lookupIndexes, executionPreferences];
+      const migrations: Migration[] = [{ version: 1, up: () => this.#createBaseSchema() }, lookupIndexes, executionPreferences, automationTables];
       assertSupportedSchema(this.#db, migrations);
       this.#db.pragma("journal_mode = WAL");
       this.#db.pragma("foreign_keys = ON");
@@ -92,6 +95,8 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
     this.#closed = true;
     this.#db.close();
   }
+
+  isAutomationTask(taskId: string): boolean { return this.automations.ownsTask(taskId); }
 
   hasActiveTasks(): boolean {
     return Boolean(this.#db.prepare("SELECT 1 FROM tasks WHERE dispatch_lease IS NOT NULL OR status IN ('planning', 'running') LIMIT 1").get());

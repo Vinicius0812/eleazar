@@ -600,13 +600,11 @@ Dívida restante:
 - `styles.css` e o armazenamento SQLite continuam grandes.
 - Isolamento no sistema operacional, Codex e Antigravity no grupo e nas Áreas e escrita real em Área continuam pendentes.
 
-## Etapa 8.0. Automações agendadas (planejamento)
+## Etapa 8.0. Automações agendadas (escrita, verificação completa pendente)
 
-Nada foi implementado nem agendado.
+O lote 1 (núcleo, persistência, agendador e API) passou nos 26 testes de automações. O lote 2 (interface em `#/automations` e seus testes) foi escrito, mas **ainda não executado**. Falta rodar `npm run check:all`. Uso e contratos em [Automações agendadas](automations.md).
 
-**Condições de entrada:** `npm run check:all` aprovado com o lote 7.5 e as decisões abaixo confirmadas pelo mantenedor.
-
-**Escopo proposto para a primeira entrega:**
+**Escopo da primeira entrega:**
 
 - Uma automação guarda projeto, pedido, provedor, modelo, horário, fuso e estado. Ela nasce desativada e exige ativação explícita.
 - O agendador vive no host do Control Room e só funciona com ele aberto. Cada disparo cria uma tarefa comum e usa o `ControlRoomTaskExecutor`, com a mesma fila, cotas, políticas e histórico.
@@ -615,9 +613,9 @@ Nada foi implementado nem agendado.
 
 **Fora da 8.0:** Agendador de Tarefas do Windows, execução com o Eleazar fechado, coordenações agendadas, aprovação automática de permissões, commit, push, publicação e merge.
 
-**Decisões pendentes:**
+**Decisões do mantenedor:**
 
-1. Horário perdido: a recomendação é registrar e pular, sem recuperar em lote.
-2. Permissão pedida sem operador presente: a recomendação é recusar após um prazo e avisar.
-3. Primeiro modo de execução: a recomendação é começar pelo modo restrito. Escrita em Área fica para depois, porque a garantia atual é cooperativa.
-4. Limite de consumo: definir o máximo de execuções por dia e a pausa após falhas seguidas.
+1. Horário perdido: registrar e pular, sem recuperar em lote.
+2. Permissão pedida sem operador presente: recusar após 5 minutos.
+3. Modo de execução: somente análise, com modo restrito obrigatório. Escrita em Área fica para depois.
+4. Limites padrão, ajustáveis por automação: 5 execuções por dia, pausa após 3 falhas seguidas e reserva mínima de 15% em todas as janelas de cota.

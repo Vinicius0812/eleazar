@@ -5,6 +5,7 @@ import type { ConversationService } from "../../core/conversation-service.js";
 import type { CoordinationService } from "../../core/coordination-service.js";
 import type { OutboundActionService } from "../../core/outbound-actions.js";
 import type { PullRequestService } from "../../core/pull-requests.js";
+import type { AutomationService } from "../automations.js";
 import type { CommitSuggestionService } from "../commit-suggestion.js";
 import type { TaskFileExplorer } from "../file-explorer.js";
 import type { HostMaintenance } from "../host-maintenance.js";
@@ -29,6 +30,7 @@ export interface ControlRoomApiServices {
   /** Defaults to a host without backup or restart. */
   host?: HostMaintenance | undefined;
   coordinations?: CoordinationService | undefined;
+  automations?: AutomationService | undefined;
 }
 
 /** One request, with the services its route may need. */

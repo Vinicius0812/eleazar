@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { stat } from "node:fs/promises";
 import { basename, isAbsolute } from "node:path";
 
+import type { ProviderQuotaReading, QuotaWindow } from "../core/automations.js";
 import type { ProviderName, ProviderPreferences, ProviderQuotaSignal } from "../core/contracts.js";
 import type { ControlRoomService } from "../core/control-room-service.js";
 import type { Orchestrator } from "../core/orchestrator.js";
@@ -19,6 +20,8 @@ interface CodexAccountUsage {
   windowDurationMins: number | null;
   lifetimeTokens: number | null;
   todayTokens: number | null;
+  /** Every window the account reported; null when one of them could not be understood. */
+  windows?: QuotaWindow[] | null;
 }
 
 export interface CodexUsageReader { read(): Promise<CodexAccountUsage | null>; }
@@ -115,6 +118,17 @@ export class ProviderStatusService {
     const today = observedTokens(this.controlRoom).get(provider)?.today ?? 0;
     const quota = quotaFor(account, budget, today);
     return quota && { usedPercent: quota.usedPercent, source: quota.source };
+  }
+
+  /**
+   * Fresh reading for a run nobody is watching, never from the cache. Only Codex reports its account; for the others
+   * `windows` is null, and the operator's daily budget is not a replacement for it.
+   */
+  async quotaReading(provider: ProviderName): Promise<ProviderQuotaReading> {
+    const account = provider === "codex" ? await this.codexUsage.read().catch(() => null) : null;
+    const budget = this.orchestrator.registry.preferences(provider).dailyTokenBudget ?? null;
+    const today = observedTokens(this.controlRoom).get(provider)?.today ?? 0;
+    return { windows: account?.windows?.length ? account.windows : null, budgetUsedPercent: quotaFor(null, budget, today)?.usedPercent ?? null };
   }
 
   async startAntigravityLogin(): Promise<void> {
@@ -325,8 +339,29 @@ function parseCodexUsage(limitsResult: unknown, usageResult: unknown): CodexAcco
   const todayBucket = buckets.map(objectValue).find((item) => item?.startDate === today);
   return {
     usedPercent: numberValue(primary.usedPercent), resetAt: unixDate(primary.resetsAt), windowDurationMins: numberValue(primary.windowDurationMins),
-    lifetimeTokens: numberValue(summary?.lifetimeTokens), todayTokens: numberValue(todayBucket?.tokens)
+    lifetimeTokens: numberValue(summary?.lifetimeTokens), todayTokens: numberValue(todayBucket?.tokens),
+    windows: codexQuotaWindows(limitsResult)
   };
+}
+
+/** Short and long windows of every limit of the account. One unreadable window makes the whole reading unreliable. */
+export function codexQuotaWindows(limitsResult: unknown): QuotaWindow[] | null {
+  const limits = objectValue(limitsResult);
+  const buckets = new Map<string, unknown>(Object.entries(objectValue(limits?.rateLimitsByLimitId) ?? {}));
+  if (limits?.rateLimits !== undefined && limits.rateLimits !== null) buckets.set("conta", limits.rateLimits);
+  const windows: QuotaWindow[] = [];
+  for (const [name, value] of buckets) {
+    const bucket = objectValue(value);
+    if (!bucket) return null;
+    for (const [key, label] of [["primary", "janela principal"], ["secondary", "janela secundária"]] as const) {
+      if (bucket[key] === undefined || bucket[key] === null) continue;
+      const window = objectValue(bucket[key]);
+      const usedPercent = numberValue(window?.usedPercent);
+      if (!window || usedPercent === null || usedPercent < 0) return null;
+      windows.push({ name: `${name}, ${label}`, usedPercent, resetAt: unixDate(window.resetsAt), durationMinutes: numberValue(window.windowDurationMins) });
+    }
+  }
+  return windows.length ? windows : null;
 }
 function objectValue(value: unknown): Record<string, unknown> | null { return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null; }
 function numberValue(value: unknown): number | null { return typeof value === "number" && Number.isFinite(value) ? value : null; }

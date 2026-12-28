@@ -14,6 +14,7 @@ import { ProjectTerminals } from "./project-terminal.js";
 import { CommitSuggestionService } from "./commit-suggestion.js";
 import { createConversationService } from "./conversations.js";
 import { createCoordinationService } from "./coordinations.js";
+import { AutomationService } from "./automations.js";
 import { configureGroupApis } from "../adapters/group-chat-http.js";
 import { createGroupAcp } from "../adapters/group-acp.js";
 import { isolatedGroup, isolationReader } from "../core/isolation.js";
@@ -62,6 +63,9 @@ const conversations = createConversationService(store, service, orchestrator.reg
   new AcpConversationAgent(() => orchestrator.registry.get("claude")?.adapter, () => orchestrator.registry.preferences("claude").defaultModel),
   executor, process.env.ELEAZAR_GROUP_CHAT_DEMO === "1" ? groupChatDemo : undefined, groupLive,
   groupAcp);
+// It starts only after the port is open, and asks `host` before each step.
+const automations = new AutomationService({ store: store.automations, service, executor,
+  quota: (provider) => providers.quotaReading(provider), blocked: (): boolean => host.inMaintenance });
 const automaticBackupHours = Number(process.env.ELEAZAR_CONTROL_ROOM_BACKUP_HOURS ?? "0");
 if (!Number.isInteger(automaticBackupHours) || automaticBackupHours < 0 || automaticBackupHours > 168) {
   throw new Error("ELEAZAR_CONTROL_ROOM_BACKUP_HOURS deve ser um número inteiro entre 0 e 168.");
@@ -71,12 +75,14 @@ const host = new HostMaintenance({
     ...(store.hasActiveTasks() || executor.hasActiveRuns() ? ["tarefas em execução ou preparação"] : []),
     ...(conversations.hasActiveTurns() ? ["respostas de chat em andamento"] : []),
     ...(coordinations.hasActive() ? ["coordenação de modelos em andamento"] : []),
+    ...(automations.hasActive() ? ["automação em preparação"] : []),
     ...(terminals.hasOpenSessions() ? ["terminais abertos"] : []),
     ...(providers.login.active ? ["login de provedor em andamento"] : [])
   ],
   backup: () => createControlRoomBackup(databasePath, join(stateDirectory, "backups")),
   automaticBackupHours,
   coordination: true,
+  automations: true,
   ...(process.env.ELEAZAR_MANAGED_CONTROL_ROOM === "1" ? { restart: () => {
     // Explicit exit: the open IPC channel keeps this process alive after the server closes.
     server.close(() => { store.close(); lock.release(); process.exit(controlRoomRestartExitCode); });
@@ -84,7 +90,7 @@ const host = new HostMaintenance({
   } } : {})
 });
 const server = createControlRoomApi({ service, executor, providers, actions, pullRequests, terminals,
-  suggestions: new CommitSuggestionService(store, publisher, orchestrator), conversations, host, coordinations });
+  suggestions: new CommitSuggestionService(store, publisher, orchestrator), conversations, host, coordinations, automations });
 if (Number.isFinite(pollSeconds) && pollSeconds > 0) {
   // Not a request: a slow GitHub answer must not refuse a backup or a restart. The pass stops when one begins.
   setInterval(() => {
@@ -105,6 +111,7 @@ const shutdown = () => {
   server.closeAllConnections();
   void shutDownHost({
     stop: [
+      () => automations.close(),
       () => executor.closeAll(`${reason} Use Retomar para continuar de onde parou.`),
       () => conversations.closeAll(`${reason} Envie a mensagem de novo.`),
       () => coordinations.closeAll(),
@@ -126,6 +133,7 @@ server.once("error", (error) => {
 });
 server.listen(port, "127.0.0.1", () => {
   console.log(`Eleazar Control Room API: http://127.0.0.1:${port}`);
+  automations.start();
 });
 
 async function claimHost(): Promise<HostLock> {

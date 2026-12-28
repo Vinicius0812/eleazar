@@ -79,7 +79,7 @@ describe("banco do Control Room", () => {
       expect(store.getExecution("sem-provedor")).toMatchObject({ transport: null });
     } finally { store.close(); }
     const migrated = withDatabase((db) => ({ schema: schema(db), version: version(db) }));
-    expect(migrated.version).toBe(3);
+    expect(migrated.version).toBe(4);
     new SqliteControlRoomStore(path).close();
     expect(withDatabase((db) => ({ schema: schema(db), version: version(db) }))).toEqual(migrated);
   });
@@ -99,12 +99,33 @@ describe("banco do Control Room", () => {
       store.saveExecutionSettings("p", { mode: "restricted" });
     } finally { store.close(); }
     withDatabase((db) => {
-      expect(version(db)).toBe(3);
+      expect(version(db)).toBe(4);
       // An unreadable record must stop the task, never run it without the restriction.
       db.prepare("UPDATE execution_preferences SET settings_json = ?").run('{"mode":"futuro"}');
     });
     const reopened = new SqliteControlRoomStore(path);
     try { expect(() => reopened.getExecutionSettings("p")).toThrow("Modo de execução inválido"); } finally { reopened.close(); }
+  });
+
+  it("acrescenta as automações a um banco da versão 3; uma falha no passo não deixa nada pela metade", () => {
+    oldestDatabase();
+    new SqliteControlRoomStore(path).close();
+    // A view with the name of the second table makes the step fail after the first one was created.
+    withDatabase((db) => { db.exec("DROP TABLE automation_runs; DROP TABLE automations; CREATE VIEW automation_runs AS SELECT 1 AS id"); db.pragma("user_version = 3"); });
+    const before = withDatabase(schema);
+    expect(() => new SqliteControlRoomStore(path)).toThrow();
+    withDatabase((db) => {
+      expect(schema(db)).toEqual(before);
+      expect(version(db)).toBe(3);
+      db.exec("DROP VIEW automation_runs");
+    });
+    const store = new SqliteControlRoomStore(path);
+    try {
+      expect(store.automations.list()).toEqual([]);
+      expect(store.isAutomationTask("t")).toBe(false);
+      expect(store.getExecution("com-provedor")).toMatchObject({ summary: "ok" });
+    } finally { store.close(); }
+    expect(withDatabase(version)).toBe(4);
   });
 
   it("não rotula de novo execuções interrompidas antes de ter transporte", () => {

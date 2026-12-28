@@ -1,0 +1,11 @@
+.automation-form label { margin: 0; }
+.automation-form fieldset { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; min-width: 0; margin: 0; padding: 12px 14px; border: 1px solid var(--border); border-radius: 10px; }
+.automation-form legend { padding: 0 6px; color: var(--text-strong); font-weight: 600; }
+.automation-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: 12px; align-items: end; }
+.automation-grid label { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
+.automation-grid input { margin-top: 0; }
+.automation-days { display: flex; flex-wrap: wrap; gap: 8px 16px; }
+.automation-form .automation-check { display: inline-flex; align-items: center; gap: 8px; }
+.automation-form .automation-check input { width: auto; margin: 0; accent-color: var(--accent); }
+.automations-page .automation-active { border-color: var(--success); color: var(--success); }
+.automations-page .automation-paused { border-color: var(--warning); color: var(--warning); }

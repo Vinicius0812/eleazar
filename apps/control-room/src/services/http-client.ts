@@ -70,6 +70,9 @@ export function createHttpControlRoomClient(baseUrl = apiBase): ControlRoomClien
   const areas = (id: string) => `/projects/${encodeURIComponent(id)}/areas`;
   const git = <T>(id: string, operation: "suggest" | "preview" | "confirm", input: object, areaId?: string) =>
     request<T>(`/projects/${encodeURIComponent(id)}/git/${operation}${areaQuery(areaId)}`, { method: "POST", body: JSON.stringify(input) });
+  const automation = (id: string) => `/automations/${encodeURIComponent(id)}`;
+  const automate = <T = import("./contracts.js").AutomationView>(path: string, input: object = {}) =>
+    request<T>(path, { method: "POST", body: JSON.stringify(input) }, "automations");
   const area = (scope: import("./contracts.js").AreaScope) => `${areas(scope.projectId)}/${encodeURIComponent(scope.areaId)}`;
   return {
     checkHost,
@@ -131,6 +134,13 @@ export function createHttpControlRoomClient(baseUrl = apiBase): ControlRoomClien
       if (limit !== undefined) query.set("limit", String(limit));
       return request(`/coordinations?${query}`, { cache: "no-store" });
     },
+    listAutomations() { return request("/automations", { cache: "no-store" }); },
+    createAutomation(input) { return automate("/automations", input); },
+    updateAutomation(id, revision, changes) { return automate(automation(id), { ...changes, revision }); },
+    activateAutomation(id) { return automate(`${automation(id)}/activate`); },
+    pauseAutomation(id) { return automate(`${automation(id)}/pause`); },
+    runAutomation(id) { return automate<import("./contracts.js").AutomationRun>(`${automation(id)}/run`); },
+    listAutomationRuns(id, page = {}) { return request(`${automation(id)}/runs?${filterQuery(page)}`, { cache: "no-store" }); },
     getUsageHistory(filter) {
       return request(`/usage-history?${filterQuery(filter)}`, { cache: "no-store" });
     },

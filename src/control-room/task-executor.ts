@@ -14,7 +14,7 @@ import type { ProviderRegistry } from "../core/provider-registry.js";
 import { resolvePurpose, validatePurposeChoice } from "../core/purpose-defaults.js";
 import { ControlRoomService, UnrecordedFailure } from "../core/control-room-service.js";
 import { describeError, PendingWrites } from "../core/pending-writes.js";
-import { defaultProviderExecutionLimit, type ControlRoomTask, type DelegationCandidate, type ExecutionLimits, type LocalProjectDirectory, type NewTask, type TaskImageInput } from "../core/control-room.js";
+import { defaultProviderExecutionLimit, type ControlRoomTask, type DelegationCandidate, type ExecutionLimits, type ExecutionPermission, type LocalProjectDirectory, type NewTask, type TaskImageInput } from "../core/control-room.js";
 import type { AgentImage } from "../core/conversation-attachments.js";
 
 export interface ComparisonStart {
@@ -78,6 +78,16 @@ export interface CoordinatedOutcome {
   /** Another writer holds the folder; nothing was started. */
   occupied?: true;
 }
+/** Host control over a run nobody is watching, such as a scheduled automation. */
+export interface UnattendedTurn {
+  /** Why this provider may not consume now, or null. Asked while choosing it and again right before the prompt. */
+  admit(provider: ProviderName, stage: "route" | "run"): Promise<string | null>;
+  permissionTimeoutMs: number;
+  permissionExpired(title: string): void;
+}
+/** No provider was admitted by the unattended turn; nothing was reserved or sent. */
+export class AdmissionRefused extends Error { readonly statusCode = 409; }
+
 interface CoordinatedEntry {
   turn: CoordinatedTurn; end(): void; result: AgentRunResult | null;
   /** The agent process did not confirm its end; settles when it exits. */
@@ -109,6 +119,8 @@ export class ControlRoomTaskExecutor {
   private readonly active = new Map<string, AbortController>();
   /** Write subtasks of a coordination, by task id, while their run is in progress. */
   private readonly coordinated = new Map<string, CoordinatedEntry>();
+  /** Runs without an operator, by task id, from the request until the turn ends. */
+  private readonly unattended = new Map<string, UnattendedTurn>();
   private readonly pendingPermissions = new Map<string, { executionId: string; resolve: (optionId: string | null) => void }>();
   private readonly configCache = new Map<string, { expires: number; value: ProviderConfig }>();
   private readonly catalog: SkillCatalog;
@@ -471,6 +483,48 @@ export class ControlRoomTaskExecutor {
     else release();
   }
 
+  /** Starts a queued task without an operator: always restricted, in the common queue, and only on a provider `turn` admits. */
+  async startUnattended(taskId: string, provider: ProviderName, model: string | undefined, turn: UnattendedTurn): Promise<ControlRoomTask> {
+    if (this.unattended.has(taskId)) throw conflict("Esta tarefa já está sendo iniciada.");
+    this.unattended.set(taskId, turn);
+    try { return await this.start(taskId, provider, model); }
+    catch (error) { this.unattended.delete(taskId); throw error; }
+  }
+
+  private forcesRestricted(taskId: string): boolean {
+    return this.unattended.has(taskId) || this.service.store.isAutomationTask?.(taskId) === true;
+  }
+
+  /** Leaves in the decision only the providers the turn admits, in the order of the router. */
+  private async admittedRoute(route: RouteDecision, turn: UnattendedTurn): Promise<RouteDecision> {
+    const candidates: RouteDecision["candidates"] = [];
+    const refusals: string[] = [];
+    for (const candidate of route.candidates) {
+      if (!candidate.eligible && candidate.provider !== route.selected) continue;
+      const refusal = await turn.admit(candidate.provider, "route");
+      if (refusal) refusals.push(refusal);
+      else candidates.push(candidate);
+    }
+    if (!candidates.length && refusals.length) throw new AdmissionRefused(refusals.join(" "));
+    return candidates.length ? { ...route, selected: candidates[0]!.provider, candidates } : route;
+  }
+
+  /** Nobody answered in time: refuses only this request, or ends the turn when the agent offers no refusal. */
+  private expirePermission(executionId: string, permission: ExecutionPermission, turn: UnattendedTurn): void {
+    if (!this.pendingPermissions.has(permission.id)) return;
+    try { turn.permissionExpired(permission.title); }
+    catch (error) { console.error("Falha ao registrar a permissao expirada:", describeError(error)); }
+    const reject = permission.options.find((option) => option.kind === "reject_once");
+    try {
+      if (reject) this.respondPermission(executionId, permission.id, reject.id);
+      else this.cancel(executionId);
+    } catch (error) {
+      console.error(`Falha ao recusar a permissao expirada da execucao ${executionId}:`, describeError(error));
+      this.active.get(executionId)?.abort();
+      this.releasePermissions(executionId);
+    }
+  }
+
   async start(taskId: string, preferredProvider?: ProviderName, model?: string, sessionId?: string, followUp?: string, editPolicy: EditPolicy = "scope", coordinated?: CoordinatedEntry): Promise<ControlRoomTask> {
     if (editPolicy !== "scope" && editPolicy !== "review") throw new Error("Política de edição inválida.");
     const task = this.requireStartableTask(taskId, followUp !== undefined);
@@ -485,7 +539,9 @@ export class ControlRoomTaskExecutor {
       }
     };
     const execution = this.turnSettings(task.projectId);
-    const restricted = execution.mode === "restricted";
+    const unattended = this.unattended.get(task.id);
+    const analysisOnly = this.forcesRestricted(task.id);
+    const restricted = analysisOnly || execution.mode === "restricted";
     const refused = restricted ? restrictedConflict({ area: task.areaId !== undefined, autonomy: autonomy !== undefined }) : null;
     if (refused) throw conflict(refused);
     const automatic = preferredProvider === "auto";
@@ -506,7 +562,8 @@ export class ControlRoomTaskExecutor {
       }
     }
     // Decided before anything is reserved: it throws when an isolated task has no safe worktree to go back to.
-    const isolates = !coordinated && this.service.isolatesTask(task.id);
+    // An automation only reads: a branch and a worktree per run would be a write to the repository.
+    const isolates = !coordinated && !analysisOnly && this.service.isolatesTask(task.id);
     const imageInput = this.service.store.getTaskImageInput(task.id);
     if (area && (imageInput || task.agentProfileId || task.skillIds?.length)) throw conflict("Contexto adicional indisponível em tarefas de Área.");
     if (imageInput) {
@@ -537,7 +594,7 @@ export class ControlRoomTaskExecutor {
     const briefing = area ? "" : this.catalog.briefing(task);
     const baseRequest: AgentRunRequest = { ...makeRunRequest(task, area ? { ...directory, path: area.path } : directory, null, followUp, Boolean(sessionId), briefing),
       ...(autonomy ? { autonomy } : {}), assertCurrentPolicy: checkPolicy };
-    const route = await this.runner.router.route({
+    let route = await this.runner.router.route({
       prompt: baseRequest.prompt,
       taskKind: task.kind,
       ...(area ? { requireAreaExecution: true } : {}),
@@ -545,6 +602,7 @@ export class ControlRoomTaskExecutor {
       ...(restricted ? { requireRestricted: true } : {}),
       ...(preferredProvider ? { preferredProvider } : {})
     });
+    if (unattended) route = await this.admittedRoute(route, unattended);
     if (autonomy && (!route.selected || !supportsAutonomy(route.selected) || (preferredProvider && preferredProvider !== route.selected))) {
       throw conflict("Nenhum provedor compatível com a autonomia está disponível para esta escolha.");
     }
@@ -580,10 +638,12 @@ export class ControlRoomTaskExecutor {
     if (!area) await this.requireAnnouncedSettings(provider, directory.id, request, model, Boolean(sessionId));
 
     checkPolicy();
-    this.assertCurrentSettings(task.projectId, provider, request);
+    this.assertCurrentSettings(task, provider, request);
     this.assertOpen();
     if (this.runner.router.quotaExhausted?.(provider)) throw conflict(this.quotaMessage(provider));
-    const queued = this.mustWait(task, provider, isolates);
+    // Nobody is there to try again when the folder is free, so an unattended run waits for it in the queue.
+    const queued = this.mustWait(task, provider, isolates) ||
+      (unattended !== undefined && this.service.store.hasActiveDispatchForDirectories(task.directoryIds, task.id));
     let occupied = !queued;
     if (occupied) this.occupy(provider);
     let waiting: ControlRoomTask | undefined;
@@ -615,6 +675,7 @@ export class ControlRoomTaskExecutor {
         throw error;
       }
     }).catch((error: unknown) => {
+      this.unattended.delete(task.id);
       if (error instanceof UnrecordedFailure) this.unsaved.record(`execucao ${error.executionId}`, [error.retry]);
       if (occupied) this.releaseSlot(provider);
       throw error;
@@ -650,6 +711,7 @@ export class ControlRoomTaskExecutor {
     if (!execution) throw new Error("Execucao reservada nao encontrada.");
     const controller = new AbortController();
     const coordinated = this.coordinated.get(task.id);
+    const unattended = this.unattended.get(task.id);
     coordinated?.turn.started(execution.id, () => controller.abort());
     this.service.setExecutionMetadata(execution.id, dispatched.dispatchLease, isAcp ? "acp" : "legacy", model ?? null, sessionId);
     let progressLost = false;
@@ -674,7 +736,11 @@ export class ControlRoomTaskExecutor {
         onPermission: async (permissionRequest) => {
           const permission = this.service.requestAgentPermission(execution.id, dispatched.dispatchLease!, permissionRequest);
           if (!permission) return null;
-          return new Promise<string | null>((resolve) => this.pendingPermissions.set(permission.id, { executionId: execution.id, resolve }));
+          return new Promise<string | null>((resolve) => {
+            const timer = unattended && setTimeout(() => this.expirePermission(execution.id, permission, unattended), unattended.permissionTimeoutMs);
+            timer?.unref();
+            this.pendingPermissions.set(permission.id, { executionId: execution.id, resolve: (optionId) => { clearTimeout(timer); resolve(optionId); } });
+          });
         } } : {}) };
     if (task.areaId === undefined && (request.autonomy || this.registry.get(provider)?.descriptor.editPolicies?.includes(editPolicy))) {
       this.service.recordAgentUpdate(execution.id, dispatched.dispatchLease, editPolicyUpdate(runRequest, directories.map((item) => canonicalRoot(item.path)), sessionId));
@@ -690,6 +756,7 @@ export class ControlRoomTaskExecutor {
       .catch((error: unknown) => console.error(`Falha ao encerrar a execucao ${execution.id}:`, describeError(error)))
       .finally(() => {
         if (coordinated) { this.releaseScope(task.id, coordinated); coordinated.end(); }
+        this.unattended.delete(task.id);
         this.releaseSlot(provider);
       });
     this.track(run);
@@ -721,9 +788,12 @@ export class ControlRoomTaskExecutor {
       } else {
         snapshot = directories ? await this.changes.capture(directories) : null;
       }
+      // The run may have waited in the queue since the provider was admitted.
+      const refusal = await this.unattended.get(task.id)?.admit(selectedProvider, "run");
+      if (refusal) throw new AdmissionRefused(refusal);
       request.signal?.throwIfAborted();
       request.assertCurrentPolicy?.();
-      this.assertCurrentSettings(task.projectId, selectedProvider, request);
+      this.assertCurrentSettings(task, selectedProvider, request);
       if (this.runner.router.quotaExhausted?.(selectedProvider)) throw conflict(this.quotaMessage(selectedProvider));
       const outcome = await this.runner.run(request, selectedProvider);
       try { request.assertAreaScope?.(); } catch (error) { snapshot = null; throw error; }
@@ -777,9 +847,9 @@ export class ControlRoomTaskExecutor {
   }
 
   /** A turn that waited must not start with settings the operator has already replaced. A running turn keeps its own. */
-  private assertCurrentSettings(projectId: string, provider: ProviderName, request: AgentRunRequest): void {
-    const current = this.turnSettings(projectId);
-    if ((current.mode === "restricted") !== (request.restricted === true) || thoughtLevelFor(current, provider) !== request.thoughtLevel) {
+  private assertCurrentSettings(task: ControlRoomTask, provider: ProviderName, request: AgentRunRequest): void {
+    const current = this.turnSettings(task.projectId);
+    if ((this.forcesRestricted(task.id) || current.mode === "restricted") !== (request.restricted === true) || thoughtLevelFor(current, provider) !== request.thoughtLevel) {
       throw conflict("As configurações de execução mudaram durante a preparação. Revise e execute novamente.");
     }
   }

@@ -11,6 +11,7 @@ export interface HostMaintenanceOptions {
   backup?: () => Promise<ControlRoomBackupResult>;
   automaticBackupHours?: number;
   coordination?: boolean;
+  automations?: boolean;
 }
 
 export class HostMaintenance {
@@ -32,7 +33,7 @@ export class HostMaintenance {
       instanceId: this.#instanceId,
       nodeVersion: process.versions.node,
       capabilities: ["mutations", ...(this.options.restart ? ["restart"] : []), ...(this.options.backup ? ["backup"] : []),
-        ...(this.options.coordination ? ["coordination"] : [])],
+        ...(this.options.coordination ? ["coordination"] : []), ...(this.options.automations ? ["automations"] : [])],
       busy,
       automaticBackupHours: this.options.automaticBackupHours ?? 0
     };

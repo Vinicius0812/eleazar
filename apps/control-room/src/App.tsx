@@ -76,6 +76,7 @@ import { SkillsPage } from "./components/SkillsPage.js";
 import { SettingsNavigation, SettingsPage, settingsSection } from "./components/SettingsPage.js";
 import { GitPage } from "./components/GitPage.js";
 import { OrchestrationPage } from "./components/OrchestrationPage.js";
+import { AutomationsPage } from "./components/AutomationsPage.js";
 import { HomePage } from "./components/HomePage.js";
 import { WorkspaceSplitter, useCompactPanel, usePanelPreference, usePanelWidth } from "./components/WorkspaceSplitter.js";
 import { HostDiagnostics, useHostDiagnostics } from "./components/HostDiagnostics.js";
@@ -129,6 +130,7 @@ const navigation: ReadonlyArray<{ id: PageRoute; label: string; icon: typeof Act
   { id: "projects", label: "Projetos", icon: FolderGit2, pages: ["projects"] },
   { id: "git", label: "Central Git", icon: GitBranch, pages: ["git"] },
   { id: "orchestration", label: "Orquestração", icon: Workflow, pages: ["orchestration"] },
+  { id: "automations", label: "Automações", icon: Clock3, pages: ["automations"] },
   { id: "executions", label: "Histórico", icon: Activity, pages: ["executions", "logs"] },
   { id: "settings", label: "Configurações", icon: Settings, pages: ["settings", "providers", "agents", "skills"] },
 ];
@@ -198,7 +200,7 @@ function routeId(hash: string, page: "executions" | "tasks"): string | null {
     return null;
   }
 }
-type PageRoute = "git" | "orchestration" | "chat" | "settings" | "overview" | "inbox" | "skills" | "agents" | "projects" | "tasks" | "executions" | "approvals" | "providers" | "logs" | "not-found";
+type PageRoute = "git" | "orchestration" | "automations" | "chat" | "settings" | "overview" | "inbox" | "skills" | "agents" | "projects" | "tasks" | "executions" | "approvals" | "providers" | "logs" | "not-found";
 type Theme = "light" | "dark";
 
 const narrowScreen = "(max-width: 760px)";
@@ -211,7 +213,7 @@ function preferredTheme(): Theme {
 
 function pageFromHash(hash: string): PageRoute {
   const value = hash.replace(/^#\/?/, "").split("?")[0]!.split("/")[0] || "chat";
-  return ["git", "orchestration", "chat", "settings", "overview", "inbox", "skills", "agents", "projects", "tasks", "executions", "approvals", "providers", "logs"].includes(value) ? value as PageRoute : "not-found";
+  return ["git", "orchestration", "automations", "chat", "settings", "overview", "inbox", "skills", "agents", "projects", "tasks", "executions", "approvals", "providers", "logs"].includes(value) ? value as PageRoute : "not-found";
 }
 /** Records rendered at a time in Registros. */
 const logPageSize = 200;
@@ -494,7 +496,7 @@ export function App({ client }: { client: ControlRoomClient }) {
     setBusy(true);
     setError("");
     try {
-      if (active === "git" || active === "orchestration") {
+      if (active === "git" || active === "orchestration" || active === "automations") {
         setData(await client.getSnapshot());
         setGitRevision((revision) => revision + 1);
         return;
@@ -757,6 +759,7 @@ export function App({ client }: { client: ControlRoomClient }) {
   const pageTitle: Record<Exclude<PageRoute, "not-found">, [string, string]> = {
     git: ["Central Git", "Consulte as alterações locais e os últimos 30 commits da pasta original do projeto."],
     orchestration: ["Orquestração", "Acompanhe as coordenações de modelos, o que espera por você e o histórico."],
+    automations: ["Automações", "Agende análises somente leitura e acompanhe cada execução."],
     chat: ["Chat", ""], settings: ["Configurações", ""], overview: ["Início", ""], inbox: ["Precisa de você", "Tudo o que espera uma decisão sua, em todos os projetos: permissões, pastas, entregas e erros."], skills: ["Skills", "Instruções reutilizáveis que qualquer agente pode seguir."], agents: ["Agentes", "Defina a função, as instruções e as skills que acompanham cada tarefa."], projects: ["Projetos", "Cadastre e acompanhe as pastas do workspace."], tasks: ["Fila de tarefas", "Priorize, execute e acompanhe o próximo trabalho."], executions: ["Histórico", "Cada rodada de um agente numa tarefa, com o resultado."], approvals: ["Precisa de você", ""], providers: ["Provedores", "Conecte suas contas, consulte versões e escolha quem participa do Automático."], logs: ["Histórico", "Registros recentes do núcleo local."]
   };
   const newConversationHash = () => {
@@ -1129,6 +1132,7 @@ export function App({ client }: { client: ControlRoomClient }) {
               {active === "overview" ? <HomePage client={client} snapshot={data} inbox={inbox} providers={providers} providersLoading={providersLoading} providersError={providersError} newChat={newConversationHash()} />
               : active === "git" ? <GitPage client={client} projects={projects} revision={gitRevision} />
               : active === "orchestration" ? <OrchestrationPage client={client} projects={projects} revision={gitRevision} />
+              : active === "automations" ? <AutomationsPage client={client} projects={projects} providers={providers} revision={gitRevision} />
               : inSettings ? <SettingsNavigation current={setting.id}>
               {active === "settings" ? <SettingsPage projects={projects} current={setting.id} client={client} providers={providers} notificationsOn={notificationsOn} theme={theme} onToggleNotifications={() => void toggleNotifications()} onShortcuts={() => setShortcutsOpen(true)}
                 diagnostics={setting.id === "diagnostics" || setting.id === "data" ? <HostDiagnostics host={host} detailed section={setting.id} /> : undefined}

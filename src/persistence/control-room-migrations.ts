@@ -53,6 +53,25 @@ function latestVersion(migrations: readonly Migration[]): number {
   return migrations.length;
 }
 
+/** Scheduled automations and their history. One record per automation and time is what keeps a time from running twice. */
+export const automationTables: Migration = {
+  version: 4,
+  up: (db) => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS automations (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        directory_id TEXT NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL, prompt TEXT NOT NULL, provider TEXT NOT NULL, model TEXT,
+        schedule_json TEXT NOT NULL, limits_json TEXT NOT NULL, status TEXT NOT NULL CHECK (status IN ('disabled', 'active', 'paused')),
+        status_reason TEXT, next_run_at TEXT, consecutive_failures INTEGER NOT NULL, revision INTEGER NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS automation_runs (id TEXT PRIMARY KEY, automation_id TEXT NOT NULL REFERENCES automations(id) ON DELETE CASCADE,
+        trigger TEXT NOT NULL CHECK (trigger IN ('schedule', 'manual')), scheduled_at TEXT, missed_count INTEGER NOT NULL, status TEXT NOT NULL,
+        reason_code TEXT, reason TEXT, task_id TEXT, execution_id TEXT, provider TEXT, model TEXT, usage_json TEXT, quota_json TEXT,
+        created_at TEXT NOT NULL, finished_at TEXT, UNIQUE (automation_id, scheduled_at));
+      CREATE INDEX IF NOT EXISTS automation_runs_by_task ON automation_runs(task_id);
+      CREATE INDEX IF NOT EXISTS automation_runs_by_status ON automation_runs(status);
+    `);
+  }
+};
+
 /** Restricted mode and reasoning levels by scope. `execution_settings` already holds the execution limits. */
 export const executionPreferences: Migration = {
   version: 3,

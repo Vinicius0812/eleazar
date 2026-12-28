@@ -562,6 +562,8 @@ export interface ControlRoomStore extends ProjectMemoryStore, UsageHistoryStore,
   createTask(task: ControlRoomTask, imageInput?: TaskImageInput): void;
   getTaskImageInput(taskId: string): TaskImageInput | null;
   getTask(id: string): ControlRoomTask | null;
+  /** Created by an automation: every turn of it stays restricted, whatever the settings of the project say. */
+  isAutomationTask?(taskId: string): boolean;
   listTasks(projectId?: string): ControlRoomTask[];
   updateTask(task: ControlRoomTask): void;
   transitionTask(task: ControlRoomTask, transition: TaskTransition): ControlRoomTask | null;

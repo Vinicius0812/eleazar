@@ -173,6 +173,10 @@ export type { TokenField, UsageGroup, UsageHistory, UsageHistoryFilter, UsageIte
 export type {
   ExecutionFeedback, FeedbackRating, RoutingCriterion, RoutingDecision, RoutingIndicator, RoutingParticipant, RoutingRecord, RoutingSettings, RoutingSettingsView, RoutingStrategy
 } from "../../../../src/core/routing-intelligence-types.js";
+export type { AutomationSchedule } from "../../../../src/core/automation-schedule.js";
+export type {
+  AutomationDefinition, AutomationLimits, AutomationReasonCode, AutomationRun, AutomationRunStatus, AutomationStatus, AutomationView
+} from "../../../../src/core/automations.js";
 export interface RoutingFilter { projectId?: string; areaId?: string; kind?: string; limit?: number }
 export interface ConversationDetail { conversation: Conversation; messages: ConversationMessage[]; active: boolean; lastEventId: string | null; }
 export interface ConversationEvent { conversationId: string; sequence: number; id: string; kind: "message" | "chunk" | "updated"; payload: { message?: ConversationMessage; messageId?: string; text?: string }; createdAt: string; }
@@ -214,6 +218,15 @@ export interface ControlRoomClient {
   listCoordinationIndex?(filter: import("../../../../src/core/coordination-types.js").CoordinationIndexFilter): Promise<import("../../../../src/core/coordination-types.js").CoordinationIndex>;
   /** Executions of tasks and coordinations with their reported usage: totals and the items behind one of them. */
   getUsageHistory?(filter: import("../../../../src/core/usage-history-types.js").UsageHistoryFilter): Promise<import("../../../../src/core/usage-history-types.js").UsageHistory>;
+  /** Scheduled read-only analyses. Created disabled; an edit is refused when `revision` is no longer the current one. */
+  listAutomations?(): Promise<import("../../../../src/core/automations.js").AutomationView[]>;
+  createAutomation?(input: import("../../../../src/core/automations.js").AutomationDefinition): Promise<import("../../../../src/core/automations.js").AutomationView>;
+  updateAutomation?(id: string, revision: number, changes: Omit<import("../../../../src/core/automations.js").AutomationDefinition, "projectId">): Promise<import("../../../../src/core/automations.js").AutomationView>;
+  activateAutomation?(id: string): Promise<import("../../../../src/core/automations.js").AutomationView>;
+  pauseAutomation?(id: string): Promise<import("../../../../src/core/automations.js").AutomationView>;
+  runAutomation?(id: string): Promise<import("../../../../src/core/automations.js").AutomationRun>;
+  /** Newest first; `before` is the id of the last run already read. */
+  listAutomationRuns?(id: string, page?: { limit?: number; before?: string }): Promise<import("../../../../src/core/automations.js").AutomationRun[]>;
   /** Routing intelligence. The ranking is the choice Automático would make now; nothing is started. */
   getRoutingSettings?(projectId?: string): Promise<import("../../../../src/core/routing-intelligence-types.js").RoutingSettingsView>;
   /** Null removes the choice of the scope: the project inherits, the global returns to the initial values. */

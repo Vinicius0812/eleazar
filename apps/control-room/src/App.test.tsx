@@ -87,6 +87,17 @@ describe("Padrões por finalidade", () => {
   });
 });
 
+describe("Automações", () => {
+  it("opens from navigation", async () => {
+    window.location.hash = "#/projects";
+    const user = userEvent.setup();
+    render(<App client={{ ...client(), listAutomations: async () => [] }} />);
+    await user.click(await screen.findByRole("link", { name: "Automações" }));
+    expect(await screen.findByRole("button", { name: "Nova automação" })).toBeInTheDocument();
+    expect(window.location.hash).toBe("#/automations");
+  });
+});
+
 describe("Orquestração", () => {
   it("opens from navigation and refreshes only its own index", async () => {
     window.location.hash = "#/projects";
@@ -1419,7 +1430,7 @@ describe("Control Room routes", () => {
     expect(await screen.findByText("Modo local · API loopback")).toBeInTheDocument();
     expect(await screen.findByRole("heading", { name: "O que vamos construir?" })).toBeInTheDocument();
     const menu = within(screen.getByRole("navigation", { name: "Navegação principal" }));
-    expect(menu.getAllByRole("link").map((link) => link.textContent)).toEqual(["Início", "Chat", "Tarefas", "Projetos", "Central Git", "Orquestração", "Histórico", "Configurações"]);
+    expect(menu.getAllByRole("link").map((link) => link.textContent)).toEqual(["Início", "Chat", "Tarefas", "Projetos", "Central Git", "Orquestração", "Automações", "Histórico", "Configurações"]);
     expect(menu.getByRole("link", { name: "Chat" })).toHaveAttribute("aria-current", "location");
     expect(screen.getAllByRole("link", { name: "Nova conversa" }).every((link) => link.getAttribute("href") === "#/chat")).toBe(true);
     expect(screen.queryByRole("heading", { name: "Próximas tarefas" })).not.toBeInTheDocument();
