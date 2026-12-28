@@ -1,7 +1,7 @@
 import type {
   AgentAdapter, AgentHealth, AgentRunRequest, AgentRunResult, AgentVerification, ProviderCatalog, ProviderName, TaskKind
 } from "../core/contracts.js";
-import { isAuthenticationRequired, type AcpClient, type AcpSessionInfo } from "./acp-client.js";
+import { isAuthenticationRequired, modelOption, type AcpClient, type AcpSessionInfo } from "./acp-client.js";
 import { inTemporaryDirectory } from "./temporary-directory.js";
 
 /** What a provider lets the catalog publish. Modes outside the list never reach the operator's screen. */
@@ -113,8 +113,7 @@ export class AcpAgentAdapter implements AgentAdapter {
 }
 
 export function toProviderCatalog(info: AcpSessionInfo, policy: AcpCatalogPolicy): ProviderCatalog {
-  const modelOption = info.configOptions.find((item) => item.type === "select" && (item.category === "model" || item.id === "model"));
-  const model = modelOption?.type === "select" ? modelOption : null;
+  const model = modelOption(info.configOptions) ?? null;
   return {
     runtime: info.runtime, protocolVersion: info.protocolVersion,
     capabilities: { loadSession: info.capabilities.loadSession === true, promptImage: info.capabilities.promptCapabilities?.image === true },

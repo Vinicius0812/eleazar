@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { turnLimits } from "../src/adapters/acp-client.js";
 import { CodexAcpClient } from "../src/adapters/codex-acp.js";
+import { resolveCodexRuntime } from "../src/adapters/codex-runtime.js";
 
 // Test seam: before the real process termination, optionally wait (bounded) for a report file that the fixture
 // writes after it receives the client's response to a permission request. That proves the late traffic was
@@ -48,6 +49,17 @@ describe("Codex ACP stdio", () => {
     const info = await client().inspect(process.cwd(), "config-only");
     expect(info.configOptions[1]).toMatchObject({ id: "mode", currentValue: "workspace-write" });
     await expect(client().inspect(process.cwd(), "config-duplicate")).rejects.toThrow("inequívoca");
+  });
+
+  it("recusa um turno restrito quando a sessão não anuncia o modo de leitura", async () => {
+    expect(await client().run({ cwd: process.cwd(), prompt: "Fazer", restricted: true }))
+      .toMatchObject({ status: "error", response: "", error: "codex ACP nao anuncia modo read-only." });
+  });
+
+  it("aceita ELEAZAR_CODEX_PATH entre aspas", async () => {
+    vi.stubEnv("ELEAZAR_CODEX_PATH", `"${process.execPath}"`);
+    try { expect(await resolveCodexRuntime()).toMatchObject({ path: process.execPath, source: "override" }); }
+    finally { vi.unstubAllEnvs(); }
   });
 
   it("negocia versao, capacidades e modelos sem enviar prompt", async () => {

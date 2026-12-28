@@ -107,6 +107,7 @@ node dist/src/cli.js plan "Revise o tratamento de erros"
 | Comando | O que faz |
 | --- | --- |
 | `doctor` | Diagnostica os provedores locais. Não envia prompts aos modelos. |
+| `probe` | Verifica conexão ACP, login e modelos de Codex, Claude e Antigravity. Só envia prompt com `--send-prompt`. Veja [validação dos provedores reais](docs/validacao-provedores.md). |
 | `plan` | Classifica o pedido e mostra qual provedor seria escolhido. Não elabora um plano de implementação nem executa a tarefa. Pode verificar a conexão ou o login do provedor. |
 | `run` | Envia a tarefa ao provedor e usa a pasta indicada por `--cwd`. Não cria uma tarefa no painel nem uma cópia separada do projeto. |
 | `skills import` | Importa skills locais do Codex e do Claude para o banco do Control Room da pasta atual. |
@@ -117,6 +118,8 @@ Exemplo de **execução real**. Ajuste o caminho e use um provedor configurado:
 ```powershell
 node dist/src/cli.js run "Revise o tratamento de erros, sem editar arquivos" --provider claude --cwd "C:\Projetos\meu-projeto"
 ```
+
+Acrescente `--restricted` para usar o modo mais restrito do provedor sem conceder permissões, e `--effort <nível>` para escolher um nível de raciocínio anunciado. Veja os [limites do modo restrito](docs/validacao-provedores.md#modo-restrito-e-nível-de-raciocínio).
 
 O comando `run` pode produzir alterações conforme o pedido e as permissões do provedor. Para só ver o roteamento, use `plan`. Execute os comandos a partir da pasta do Eleazar para usar o mesmo `.eleazar/providers.json` e as mesmas preferências do painel. Passar `--cwd` ao `run` muda a pasta de trabalho do agente, não a pasta de configuração do Eleazar.
 

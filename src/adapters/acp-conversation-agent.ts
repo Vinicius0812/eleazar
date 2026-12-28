@@ -1,6 +1,7 @@
 import type { AgentAdapter } from "../core/contracts.js";
 import type { ConversationAgent, ConversationSpace, ConversationTurn } from "../core/conversations.js";
 import { isEconomicalConversationModel } from "../core/conversations.js";
+import { modelOption } from "./acp-client.js";
 import { inTemporaryDirectory } from "./temporary-directory.js";
 
 const turnTimeoutMs = 10 * 60_000;
@@ -32,12 +33,7 @@ export class AcpConversationAgent implements ConversationAgent {
       ...(model ? { model } : {}),
       onUpdate: (update) => {
         if (update.kind === "session_ready" && Array.isArray(update.payload.configOptions)) {
-          for (const option of update.payload.configOptions) {
-            if (option?.type === "select" && (option.category === "model" || option.id === "model") && typeof option.currentValue === "string") {
-              activeModel = option.currentValue;
-              break;
-            }
-          }
+          activeModel = modelOption(update.payload.configOptions)?.currentValue;
         }
         if (update.kind !== "agent_message_chunk") return;
         const content = update.payload.content as { type?: unknown; text?: unknown } | undefined;

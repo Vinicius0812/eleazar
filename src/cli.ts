@@ -4,11 +4,13 @@ import { resolve } from "node:path";
 import { createInterface, type Interface } from "node:readline/promises";
 import { parseArgs } from "node:util";
 
+import { builtInProviderIds } from "./adapters/built-in-providers.js";
 import { ClaudeAdapter } from "./adapters/claude.js";
 import { CodexAdapter } from "./adapters/codex.js";
 import { createLocalEleazar } from "./create-eleazar.js";
 import type { ProviderName } from "./core/contracts.js";
 import { escapeTerminal, runCrossReviewCommand, safeResultJson } from "./cross-review-cli.js";
+import { createProbeRepository, describeProbe, probeProviders } from "./provider-probe.js";
 import { defaultSkillRoots, discoverSkills } from "./adapters/skill-importer.js";
 import { SkillCatalog } from "./core/skill-catalog.js";
 import { SqliteControlRoomStore } from "./persistence/sqlite-control-room-store.js";
@@ -17,6 +19,9 @@ const parsed = parseArgs({
   allowPositionals: true,
   options: {
     cwd: { type: "string", short: "C" },
+    effort: { type: "string" },
+    restricted: { type: "boolean", default: false },
+    "send-prompt": { type: "boolean", default: false },
     file: { type: "string", multiple: true },
     json: { type: "boolean", default: false },
     model: { type: "string", short: "m" },
@@ -34,6 +39,9 @@ try {
   switch (command) {
     case "doctor":
       await doctor();
+      break;
+    case "probe":
+      await probe();
       break;
     case "plan":
       await plan();
@@ -93,6 +101,27 @@ async function doctor(): Promise<void> {
   }
 }
 
+/** `eleazar probe`: ACP connection, login and models of the built-in providers. A prompt needs `--send-prompt`. */
+async function probe(): Promise<void> {
+  const { model, "send-prompt": sendPrompt, provider } = parsed.values;
+  if (positionals.length || parsed.values.prompt !== undefined || parsed.values.session !== undefined || parsed.values.cwd !== undefined) {
+    throw new Error("Uso: eleazar probe [--provider <id>] [--send-prompt [--model <id>]] [--json]. O texto e a pasta do teste sao fixos.");
+  }
+  const single = provider !== undefined && provider !== "auto";
+  if (single && !builtInProviderIds.includes(provider)) throw new Error(`Provedor invalido: ${provider}. Use ${builtInProviderIds.join(", ")}.`);
+  if (model !== undefined && !(single && sendPrompt)) throw new Error("--model exige --provider e --send-prompt.");
+  const controller = new AbortController();
+  const interrupt = () => controller.abort();
+  process.once("SIGINT", interrupt);
+  try {
+    const report = await probeProviders(eleazar.registry, {
+      providers: single ? [provider] : builtInProviderIds, sendPrompt, signal: controller.signal, ...(model ? { model } : {})
+    }, { createWorkspace: () => createProbeRepository(process.cwd()), quotaExhausted: (id) => eleazar.router.quotaExhausted(id) });
+    console.log(parsed.values.json ? JSON.stringify(report, null, 2) : escapeTerminal(describeProbe(report)));
+    if (!report.ok) process.exitCode = 1;
+  } finally { process.removeListener("SIGINT", interrupt); }
+}
+
 async function plan(): Promise<void> {
   const prompt = readPrompt(positionals);
   const preferredProvider = readProvider(parsed.values.provider);
@@ -128,6 +157,8 @@ async function run(): Promise<void> {
       prompt,
       cwd,
       ...(parsed.values.model ? { model: parsed.values.model } : {}),
+      ...(parsed.values.effort ? { thoughtLevel: parsed.values.effort } : {}),
+      ...(parsed.values.restricted ? { restricted: true as const } : {}),
       ...(parsed.values.session ? { sessionId: parsed.values.session } : {})
     },
     preferredProvider
@@ -220,6 +251,7 @@ function printHelp(): void {
   console.log(`Eleazar - orquestrador local-first de agentes\n
 Uso:
   eleazar doctor [--json]
+  eleazar probe [--provider ${builtInProviderIds.join("|")}] [--send-prompt [--model <id>]] [--json]
   eleazar plan <tarefa> [--provider auto|${providerNames.join("|")}]
   eleazar run <tarefa> [--provider auto|${providerNames.join("|")}] [--cwd <pasta>]
   eleazar cross-review <tarefa> --cwd <raiz-git> --file <caminho-relativo> [--file <caminho-relativo>] [--json]
@@ -229,6 +261,9 @@ Opcoes:
   -p, --prompt      Texto da tarefa
   -P, --provider    Provedor preferido (padrao: auto, que escolhe so entre os ativos com autenticacao confirmada).
   -m, --model       Modelo especifico do provedor
+      --effort      Nivel de raciocinio anunciado pelo provedor (somente em run)
+      --restricted  Modo mais restrito do provedor, sem conceder permissoes (somente em run)
+      --send-prompt Autoriza um unico prompt minimo por provedor autenticado (somente em probe; usa cota)
   -s, --session     ID de sessao a retomar
   -C, --cwd         Diretorio de trabalho
       --file        Arquivo rastreado no escopo da revisao cruzada (repetivel)

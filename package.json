@@ -23,6 +23,7 @@
     "data": "tsx src/control-room/data-cli.ts",
     "dev": "tsx src/cli.ts",
     "doctor": "tsx src/cli.ts doctor",
+    "probe": "tsx src/cli.ts probe",
     "start": "node dist/src/cli.js",
     "test": "vitest run",
     "test:watch": "vitest",

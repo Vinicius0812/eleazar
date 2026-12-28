@@ -16,7 +16,8 @@ export interface CodexRuntime { path: string; version: string; source: "override
  * the one the operator updates; the desktop app and the bundled copy only serve who has no CLI installed.
  */
 export async function resolveCodexRuntime(executablePath?: string | null): Promise<CodexRuntime> {
-  const environment = process.env.ELEAZAR_CODEX_PATH?.trim();
+  // A path with spaces is often saved with the quotes a terminal needs; they are not part of the file name.
+  const environment = process.env.ELEAZAR_CODEX_PATH?.trim().replace(/^"(.*)"$/, "$1");
   const override = environment || executablePath;
   if (override) {
     const origin = environment ? "ELEAZAR_CODEX_PATH" : "O caminho configurado";

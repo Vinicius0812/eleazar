@@ -3,6 +3,7 @@ import { Readable, Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { realpath } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import * as acp from "@agentclientprotocol/sdk";
 
@@ -59,8 +60,8 @@ export function describeDuration(ms: number): string {
   return `${minutes} min`;
 }
 
-/** How long to wait for the agent to confirm the required mode after session/set_mode. */
-const modeConfirmationMs = 2_000;
+/** How long to wait for the agent to confirm a mode, model or level that its answer did not confirm yet. */
+const confirmationMs = 2_000;
 
 /** Launch of a JavaScript ACP bridge with the current Node executable. */
 export function nodeAcpLaunch(entryPath: string | (() => string)): AcpLaunch {
@@ -74,6 +75,8 @@ export class AcpClient {
     resolveRuntime: () => Promise<AcpRuntime>;
     environment: (runtime: AcpRuntime) => NodeJS.ProcessEnv;
     requiredMode: string;
+    /** Tighter mode for `restricted` turns, for agents without a tool-free session. It must be announced and confirmed. */
+    restrictedMode?: string;
     sessionMeta?: (request: AgentRunRequest) => Record<string, unknown>;
     strictFileScope?: boolean;
     supportsToolDenial?: boolean;
@@ -86,25 +89,31 @@ export class AcpClient {
   async inspect(cwd: string, sessionId?: string, timeoutMs?: number, tools?: "deny"): Promise<AcpSessionInfo> {
     if (tools === "deny" && !this.deps.supportsToolDenial) throw new Error("Este provedor não oferece sessão sem ferramentas.");
     const request = { cwd, prompt: "", ...(tools ? { tools } : {}), ...(sessionId ? { sessionId } : {}), ...(timeoutMs ? { timeoutMs } : {}) };
-    let modeOptions: acp.SessionConfigOption[] | undefined;
+    const observed = new ObservedSettings();
     let inspecting: string | undefined;
     return this.withConnection(request, { totalMs: timeoutMs || defaultConnectionTimeoutMs, idleMs: null }, async (agent, state, setActiveSession) => {
       const session = await openSession(agent, state.capabilities, cwd, sessionId, [], this.deps.sessionMeta?.(request));
       setActiveSession(session.sessionId);
       inspecting = session.sessionId;
       try {
-        modeOptions = undefined;
-        const ready = await ensureRequiredMode(agent, session, this.provider, this.deps.requiredMode, () => modeOptions);
+        const ready = await ensureRequiredMode(agent, session, this.provider, this.deps.requiredMode, observed);
         return { ...state, sessionId: ready.sessionId, modes: ready.modes ?? null, configOptions: ready.configOptions ?? [], meta: session._meta ?? null };
       } finally {
         if (!sessionId && state.capabilities.sessionCapabilities?.close) {
           await agent.request(acp.methods.agent.session.close, { sessionId: session.sessionId }).catch(() => {});
         }
       }
-    }, (notification) => { if (notification.sessionId === inspecting) modeOptions = configOptionsUpdate(notification) ?? modeOptions; });
+    }, (notification) => { if (notification.sessionId === inspecting) observed.accept(notification); });
   }
 
   async run(request: AgentRunRequest): Promise<AgentRunResult> {
+    if (request.restricted && !request.tools) {
+      if (this.deps.supportsToolDenial) request = { ...request, tools: "read" };
+      else if (!this.deps.restrictedMode) {
+        return { provider: this.provider, status: "error", response: "", durationMs: 0, error: "Este provedor não oferece um modo restrito." };
+      }
+    }
+    const requiredMode = (request.restricted && !request.tools ? this.deps.restrictedMode : undefined) ?? this.deps.requiredMode;
     if (request.autonomy !== undefined) {
       const autonomy = recordedAutonomy(request.autonomy);
       if (!autonomy || !this.deps.autonomyDecision || !this.deps.editDecision || request.tools ||
@@ -133,7 +142,7 @@ export class AcpClient {
     const startedAt = Date.now();
     let sessionId: string | undefined;
     const response = new ResponseText();
-    let modeOptions: acp.SessionConfigOption[] | undefined;
+    const observed = new ObservedSettings();
     const turn: TurnState = { active: false };
     const warnings: string[] = [];
     const configured = turnLimits();
@@ -147,29 +156,41 @@ export class AcpClient {
         const session = await openSession(agent, state.capabilities, request.cwd, request.sessionId, request.additionalDirectories, this.deps.sessionMeta?.(request), request.systemPrompt);
         sessionId = session.sessionId;
         setActiveSession(sessionId);
-        modeOptions = undefined;
-        const ready = await ensureRequiredMode(agent, session, this.provider, this.deps.requiredMode, () => modeOptions);
+        const ready = await ensureRequiredMode(agent, session, this.provider, requiredMode, observed);
         let options = ready.configOptions ?? [];
+        // Every setting changed after the mode must keep it: no choice may loosen the policy of the turn.
+        const select = async (option: SelectOption, value: string, what: string) => {
+          const confirmed = await setOption(agent, ready.sessionId, option.id, value, observed);
+          if (!confirmed) throw new Error(`Agente ACP nao confirmou ${what} solicitado: ${value}`);
+          const before = modeSetting(ready.configOptions, requiredMode);
+          const after = modeSetting(confirmed, requiredMode);
+          if ((before && after?.id !== before.id) || (after && after.currentValue !== requiredMode) ||
+            (observed.modeId !== undefined && observed.modeId !== requiredMode)) {
+            throw new Error(`${this.provider} ACP nao confirmou modo ${requiredMode} após a escolha do ${what.replace(/^o /, "")}.`);
+          }
+          options = confirmed;
+        };
         if (request.model) {
-          const model = options.find((item) => item.type === "select" && (item.category === "model" || item.id === "model"));
-          const choice = model?.type === "select" ? flattenOptions(model.options).find((item) => item.value === request.model) : undefined;
+          const model = modelOption(options);
+          const choice = model ? flattenOptions(model.options).find((item) => item.value === request.model) : undefined;
           if (!model || !choice) {
             throw new Error(`Modelo nao anunciado pela sessao ACP: ${request.model}`);
           }
           if (request.acceptModel && !request.acceptModel({ id: choice.value, name: choice.name })) {
             throw new Error(`Modelo fora da política desta sessão ACP: ${request.model}`);
           }
-          options = (await agent.request(acp.methods.agent.session.setConfigOption, {
-            sessionId, configId: model.id, value: request.model
-          })).configOptions;
-          const selected = options.find((item) => item.id === model.id);
-          if (!selected || selected.type !== "select" || selected.currentValue !== request.model) {
-            throw new Error(`Agente ACP nao confirmou o modelo solicitado: ${request.model}`);
-          }
-          const before = modeSetting(ready.configOptions, this.deps.requiredMode);
-          const after = modeSetting(options, this.deps.requiredMode);
-          if ((before && after?.id !== before.id) || (after && after.currentValue !== this.deps.requiredMode)) {
-            throw new Error(`${this.provider} ACP nao confirmou modo ${this.deps.requiredMode} após a escolha do modelo.`);
+          await select(model, request.model, "o modelo");
+        }
+        // After the model, because each model announces its own levels.
+        if (request.thoughtLevel) {
+          const { thoughtLevel } = request;
+          const level = options.find((item): item is SelectOption => item.type === "select" &&
+            (item.category === "thought_level" || item.id === "thought_level" || item.id === "reasoning_effort"));
+          const announced = level ? flattenOptions(level.options).map((item) => item.value) : [];
+          if (level && announced.includes(thoughtLevel)) {
+            if (level.currentValue !== thoughtLevel) await select(level, thoughtLevel, "o nível de raciocínio");
+          } else if (!request.thoughtLevelOptional) {
+            throw new Error(`Nível de raciocínio não anunciado pela sessão ACP: ${thoughtLevel}. Disponíveis: ${announced.join(", ") || "nenhum"}.`);
           }
         }
         request.onUpdate?.({ sessionId, kind: "session_ready", payload: {
@@ -196,7 +217,7 @@ export class AcpClient {
         const incomingKind: string = notification.update.sessionUpdate;
         if (incomingKind === "edit_policy" || incomingKind === "permission_auto_decision" || incomingKind === "area_scope" || incomingKind === "autonomy_policy") return;
         // Configuration updates always feed the mode confirmation; nothing else counts outside the turn.
-        if (notification.sessionId === sessionId) modeOptions = configOptionsUpdate(notification) ?? modeOptions;
+        if (notification.sessionId === sessionId) observed.accept(notification);
         if (!turn.active) return;
         if (notification.update.sessionUpdate === "tool_call") response.toolCall();
         if (request.autonomy && (notification.update.sessionUpdate === "tool_call" || notification.update.sessionUpdate === "tool_call_update")) {
@@ -266,7 +287,12 @@ export class AcpClient {
         // so the window is re-validated after every await, and a late decision is never forwarded.
         const cancelled = { outcome: { outcome: "cancelled" as const } };
         // Text-only and read-only sessions never grant anything: a permission request means "do more".
-        if (request.tools === "deny" || request.tools === "read") return cancelled;
+        if (request.restricted || request.tools === "deny" || request.tools === "read") {
+          if (request.restricted && turn.active) {
+            request.onUpdate?.({ sessionId: params.sessionId, kind: "permission_denied", payload: { toolCallId: params.toolCall.toolCallId } });
+          }
+          return cancelled;
+        }
         const live = () => turn.active && !request.signal?.aborted;
         const stillScoped = () => {
           try { request.assertAreaScope?.(); return true; } catch { return false; }
@@ -493,8 +519,39 @@ function permissionRequiresElevation(tool: acp.ToolCallUpdate, locations: string
   return false;
 }
 
-function configOptionsUpdate(notification: acp.SessionNotification): acp.SessionConfigOption[] | undefined {
-  return notification.update.sessionUpdate === "config_option_update" ? notification.update.configOptions : undefined;
+type SelectOption = Extract<acp.SessionConfigOption, { type: "select" }>;
+
+/** Latest settings the agent announced since the last request that changes them. */
+class ObservedSettings {
+  options: acp.SessionConfigOption[] | undefined;
+  modeId: string | undefined;
+  reset(): void { this.options = undefined; this.modeId = undefined; }
+  accept({ update }: acp.SessionNotification): void {
+    if (update.sessionUpdate === "config_option_update") this.options = update.configOptions;
+    else if (update.sessionUpdate === "current_mode_update") this.modeId = update.currentModeId;
+  }
+}
+
+/** The model selector of a session: the standard id wins over other selectors that share its category. */
+export function modelOption(options: readonly acp.SessionConfigOption[]): SelectOption | undefined {
+  const selects = options.filter((item): item is SelectOption => item.type === "select");
+  return selects.find((item) => item.id === "model") ?? selects.find((item) => item.category === "model");
+}
+
+/** Changes one setting. Some agents answer with the previous value and confirm in a later update; null means never confirmed. */
+async function setOption(agent: acp.ClientContext, sessionId: string, configId: string, value: string,
+  observed: ObservedSettings): Promise<acp.SessionConfigOption[] | null> {
+  observed.reset();
+  let options: acp.SessionConfigOption[] | undefined =
+    (await agent.request(acp.methods.agent.session.setConfigOption, { sessionId, configId, value })).configOptions;
+  const deadline = Date.now() + confirmationMs;
+  for (;;) {
+    const selected = options?.filter((item) => item.id === configId) ?? [];
+    if (options && selected.length === 1 && selected[0]!.type === "select" && selected[0]!.currentValue === value) return options;
+    if (Date.now() >= deadline) return null;
+    await delay(20);
+    options = observed.options;
+  }
 }
 
 /** Config-only agents may use a provider-specific id for the mode selector. */
@@ -511,16 +568,14 @@ function modeSetting(options: acp.SessionConfigOption[] | null | undefined, requ
 
 async function ensureRequiredMode(
   agent: acp.ClientContext, session: acp.NewSessionResponse, provider: ProviderName,
-  requiredMode: string, observedOptions: () => acp.SessionConfigOption[] | undefined
+  requiredMode: string, observed: ObservedSettings
 ): Promise<acp.NewSessionResponse> {
   const setting = modeSetting(session.configOptions, requiredMode);
-  if (!session.modes && setting) {
+  // Agents moving to config options may leave out the older mode list, or send it empty.
+  if (!session.modes?.availableModes.length && setting) {
     if (setting.currentValue === requiredMode) return session;
-    const { configOptions } = await agent.request(acp.methods.agent.session.setConfigOption, {
-      sessionId: session.sessionId, configId: setting.id, value: requiredMode
-    });
-    const selected = modeSetting(configOptions, requiredMode);
-    if (selected?.id !== setting.id || selected.currentValue !== requiredMode) {
+    const configOptions = await setOption(agent, session.sessionId, setting.id, requiredMode, observed);
+    if (!configOptions || modeSetting(configOptions, requiredMode)?.id !== setting.id) {
       throw new Error(`${provider} ACP nao confirmou modo ${requiredMode}.`);
     }
     return { ...session, configOptions };
@@ -529,22 +584,30 @@ async function ensureRequiredMode(
     throw new Error(`${provider} ACP nao anuncia modo ${requiredMode}.`);
   }
   if (session.modes.currentModeId === requiredMode && (!setting || setting.currentValue === requiredMode)) return session;
+  observed.reset();
   await agent.request(acp.methods.agent.session.setMode, { sessionId: session.sessionId, modeId: requiredMode });
   // Some agents (agy) answer session/set_mode before emitting the config update that confirms it.
-  const deadline = Date.now() + modeConfirmationMs;
+  const deadline = Date.now() + confirmationMs;
   for (;;) {
-    const options = observedOptions();
+    const { options } = observed;
     const mode = modeSetting(options, requiredMode);
-    if (options && mode?.type === "select" && mode.currentValue === requiredMode) {
-      return { ...session, modes: { ...session.modes, currentModeId: requiredMode }, configOptions: options };
+    // An agent without a mode selector can only confirm with the mode notification of the protocol.
+    if ((options && mode?.currentValue === requiredMode) || (!setting && !mode && observed.modeId === requiredMode)) {
+      return { ...session, modes: { ...session.modes, currentModeId: requiredMode }, configOptions: options ?? session.configOptions ?? [] };
     }
     if (Date.now() >= deadline) throw new Error(`${provider} ACP nao confirmou modo ${requiredMode}.`);
     await delay(20);
   }
 }
 
-/** agy reports Windows paths in URI form ("/C:/dir/file"), which Node would not match against the roots. */
+/**
+ * agy reports Windows paths in URI form ("/C:/dir/file"), which Node would not match against the roots. Only a full
+ * `file://` address is decoded: without the scheme, "%20" may be part of the real name, and the scope check refuses it.
+ */
 export function localPath(path: string, platform: NodeJS.Platform = process.platform): string {
+  if (/^file:\/\//i.test(path)) {
+    try { return fileURLToPath(path, { windows: platform === "win32" }); } catch { return path; }
+  }
   return platform === "win32" && /^\/[A-Za-z]:[\\/]/.test(path) ? path.slice(1) : path;
 }
 

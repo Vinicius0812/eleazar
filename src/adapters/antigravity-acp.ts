@@ -17,6 +17,6 @@ export class AntigravityAcpClient extends AcpClient {
     launch: (runtime: { path: string }) => AcpLaunch;
     resolveRuntime: () => Promise<AntigravityRuntime>;
   } = { launch: antigravityAcpLaunch, resolveRuntime: () => resolveAntigravityRuntime() }) {
-    super("antigravity", { ...deps, requiredMode: "default", strictFileScope: true, environment: () => antigravityAcpEnvironment() });
+    super("antigravity", { ...deps, requiredMode: "default", restrictedMode: "plan", strictFileScope: true, environment: () => antigravityAcpEnvironment() });
   }
 }

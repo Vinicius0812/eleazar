@@ -137,6 +137,15 @@ export interface AgentRunRequest {
    * a provider cannot restrict its tools. Neither ever grants a permission.
    */
   tools?: "deny" | "read";
+  /**
+   * Runs the turn under the tightest policy the adapter knows (read-only tools, or the agent's own restricted mode)
+   * and refuses every permission. An agent mode is not proof that the agent has no tools: never use it as `tools`.
+   */
+  restricted?: true;
+  /** Reasoning level announced by the session. An unknown one fails before the prompt, unless marked optional. */
+  thoughtLevel?: string;
+  /** Keeps the agent's own level when the session does not announce `thoughtLevel`. */
+  thoughtLevelOptional?: true;
   prompt: string;
   systemPrompt?: string;
   cwd: string;

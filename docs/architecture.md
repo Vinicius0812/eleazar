@@ -38,6 +38,8 @@ Traduzem o contrato interno para a interface oficial de cada agente:
 - Claude Code: ponte ACP sobre o CLI nativo, so com ferramentas de arquivo.
 - Antigravity: servidor ACP nativo do CLI (`agy acp`), com sandbox habilitado e modo `default`.
 
+`AgentRunRequest.restricted` pede a politica mais restrita do adaptador e nunca concede permissoes. Ele nao substitui `tools: "deny"`, que so existe em adaptadores com sessao sem ferramentas. `src/provider-probe.ts` usa os mesmos adaptadores para a [validacao dos provedores reais](validacao-provedores.md).
+
 ### Credenciais
 
 Eleazar nao possui um cofre de senhas. Cada adaptador depende da autenticacao oficial do seu CLI/SDK e retorna somente o estado necessario para diagnostico.

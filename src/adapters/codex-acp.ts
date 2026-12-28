@@ -12,6 +12,8 @@ export class CodexAcpClient extends AcpClient {
       resolveRuntime: deps.resolveRuntime,
       launch: () => nodeAcpLaunch(deps.entryPath),
       requiredMode: "workspace-write",
+      // The bridge sends this mode's sandbox with every turn. Commands and skills stay available, so it is not `tools`.
+      restrictedMode: "read-only",
       environment: (runtime) => acpEnvironment(runtime.path)
     });
   }

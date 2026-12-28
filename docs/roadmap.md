@@ -532,3 +532,18 @@ A próxima entrega sugerida na análise é a Central Git independente das tarefa
 - **F22**: corpo acima do limite responde `413` e conflitos de cadastro respondem `409` com texto claro. O backup automático é adiado até o servidor ficar ocioso.
 - **F24**: as rotas saíram de `local-api.ts` para módulos por domínio, sem mudar endereços. Os conversores de linhas saíram do armazenamento SQLite, e a interface passou a importar os tipos idênticos do núcleo. A [arquitetura](architecture.md#módulos-da-api-local) descreve a divisão.
 - Continuam grandes: `ChatPage.tsx`, `App.tsx`, `styles.css`, `task-executor.ts` e o restante do armazenamento SQLite. O chat do Code continua restrito ao Claude.
+
+## Etapa 7.2. Validação dos provedores reais
+
+- `eleazar probe` verifica conexão, login, versão e modelos sem prompt. Com `--send-prompt`, envia um único pedido mínimo por provedor autenticado. Veja [execução, limites e formato do JSON](validacao-provedores.md).
+- A rodada real de 28/12/2026 passou em Codex, Claude Code e Antigravity, com um prompt por provedor, resposta exata e nenhuma ferramenta usada. A pasta temporária ficou inalterada e foi removida, e os processos foram encerrados. Veja [resultados e limites](validacao-provedores.md#rodada-real-de-28122026).
+- `npm run check:all` aprovou 579 testes do núcleo e 333 da interface na mesma data.
+
+## Etapa 7.3. Compatibilidade ACP
+
+- A negociação aceita modos confirmados só pela notificação do protocolo, lista antiga de modos vazia e confirmação tardia de modelo ou modo. Sem confirmação, o prompt não é enviado.
+- `run` ganhou `--restricted` e `--effort`, com modos e níveis anunciados pela sessão. O catálogo e a execução passam a usar o mesmo seletor de modelo.
+- Caminhos `file://` com espaços codificados são reconhecidos nas permissões, e `ELEAZAR_CODEX_PATH` aceita aspas.
+- Na rodada real, o Claude respondeu com ferramentas negadas (`tools_denied`); Codex e Antigravity, apenas em modo restrito (`restricted_mode`), no qual as ferramentas continuam existindo.
+- Chat em grupo e Áreas continuam bloqueados para Codex e Antigravity, porque nenhum dos dois comprova uma sessão sem ferramentas ou limitada à Área. A rodada real não liberou capacidades. Veja [o que falta](validacao-provedores.md#o-que-continua-bloqueado).
+- A interface ainda não oferece o modo restrito nem o nível de raciocínio.

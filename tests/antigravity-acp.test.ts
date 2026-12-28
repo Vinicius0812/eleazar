@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { AntigravityAcpClient, antigravityAcpLaunch } from "../src/adapters/antigravity-acp.js";
 import { antigravityAcpEnvironment, resolveAntigravityRuntime } from "../src/adapters/antigravity-runtime.js";
 import { AntigravityAdapter } from "../src/adapters/antigravity.js";
-import { localPath, nodeAcpLaunch, ResponseText } from "../src/adapters/acp-client.js";
+import { localPath, modelOption, nodeAcpLaunch, ResponseText } from "../src/adapters/acp-client.js";
 import type { ProcessResult } from "../src/adapters/process-runner.js";
 import { ControlRoomTaskExecutor, type ControlRoomTaskRunner } from "../src/control-room/task-executor.js";
 import type { ControlRoomService } from "../src/core/control-room-service.js";
@@ -21,6 +21,37 @@ describe("Antigravity ACP stdio", () => {
     for (const sessionId of ["plan-config-unconfirmed", "plan-config-drift"]) {
       expect(await client().run({ ...request, sessionId })).toMatchObject({ status: "error", error: expect.stringContaining("nao confirmou modo default") });
     }
+  });
+  it("accepts a mode confirmed only by the protocol notification, an empty legacy list and a late model confirmation", async () => {
+    const request = { cwd: process.cwd(), prompt: "SETTINGS", model: "gemini-4-carbon" };
+    for (const sessionId of ["plan-modes-only", "plan-empty-modes", "late-model"]) {
+      expect(await client().run({ ...request, sessionId })).toMatchObject({ status: "success", response: "default gemini-4-carbon high" });
+    }
+  });
+  it("selects an announced reasoning level and refuses an unknown one before the prompt", async () => {
+    const request = { cwd: process.cwd(), prompt: "SETTINGS" };
+    expect(await client().run({ ...request, thoughtLevel: "low" })).toMatchObject({ response: "default gemini-4-neon low" });
+    expect(await client().run({ ...request, thoughtLevel: "max" }))
+      .toMatchObject({ status: "error", response: "", error: expect.stringContaining("Disponíveis: low, high") });
+    expect(await client().run({ ...request, thoughtLevel: "max", thoughtLevelOptional: true })).toMatchObject({ response: "default gemini-4-neon high" });
+  });
+  it("runs a restricted turn in plan mode and never grants a permission", async () => {
+    const request = { cwd: process.cwd(), restricted: true as const };
+    expect(await client().run({ ...request, prompt: "SETTINGS" })).toMatchObject({ response: "plan gemini-4-neon high" });
+    const onPermission = vi.fn(() => "allow");
+    const updates: string[] = [];
+    expect(await client().run({ ...request, prompt: "RESTRICTED_EDIT", onPermission, onUpdate: ({ kind }) => updates.push(kind) }))
+      .toMatchObject({ response: "denied" });
+    expect(onPermission).not.toHaveBeenCalled();
+    expect(updates).toContain("permission_denied");
+    // A restricted mode is not a session without tools.
+    expect(await client().run({ ...request, prompt: "SETTINGS", tools: "deny" })).toMatchObject({ status: "error" });
+  });
+  it("prefers the standard model selector over another one of the same category", () => {
+    const select = (id: string) => ({ id, name: id, category: "model", type: "select" as const, currentValue: id, options: [{ value: id, name: id }] });
+    expect(modelOption([select("subagent"), select("model")])?.id).toBe("model");
+    expect(modelOption([select("main")])?.id).toBe("main");
+    expect(modelOption([])).toBeUndefined();
   });
   it("launches the native agy server in the sandbox and never skips permissions", () => {
     expect(antigravityAcpLaunch({ path: "C:/agy.exe" })).toEqual({ command: "C:/agy.exe", args: ["acp", "--sandbox"] });
@@ -82,6 +113,9 @@ describe("Antigravity ACP stdio", () => {
     expect(localPath("/C:/dir/file.txt", "win32")).toBe("C:/dir/file.txt");
     expect(localPath("/C:/dir/file.txt", "linux")).toBe("/C:/dir/file.txt");
     expect(localPath("C:\\dir\\file.txt", "win32")).toBe("C:\\dir\\file.txt");
+    expect(localPath("/C:/Meus Projetos/file.txt", "win32")).toBe("C:/Meus Projetos/file.txt");
+    expect(localPath("file:///C:/Meus%20Projetos/file.txt", "win32")).toBe("C:\\Meus Projetos\\file.txt");
+    expect(localPath("/C:/a%20b/file.txt", "win32")).toBe("C:/a%20b/file.txt"); // may be the real name
   });
   it("rejects an unannounced model", async () => {
     expect(await client().run({ cwd: process.cwd(), prompt: "Edit", model: "other" }))

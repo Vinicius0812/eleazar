@@ -4,11 +4,12 @@ let buffer = "";
 let pending;
 let currentMode = "default";
 let model = "gemini-4-neon";
+let level = "high";
 const modeIds = ["default", "accept-edits", "auto", "plan"];
 const choices = (values) => values.map((value) => ({ value, name: value }));
 const configOptions = () => [
   { id: "model", name: "Model", category: "model", type: "select", currentValue: model, options: choices(["gemini-4-neon", "gemini-4-carbon"]) },
-  { id: "thought_level", name: "Thinking Level", category: "thought_level", type: "select", currentValue: "high", options: choices(["low", "high"]) },
+  { id: "thought_level", name: "Thinking Level", category: "thought_level", type: "select", currentValue: level, options: choices(["low", "high"]) },
   { id: "mode", name: "Mode", category: "mode", type: "select", currentValue: currentMode, options: choices(modeIds) }
 ];
 function send(message) { process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`); }
@@ -28,7 +29,12 @@ function handle(message) {
       return send({ id, result: { sessionId: params.sessionId, configOptions: configOptions().map(item =>
         item.id === "mode" ? { ...item, id: "permission-policy" } : item) } });
     }
-    return send({ id, result: { sessionId: params.sessionId ?? "agy-session", configOptions: configOptions(),
+    // "plan-modes-only" has no mode selector; "plan-empty-modes" sends the selector and an empty legacy list.
+    if (params.sessionId === "plan-empty-modes") {
+      return send({ id, result: { configOptions: configOptions(), modes: { currentModeId: "", availableModes: [] } } });
+    }
+    return send({ id, result: { sessionId: params.sessionId ?? "agy-session",
+      configOptions: configOptions().filter((item) => params.sessionId !== "plan-modes-only" || item.id !== "mode"),
       modes: { currentModeId: currentMode, availableModes: modeIds.map((mode) => ({ id: mode, name: mode })) } } });
   }
   if (method === "session/set_mode") {
@@ -37,12 +43,23 @@ function handle(message) {
     currentMode = params.modeId;
     setTimeout(() => {
       update(params.sessionId, { sessionUpdate: "current_mode_update", currentModeId: currentMode });
+      if (params.sessionId === "plan-modes-only") return;
       update(params.sessionId, { sessionUpdate: "config_option_update", configOptions: configOptions() });
     }, 50);
     return;
   }
   if (method === "session/set_config_option") {
-    if (params.configId === "permission-policy") {
+    if (params.sessionId === "late-model") { // answers with the old value and confirms afterwards
+      send({ id, result: { configOptions: configOptions() } });
+      model = params.value;
+      setTimeout(() => update(params.sessionId, { sessionUpdate: "config_option_update", configOptions: configOptions() }), 50);
+      return;
+    }
+    if (params.configId === "thought_level") {
+      level = params.value;
+    } else if (params.configId === "mode") {
+      currentMode = params.value;
+    } else if (params.configId === "permission-policy") {
       if (params.sessionId !== "plan-config-unconfirmed") currentMode = params.value;
     } else {
       model = params.value;
@@ -53,7 +70,11 @@ function handle(message) {
   }
   if (method === "session/close") return send({ id, result: {} });
   if (method === "session/prompt") {
-    if (currentMode !== "default") return send({ id, error: { code: -32602, message: "Unsafe mode" } });
+    if (params.prompt[0].text === "SETTINGS") {
+      update(params.sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `${currentMode} ${model} ${level}` } });
+      return send({ id, result: { stopReason: "end_turn" } });
+    }
+    if (currentMode !== "default" && params.prompt[0].text !== "RESTRICTED_EDIT") return send({ id, error: { code: -32602, message: "Unsafe mode" } });
     const text = params.prompt[0].text;
     if (text === "HANG") return;
     if (text === "EXIT") process.exit(4);

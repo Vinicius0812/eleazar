@@ -42,4 +42,6 @@ Estas observações antecedem a integração do grupo ACP. A disponibilidade atu
 | Codex 0.155.1 | No teste sintético anterior, somente leitura não removeu todas as ferramentas; mesmo sem ambiente de execução, restaram recursos de skills. | Não habilitar. |
 | Antigravity 1.5.9 | A ajuda do ACP oferece sandbox de terminal e processo por sessão, mas não anuncia opção para desabilitar todas as ferramentas. | Não habilitar. |
 
+A leitura do código da ponte `codex-acp` 2.6.0 confirmou que nenhum dos modos oferecidos remove as ferramentas. O bloqueio do Codex e do Antigravity permanece; veja [o que falta para liberar](validacao-provedores.md#o-que-continua-bloqueado).
+
 A demonstração local continua simulada. O experimento opcional por API continua separado e desligado por padrão.
