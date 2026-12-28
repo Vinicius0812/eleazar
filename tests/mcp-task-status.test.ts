@@ -16,6 +16,8 @@ const cli = compiled
   ? [resolve("dist/src/mcp/cli.js")]
   : ["--import", "tsx", resolve("src/mcp/cli.ts")];
 const name = "eleazar_task_status";
+/** Upper bound for a cold Node + tsx start on a loaded machine. A server that crashes closes the pipe and fails at once. */
+const startupTimeoutMs = 30_000;
 let root: string;
 let store: SqliteControlRoomStore | undefined;
 const clients: Client[] = [];
@@ -26,7 +28,8 @@ afterEach(async () => {
   finally {
     store?.close();
     store = undefined;
-    rmSync(root, { recursive: true, force: true });
+    // Windows may hold the database for a moment after the server process ended.
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -54,11 +57,12 @@ async function connect(projectId: string, taskId: string) {
     stderr: "pipe"
   });
   clients.push(client);
-  await client.connect(transport, { timeout: 3000 });
+  // The answer to `initialize` is the server's readiness signal.
+  await client.connect(transport, { timeout: startupTimeoutMs });
   return client;
 }
 
-describe("task status MCP over stdio", () => {
+describe("task status MCP over stdio", { timeout: startupTimeoutMs + 15_000 }, () => {
   it("lists only the read-only tool and reads the selected task live without returning private data", async () => {
     const { task, service } = fixture();
     const client = await connect(task.projectId, task.id);
@@ -117,7 +121,7 @@ describe("task status MCP over stdio", () => {
 
   it("fails closed for missing or invalid operator scope without polluting stdout", () => {
     const result = spawnSync(process.execPath, [...cli, "--task-id", "not-an-id"], {
-      encoding: "utf8", timeout: 5000
+      encoding: "utf8", timeout: startupTimeoutMs
     });
     expect(result.status).toBe(1);
     expect(result.stdout).toBe("");

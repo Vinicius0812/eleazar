@@ -86,6 +86,12 @@ describe("provider result persistence", () => {
     expect(failed.execution.summary).toHaveLength(maxSummaryLength);
   });
 
+  it("keeps a successful result and its tokens when the agent left a warning, and logs the warning", async () => {
+    const { execution, logs } = await finishWith({ status: "success", response: "pronto", usage: { total: 42 }, warnings: ["O processo pode continuar aberto."] });
+    expect(execution).toMatchObject({ status: "completed", output: "pronto", usage: { total: 42 } });
+    expect(logs.at(-1)).toMatchObject({ level: "info", message: expect.stringContaining("[aviso] O processo pode continuar aberto.") });
+  });
+
   it("falls back without inventing a cause when there is no response or no error detail", async () => {
     const empty = await finishWith({ status: "success", response: "   " });
     expect(empty.execution.output).toBe("Execucao concluida sem resposta textual.");

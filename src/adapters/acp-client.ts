@@ -135,6 +135,7 @@ export class AcpClient {
     const response = new ResponseText();
     let modeOptions: acp.SessionConfigOption[] | undefined;
     const turn: TurnState = { active: false };
+    const warnings: string[] = [];
     const configured = turnLimits();
     const limits: ConnectionLimits = { totalMs: request.timeoutMs ?? configured.totalMs, idleMs: request.idleTimeoutMs ?? configured.idleMs };
     try {
@@ -209,14 +210,15 @@ export class AcpClient {
         }
         request.onUpdate?.({ sessionId: notification.sessionId, kind: notification.update.sessionUpdate,
           payload: notification.update as unknown as Record<string, unknown> });
-      }, turn);
+      }, turn, warnings);
       return { provider: this.provider, status: result.stopReason === "end_turn" ? "success" : "error", response: response.text,
         durationMs: Date.now() - startedAt, ...(sessionId ? { sessionId } : {}),
         ...(result.usage ? { usage: result.usage } : {}),
+        ...(warnings.length ? { warnings } : {}),
         ...(result.stopReason === "end_turn" ? {} : { error: `Turno ACP encerrado: ${result.stopReason}` }) };
     } catch (error) {
       return { provider: this.provider, status: "error", response: response.text, durationMs: Date.now() - startedAt,
-        ...(sessionId ? { sessionId } : {}), error: error instanceof Error ? error.message : String(error) };
+        ...(sessionId ? { sessionId } : {}), ...(warnings.length ? { warnings } : {}), error: error instanceof Error ? error.message : String(error) };
     }
   }
 
@@ -225,7 +227,8 @@ export class AcpClient {
     { totalMs, idleMs }: ConnectionLimits,
     operation: (agent: acp.ClientContext, state: Omit<AcpSessionInfo, "sessionId" | "configOptions" | "modes" | "meta">, setActiveSession: (id: string) => void) => Promise<T>,
     onUpdate?: (notification: acp.SessionNotification) => void,
-    turn: TurnState = { active: false }
+    turn: TurnState = { active: false },
+    warnings: string[] = []
   ): Promise<T> {
     // Activity watchdog: any message from the agent counts. A permission waiting for the operator, or a tool
     // call still running (a long build or test command reports nothing until it ends), pauses it.
@@ -422,11 +425,18 @@ export class AcpClient {
       if (watchdog) clearInterval(watchdog);
       if (abortListener) request.signal?.removeEventListener("abort", abortListener);
       // The ACP bridge may spawn a native CLI; it was spawned detached (POSIX), so its group is ours.
-      await terminateProcessTree(child, { groupIsolated: process.platform !== "win32" });
-      connection.close();
-      child.stdin.end();
-      child.stdout.destroy();
-      child.stderr.destroy();
+      // The turn is already decided here, so a process that resists is reported and never replaces its result. It
+      // stays in `agentProcesses` until it exits, and the host tries again to end it on shutdown.
+      try { await terminateProcessTree(child, { groupIsolated: process.platform !== "win32" }); }
+      catch (error) {
+        const warning = `O processo do agente ${this.provider} pode continuar aberto: ${error instanceof Error ? error.message : String(error)}`;
+        warnings.push(warning);
+        console.warn(warning);
+      }
+      // Each channel closes even if another one fails.
+      for (const close of [() => connection.close(), () => child.stdin.end(), () => child.stdout.destroy(), () => child.stderr.destroy()]) {
+        try { close(); } catch { /* already closed */ }
+      }
     }
   }
 }

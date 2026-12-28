@@ -11,7 +11,9 @@ import { CodexAcpClient } from "../src/adapters/codex-acp.js";
 // Test seam: before the real process termination, optionally wait (bounded) for a report file that the fixture
 // writes after it receives the client's response to a permission request. That proves the late traffic was
 // processed and which outcome was sent; the real termination still runs afterwards, so nothing is left behind.
-const cleanup = vi.hoisted(() => ({ waitForReport: "", entered: undefined as (() => void) | undefined }));
+const cleanup = vi.hoisted(() => ({ waitForReport: "", entered: undefined as (() => void) | undefined,
+  /** Reports that the process did not end, although the real termination ran and nothing is left behind. */
+  failure: "", child: undefined as import("node:child_process").ChildProcess | undefined }));
 vi.mock("../src/adapters/process-tree.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../src/adapters/process-tree.js")>();
   const { existsSync } = await import("node:fs");
@@ -20,7 +22,8 @@ vi.mock("../src/adapters/process-tree.js", async (importOriginal) => {
     for (let waited = 0; cleanup.waitForReport && !existsSync(cleanup.waitForReport) && waited < 3_000; waited += 10) {
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
-    return actual.terminateProcessTree(...args);
+    await actual.terminateProcessTree(...args);
+    if (cleanup.failure) { cleanup.child = args[0]; throw new Error(cleanup.failure); }
   } };
 });
 
@@ -61,6 +64,27 @@ describe("Codex ACP stdio", () => {
     expect(result).toMatchObject({ status: "success", response: "parte 1 parte 2 permitiu", sessionId: "anterior" });
     expect(updates).toEqual(expect.arrayContaining(["session_ready", "agent_message_chunk", "tool_call", "tool_call_update"]));
     expect(onPermission).toHaveBeenCalledWith(expect.objectContaining({ toolCallId: "tool-1", sessionId: "anterior" }));
+  });
+
+  it("preserva resposta e tokens, avisa e fecha os canais quando a limpeza do processo falha", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    cleanup.failure = "O processo filho PID 1 nao encerrou em 3000 ms.";
+    try {
+      const result = await client().run({ cwd: process.cwd(), prompt: "USAGE", onPermission: async () => "allow" });
+      expect(result).toMatchObject({ status: "success", response: "parte 1 parte 2 permitiu", usage: { input: 30, output: 12, total: 42 },
+        warnings: [expect.stringContaining("nao encerrou")] });
+      expect(result.error).toBeUndefined();
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("nao encerrou"));
+      const { stdin, stdout, stderr } = cleanup.child!;
+      expect([stdin!.writableEnded || stdin!.destroyed, stdout!.destroyed, stderr!.destroyed]).toEqual([true, true, true]);
+      // A failed turn keeps its own reason too.
+      const failed = await client().run({ cwd: process.cwd(), prompt: "Fazer", model: "inventado" });
+      expect(failed).toMatchObject({ status: "error", error: expect.stringContaining("nao anunciado"), warnings: [expect.any(String)] });
+    } finally {
+      cleanup.failure = ""; cleanup.child = undefined;
+      warn.mockRestore();
+    }
+    expect(await client().run({ cwd: process.cwd(), prompt: "Fazer" })).not.toHaveProperty("warnings");
   });
 
   it("nao atribui ao novo turno o historico reemitido por session/load", async () => {

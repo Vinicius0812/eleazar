@@ -8,7 +8,8 @@ import { turnAutonomy } from "../core/autonomy.js";
 import type { Orchestrator, OrchestratorRun } from "../core/orchestrator.js";
 import type { ProviderRegistry } from "../core/provider-registry.js";
 import { resolvePurpose, validatePurposeChoice } from "../core/purpose-defaults.js";
-import { ControlRoomService } from "../core/control-room-service.js";
+import { ControlRoomService, UnrecordedFailure } from "../core/control-room-service.js";
+import { describeError, PendingWrites } from "../core/pending-writes.js";
 import { defaultProviderExecutionLimit, type ControlRoomTask, type DelegationCandidate, type ExecutionLimits, type LocalProjectDirectory, type NewTask, type TaskImageInput } from "../core/control-room.js";
 import type { AgentImage } from "../core/conversation-attachments.js";
 
@@ -32,7 +33,7 @@ export interface CreateAndStartResult {
   /** Why the execution did not start; the task was created and stays in the queue. */
   executionError?: string;
 }
-import { GitChangeCollector } from "./git-change-collector.js";
+import { GitChangeCollector, type GitChangeSnapshot } from "./git-change-collector.js";
 import { buildResumeMessage } from "../core/resume-context.js";
 import { SkillCatalog } from "../core/skill-catalog.js";
 import type { WriteScope } from "../core/write-scope.js";
@@ -74,6 +75,9 @@ export interface CoordinatedOutcome {
   occupied?: true;
 }
 interface CoordinatedEntry { turn: CoordinatedTurn; end(): void; result: AgentRunResult | null }
+type Collected = Awaited<ReturnType<GitChangeSnapshot["collect"]>>;
+/** Updates that only show the progress of a turn. */
+const progressUpdates: ReadonlySet<string> = new Set(["agent_message_chunk", "user_message_chunk", "agent_thought_chunk", "plan", "tool_call", "tool_call_update", "usage_update"]);
 
 /** Minimal boundary for the live provider runner; tests can use a deterministic substitute. */
 export interface ControlRoomTaskRunner {
@@ -91,6 +95,9 @@ export class ControlRoomTaskExecutor {
     reject: (error: Error) => void;
   }>();
   private directoryRetry?: ReturnType<typeof setTimeout>;
+  private drainFailing = false;
+  /** Outcomes of finished turns that the database has not accepted yet. */
+  private readonly unsaved = new PendingWrites();
   private readonly active = new Map<string, AbortController>();
   /** Write subtasks of a coordination, by task id, while their run is in progress. */
   private readonly coordinated = new Map<string, CoordinatedEntry>();
@@ -116,14 +123,17 @@ export class ControlRoomTaskExecutor {
   async closeAll(reason: string): Promise<void> {
     this.closing = true;
     clearTimeout(this.directoryRetry);
+    this.unsaved.flush(); // a turn that already ended keeps its own outcome instead of the interruption
+    let failure: unknown;
     try { this.service.interruptExecutions(reason); }
-    finally {
-      for (const [executionId, controller] of [...this.active]) {
-        controller.abort();
-        this.releasePermissions(executionId);
-      }
+    catch (error) { failure = error; }
+    for (const [executionId, controller] of [...this.active]) {
+      controller.abort();
+      this.releasePermissions(executionId);
     }
     while (this.work.size) await Promise.all([...this.work]);
+    this.unsaved.close();
+    if (failure) throw failure;
   }
 
   private assertOpen(): void {
@@ -199,27 +209,63 @@ export class ControlRoomTaskExecutor {
     this.drain();
   }
 
+  /**
+   * Admits, from the oldest to the newest, every waiting task that can run now. One that cannot is passed over but
+   * keeps its place: nothing newer takes its folder, and it is the first considered when its provider or folder frees up.
+   * It never throws, because it also runs from timers and at the end of a turn.
+   */
   private drain(): void {
     clearTimeout(this.directoryRetry);
     if (this.closing || !this.queue.size) return;
-    const limits = this.executionLimits();
-    for (const [id, entry] of this.queue) {
-      if (!this.hasSlot(entry.provider, limits)) return;
-      if (this.runner.router.quotaExhausted?.(entry.provider)) {
+    let retry = false;
+    try {
+      const limits = this.executionLimits();
+      const passedOver: ControlRoomTask[] = [];
+      for (const [id, entry] of [...this.queue]) {
+        if ([...this.slots.values()].reduce((sum, count) => sum + count, 0) >= limits.global) break;
+        if (!this.hasSlot(entry.provider, limits) || passedOver.some((older) => this.disputesFolder(entry.task, older))) {
+          passedOver.push(entry.task);
+          continue;
+        }
+        if (this.runner.router.quotaExhausted?.(entry.provider)) {
+          this.queue.delete(id);
+          entry.reject(conflict(this.quotaMessage(entry.provider)));
+          continue;
+        }
+        if (!this.service.store.admitDispatch(entry.task.id, entry.task.dispatchLease!)) {
+          // A direct folder can also be held by a publication outside the executor, which announces nothing.
+          retry = true;
+          passedOver.push(entry.task);
+          continue;
+        }
         this.queue.delete(id);
-        entry.reject(conflict(this.quotaMessage(entry.provider)));
-        continue;
+        this.occupy(entry.provider);
+        entry.admit();
       }
-      if (!this.service.store.admitDispatch(entry.task.id, entry.task.dispatchLease!)) {
-        // A direct folder can also be held by a publication outside the executor.
-        this.directoryRetry = setTimeout(() => this.drain(), 500);
-        this.directoryRetry.unref();
-        return;
-      }
-      this.queue.delete(id);
-      this.occupy(entry.provider);
-      entry.admit();
+      this.drainFailing = false;
+    } catch (error) {
+      retry = true;
+      if (!this.drainFailing) console.error("Falha ao avancar a fila de execucoes; nova tentativa em instantes:", describeError(error));
+      this.drainFailing = true;
     }
+    if (retry) {
+      this.directoryRetry = setTimeout(() => this.drain(), 500);
+      this.directoryRetry.unref();
+    }
+  }
+
+  /** Tasks in worktrees never dispute a folder. */
+  private disputesFolder(task: ControlRoomTask, other: ControlRoomTask): boolean {
+    return !task.usesWorktree && !other.usesWorktree && this.service.store.sharesDirectories(task.id, other.id);
+  }
+
+  /** A new task waits when it has no slot or when a direct folder it needs is wanted by an older waiting task. */
+  private mustWait(task: ControlRoomTask, provider: ProviderName, isolates: boolean): boolean {
+    if (!this.hasSlot(provider)) return true;
+    if (isolates || !this.queue.size) return false;
+    const direct = { ...task, usesWorktree: false };
+    return [...this.queue.values()].some((entry) => this.disputesFolder(direct, entry.task)) ||
+      this.service.store.hasActiveDispatchForDirectories(task.directoryIds, task.id);
   }
 
   private quotaMessage(provider: ProviderName): string {
@@ -505,7 +551,7 @@ export class ControlRoomTaskExecutor {
     checkPolicy();
     this.assertOpen();
     if (this.runner.router.quotaExhausted?.(provider)) throw conflict(this.quotaMessage(provider));
-    const queued = this.queue.size > 0 || !this.hasSlot(provider);
+    const queued = this.mustWait(task, provider, isolates);
     let occupied = !queued;
     if (occupied) this.occupy(provider);
     let waiting: ControlRoomTask | undefined;
@@ -526,9 +572,17 @@ export class ControlRoomTaskExecutor {
         }
       }, { once: true });
     }) : undefined);
-    const launch = preparation.then((dispatched) =>
-      this.launch(dispatched, task, provider, directory, request, briefing, isAcp, editPolicy, imageInput, model, sessionId, followUp)
-    ).catch((error: unknown) => {
+    const launch = preparation.then((dispatched) => {
+      try { return this.launch(dispatched, task, provider, directory, request, briefing, isAcp, editPolicy, imageInput, model, sessionId, followUp); }
+      catch (error) {
+        // Already recorded as running, but no agent started: without this it would stay so until the next restart.
+        if (dispatched.status === "running" && dispatched.dispatchLease) {
+          this.record(dispatched, { provider, status: "error", response: "", durationMs: 0, error: describeError(error) });
+        }
+        throw error;
+      }
+    }).catch((error: unknown) => {
+      if (error instanceof UnrecordedFailure) this.unsaved.record(`execucao ${error.executionId}`, [error.retry]);
       if (occupied) this.releaseSlot(provider);
       throw error;
     });
@@ -536,6 +590,7 @@ export class ControlRoomTaskExecutor {
     if (waiting) {
       // Dispatch records preparation failures before this background promise settles.
       void launch.catch(() => coordinated?.end());
+      this.drain(); // it may wait only for a folder, and nothing else would announce that it is free
       return waiting;
     }
     return launch;
@@ -561,10 +616,10 @@ export class ControlRoomTaskExecutor {
     const execution = this.service.store.listExecutions(task.id).find((item) => item.leaseId === dispatched.dispatchLease);
     if (!execution) throw new Error("Execucao reservada nao encontrada.");
     const controller = new AbortController();
-    this.active.set(execution.id, controller);
     const coordinated = this.coordinated.get(task.id);
     coordinated?.turn.started(execution.id, () => controller.abort());
     this.service.setExecutionMetadata(execution.id, dispatched.dispatchLease, isAcp ? "acp" : "legacy", model ?? null, sessionId);
+    let progressLost = false;
     const runRequest: AgentRunRequest = { ...workingRequest, signal: controller.signal,
       editPolicy,
       ...(imageInput && (!sessionId || task.status === "failed") ? { images: imageInput.images } : {}),
@@ -574,7 +629,13 @@ export class ControlRoomTaskExecutor {
         ...(coordinated ? { guardWrite: (write, stage) => coordinated.turn.guard(write, stage) } : {}),
         onUpdate: (update) => {
           coordinated?.turn.update(update);
-          this.service.recordAgentUpdate(execution.id, dispatched.dispatchLease!, update);
+          try { this.service.recordAgentUpdate(execution.id, dispatched.dispatchLease!, update); }
+          catch (error) {
+            // Progress can be lost, since the final result carries the text. The audit of an approval cannot.
+            if (!progressUpdates.has(update.kind)) throw error;
+            if (!progressLost) console.error(`Falha ao gravar o andamento da execucao ${execution.id}:`, describeError(error));
+            progressLost = true;
+          }
         },
         onPermission: async (permissionRequest) => {
           const permission = this.service.requestAgentPermission(execution.id, dispatched.dispatchLease!, permissionRequest);
@@ -585,11 +646,15 @@ export class ControlRoomTaskExecutor {
       sessionId: sessionId ?? "", kind: "edit_policy", payload: { mode: editPolicy, roots: directories.map((item) => canonicalRoot(item.path)), scopeExpansion: false,
         ...(request.autonomy ? { autonomy: request.autonomy } : {}) }
     });
+    // Nothing below can throw: from here on the turn always ends through `runAndPersist`.
+    this.active.set(execution.id, controller);
     if (coordinated) this.service.store.holdWriteScope(task.id);
-    const run = this.runAndPersist(dispatched, runRequest, provider, directories, execution.id, followUp).finally(() => {
-      if (coordinated) { this.service.store.releaseWriteScope(task.id); coordinated.end(); }
-      this.releaseSlot(provider);
-    });
+    const run = this.runAndPersist(dispatched, runRequest, provider, directories, execution.id, followUp)
+      .catch((error: unknown) => console.error(`Falha ao encerrar a execucao ${execution.id}:`, describeError(error)))
+      .finally(() => {
+        if (coordinated) { this.service.store.releaseWriteScope(task.id); coordinated.end(); }
+        this.releaseSlot(provider);
+      });
     this.track(run);
     return dispatched;
   }
@@ -597,13 +662,15 @@ export class ControlRoomTaskExecutor {
   private async runAndPersist(task: ControlRoomTask, request: AgentRunRequest, selectedProvider: ProviderName, directories: LocalProjectDirectory[] | null, executionId: string, followUp?: string): Promise<void> {
     const startedAt = Date.now();
     const coordinated = this.coordinated.get(task.id);
-    const execution = this.service.store.listExecutions(task.id).find((item) => item.leaseId === task.dispatchLease);
     let snapshot: Awaited<ReturnType<GitChangeCollector["capture"]>> | null = null;
-    const collect = () => {
+    const collect = async (): Promise<Collected> => {
       // An interrupted turn no longer owns its record, and reading Git would only delay the shutdown.
       if (!snapshot || this.closing) return { files: [], warnings: [] };
-      return execution ? snapshot.collect(execution.id) : { files: [], warnings: ["Execucao nao encontrada para registrar os arquivos afetados."] };
+      try { return await snapshot.collect(executionId); }
+      catch (error) { return { files: [], warnings: [`Nao foi possivel coletar os arquivos afetados: ${describeError(error)}`] }; }
     };
+    // Running and recording are separate steps: a failure to record never turns a finished turn into a failed one.
+    let result: AgentRunResult;
     try {
       request.assertCurrentPolicy?.();
       if (request.autonomy?.paths.length && directories) assertSeparateRoots(directories);
@@ -652,26 +719,38 @@ export class ControlRoomTaskExecutor {
       const outcome = await this.runner.run(request, selectedProvider);
       try { request.assertAreaScope?.(); } catch (error) { snapshot = null; throw error; }
       const problem = coordinated?.turn.finish();
-      const result: AgentRunResult = problem ? { ...outcome.result, status: "error", error: problem } : outcome.result;
-      if (coordinated) coordinated.result = result;
-      const collected = await collect();
-      this.service.finishProviderRun(task.id, task.dispatchLease!, result, collected.files, collected.warnings);
+      result = problem ? { ...outcome.result, status: "error", error: problem } : outcome.result;
     } catch (error) {
-      const detail = coordinated?.turn.finish() ?? (error instanceof Error ? error.message : String(error));
-      const failed: AgentRunResult = {
+      let detail: string | null | undefined;
+      try { detail = coordinated?.turn.finish(); } catch { /* the first error is the one that ended the turn */ }
+      result = {
         provider: selectedProvider,
         status: "error",
         response: "",
-        error: detail,
+        error: detail ?? describeError(error),
         durationMs: Date.now() - startedAt
       };
-      if (coordinated) coordinated.result ??= failed;
-      const collected = await collect();
-      this.service.finishProviderRun(task.id, task.dispatchLease!, failed, collected.files, collected.warnings);
-    } finally {
-      this.active.delete(executionId);
-      this.releasePermissions(executionId);
     }
+    if (coordinated) coordinated.result = result;
+    const collected = await collect();
+    this.record(task, result, collected);
+    this.active.delete(executionId);
+    this.releasePermissions(executionId);
+  }
+
+  /** Records how a turn ended. Never throws: what the database refuses is simplified, reported and tried again later. */
+  private record(task: ControlRoomTask, result: AgentRunResult, { files, warnings }: Collected = { files: [], warnings: [] }): void {
+    const save = (value: AgentRunResult, savedFiles: Collected["files"], savedWarnings: string[]) => {
+      if (this.service.getTask(task.id)) this.service.finishProviderRun(task.id, task.dispatchLease!, value, savedFiles, savedWarnings);
+    };
+    const complete = () => save(result, files, warnings);
+    this.unsaved.record(`tarefa ${task.id}, reserva ${task.dispatchLease}`, [
+      complete,
+      complete,
+      (problem) => save(result, [], [...warnings, `Os arquivos afetados nao puderam ser gravados: ${describeError(problem)}`]),
+      (problem) => save({ provider: result.provider, status: "error", response: "", durationMs: result.durationMs, ...(result.usage ? { usage: result.usage } : {}),
+        error: `O agente terminou, mas o resultado nao pode ser gravado: ${describeError(problem)}` }, [], warnings)
+    ]);
   }
 
   private usesAcp(provider: ProviderName): boolean {

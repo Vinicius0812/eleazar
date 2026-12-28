@@ -533,6 +533,8 @@ export interface ControlRoomStore extends ProjectMemoryStore, UsageHistoryStore,
   /** True when a task scope, worktree or recorded file still points at the directory. */
   isDirectoryInUse(directoryId: string): boolean;
   hasActiveDispatchForDirectories(directoryIds: readonly string[], excludingTaskId?: string): boolean;
+  /** True when two direct tasks could not run at the same time, because they work in the same folders or files. */
+  sharesDirectories(taskId: string, otherTaskId: string): boolean;
   /** Declares the approved paths of a coordinated task. Two of them share a folder only when their scopes are independent. */
   reserveWriteScope(taskId: string, scope: import("./write-scope.js").WriteScope): void;
   /** From here until release the folder counts as busy, even if the task was cancelled and its process is still ending. */
@@ -576,8 +578,8 @@ export interface ControlRoomStore extends ProjectMemoryStore, UsageHistoryStore,
   /** Closes every active or waiting execution as interrupted. `actor` tells a startup recovery from a host shutdown. */
   recoverInterruptedExecutions(reason: string, actor?: "startup" | "shutdown"): number;
   listTaskWorktrees(taskId: string): TaskWorktree[];
-  /** Forgets the checkouts. What `listTaskIsolations` returns stays, so a later turn never falls back to the user's folder. */
-  deleteTaskWorktrees(taskId: string): void;
+  /** Forgets one removed checkout. What `listTaskIsolations` returns stays, so a later turn never falls back to the user's folder. */
+  deleteTaskWorktree(taskId: string, directoryId: string): void;
   /** Branch and original base of every checkout the task ever had, kept after its worktrees are removed. */
   listTaskIsolations(taskId: string): TaskWorktree[];
   upsertTaskPullRequest(pullRequest: TaskPullRequest): void;

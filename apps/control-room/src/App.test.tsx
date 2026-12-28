@@ -1292,6 +1292,44 @@ describe("Task workspace", () => {
     expect(screen.getByRole("button", { name: "Executar tarefa" })).toBeInTheDocument();
   });
 
+  it("keeps polling while a permission waits, so a turn that ends by itself leaves the board", async () => {
+    window.location.hash = "#/tasks/task-1";
+    vi.useFakeTimers();
+    try {
+      const controlled = client();
+      const initial = await controlled.getSnapshot();
+      const task = initial.tasks[0]!;
+      const run = initial.runs[0]!;
+      const getSnapshot = vi.spyOn(controlled, "getSnapshot")
+        .mockResolvedValueOnce({ ...initial, tasks: [{ ...task, status: "waiting_approval", dispatchLease: "lease-1" }], runs: [{ ...run, status: "running", finishedAt: null }] })
+        .mockResolvedValue({ ...initial, tasks: [{ ...task, status: "failed", dispatchLease: null }], runs: [{ ...run, status: "failed", summary: "Tempo esgotado" }] });
+      // The session stream says nothing, so only the board's own polling can bring the new state.
+      vi.spyOn(controlled, "streamExecutionEvents").mockImplementation(() => new Promise(() => undefined));
+      await act(async () => render(<App client={controlled} />));
+      expect(getSnapshot).toHaveBeenCalledTimes(1);
+      const waiting = screen.getByRole("status", { name: "Status da tarefa" }).textContent;
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+      expect(getSnapshot).toHaveBeenCalledTimes(2);
+      expect(screen.getByRole("status", { name: "Status da tarefa" }).textContent).not.toBe(waiting);
+      await act(async () => { await vi.advanceTimersByTimeAsync(6_000); });
+      expect(getSnapshot).toHaveBeenCalledTimes(2);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("does not poll for a scope approval, which only the operator can end", async () => {
+    window.location.hash = "#/tasks/task-1";
+    vi.useFakeTimers();
+    try {
+      const controlled = client();
+      const initial = await controlled.getSnapshot();
+      const getSnapshot = vi.spyOn(controlled, "getSnapshot")
+        .mockResolvedValue({ ...initial, tasks: [{ ...initial.tasks[0]!, status: "waiting_approval", dispatchLease: null }], runs: [] });
+      await act(async () => render(<App client={controlled} />));
+      await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+      expect(getSnapshot).toHaveBeenCalledTimes(1);
+    } finally { vi.useRealTimers(); }
+  });
+
   it("stops polling at completion, keeps previous executions accessible and renders agent content safely", async () => {
     window.location.hash = "#/tasks/task-1/conversation";
     vi.useFakeTimers();

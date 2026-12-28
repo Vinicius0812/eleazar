@@ -86,7 +86,10 @@ const host = new HostMaintenance({
 const server = createControlRoomServer(service, executor, providers, actions, pullRequests, new TaskFileExplorer(service), terminals,
   new CommitSuggestionService(store, publisher, orchestrator), conversations, host, coordinations);
 if (Number.isFinite(pollSeconds) && pollSeconds > 0) {
-  setInterval(() => { void host.request(() => pullRequests.refreshAll()).catch(() => undefined); }, Math.max(pollSeconds, 15) * 1_000).unref();
+  // Not a request: a slow GitHub answer must not refuse a backup or a restart. The pass stops when one begins.
+  setInterval(() => {
+    if (!host.inMaintenance) void pullRequests.refreshAll(() => !host.inMaintenance).catch(() => undefined);
+  }, Math.max(pollSeconds, 15) * 1_000).unref();
 }
 if (automaticBackupHours > 0) {
   setInterval(() => {

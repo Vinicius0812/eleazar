@@ -1,9 +1,14 @@
+import { existsSync } from "node:fs";
+
 import type { PullRequestInspector, PullRequestState } from "../core/control-room.js";
+import { ForgeUnavailableError } from "../core/pull-requests.js";
 import { withoutCredentials, type CommandRunner } from "./git-publisher.js";
 import { runProcess } from "./process-runner.js";
 
 const fields = "number,url,title,state,isDraft,reviewDecision,mergeable,statusCheckRollup";
 const maxFailingNames = 5;
+/** Exit code `gh` reserves for "authentication required" (`gh help exit-codes`). Its text is not used, because an unknown remote also suggests a login. */
+const notSignedIn = 4;
 
 /** Reads pull requests through the user's authenticated GitHub CLI. It never writes to GitHub. */
 export class GhPullRequestInspector implements PullRequestInspector {
@@ -12,7 +17,17 @@ export class GhPullRequestInspector implements PullRequestInspector {
   async find(path: string, branch: string): Promise<PullRequestState | null> {
     let result: Awaited<ReturnType<CommandRunner>>;
     try { result = await this.run("gh", ["pr", "view", branch, "--json", fields], path, 30_000); }
-    catch { throw new Error("GitHub CLI (gh) nao encontrado. Instale e autentique o gh para acompanhar pull requests."); }
+    catch (error) {
+      if (!existsSync(path)) throw new Error("A pasta do repositorio nao foi encontrada.");
+      // Node also answers ENOENT for a missing folder, ruled out above.
+      const code = error instanceof Error ? (error as NodeJS.ErrnoException).code : undefined;
+      if (code === "ENOENT") throw new ForgeUnavailableError("GitHub CLI (gh) nao encontrado. Instale e autentique o gh para acompanhar pull requests.");
+      if (code === "EACCES" || code === "EPERM") throw new ForgeUnavailableError("O sistema nao permitiu executar o GitHub CLI (gh).");
+      throw new Error(`Nao foi possivel consultar o pull request: ${withoutCredentials(error instanceof Error ? error.message : String(error))}`);
+    }
+    if (result.exitCode === notSignedIn && !result.timedOut) {
+      throw new ForgeUnavailableError("O GitHub CLI (gh) esta sem login. Execute gh auth login para acompanhar pull requests.");
+    }
     if (result.timedOut) throw new Error("A consulta ao GitHub excedeu o tempo limite.");
     if (result.exitCode !== 0) {
       if (/no pull requests? found/i.test(result.stderr)) return null;

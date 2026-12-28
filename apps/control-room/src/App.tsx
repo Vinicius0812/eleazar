@@ -118,7 +118,7 @@ import type {
   Run,
   Task,
 } from "./services/contracts.js";
-import { priorityOrder } from "./services/contracts.js";
+import { isLiveExecution, priorityOrder } from "./services/contracts.js";
 import { failureHint, readableRunSummary } from "./services/run-messages.js";
 import { isolationLabel as isolationLabels, runStatusLabel as runStatuses, taskStatusLabel as statuses } from "./services/labels.js";
 const priorities = { critical: "Crítica", high: "Alta", normal: "Normal", low: "Baixa" };
@@ -428,7 +428,8 @@ export function App({ client }: { client: ControlRoomClient }) {
     void client.getSnapshot().then(setData).catch(() => undefined);
     if (executionRoute) void client.getExecutionDetail(executionRoute).then((detail) => setExecutionDetail((current) => current?.execution.id === detail.execution.id ? detail : current)).catch(() => undefined);
   }, [client, executionRoute]);
-  const hasLiveTask =data?.tasks.some((task) => task.status === "planning" || task.status === "running") ?? false;
+  // A task waiting for a permission still has a turn in progress, which can end without the operator.
+  const hasLiveTask = data?.tasks.some((task) => task.status === "planning" || task.status === "running" || data.runs.some((run) => isLiveExecution(task, run))) ?? false;
   // The host re-reads open pull requests on its own; a slower poll keeps the board in step with CI and reviews.
   const hasOpenPullRequest = data?.pullRequests?.some((item) => item.state === "open") ?? false;
   const pollMs = hasLiveTask ? 2_000 : 15_000;

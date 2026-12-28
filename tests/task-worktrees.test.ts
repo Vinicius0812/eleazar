@@ -1,16 +1,18 @@
-import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { existsSync, writeFileSync } from "node:fs";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import Database from "better-sqlite3";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFailed, vi } from "vitest";
 
 import { GitRepositoryPublisher, withoutCredentials } from "../src/adapters/git-publisher.js";
+import { runGit } from "../src/adapters/git-runner.js";
 import { runProcess } from "../src/adapters/process-runner.js";
 import type { AgentRunRequest, AgentRunResult, ProviderName, RouteDecision } from "../src/core/contracts.js";
 import type { TaskWorktree } from "../src/core/control-room.js";
 import type { ControlRoomService } from "../src/core/control-room-service.js";
+import { GitWorktreeProvisioner } from "../src/core/git-worktree-provisioner.js";
 import { OutboundActionService } from "../src/core/outbound-actions.js";
 import { createControlRoomServer } from "../src/control-room/local-api.js";
 import { createLocalControlRoomService } from "../src/control-room/local-service.js";
@@ -148,21 +150,31 @@ describe("tarefa isolada em worktree", () => {
     await writeFile(join(repository, "dados.txt"), "x\n");
     await git(repository, ["add", "."]);
     await git(repository, ["commit", "-m", "dados"]);
-    await git(repository, ["config", "filter.lento.smudge", "sleep 30"]);
+    // The marker stays outside the worktree; `exec` keeps the same process tree as a plain `sleep 30`.
+    const filterStarted = join(await temporary("eleazar-smudge-"), "iniciado");
+    await git(repository, ["config", "filter.lento.smudge", `echo pronto > '${filterStarted.replaceAll("\\", "/")}' && exec sleep 30`]);
     const project = service.registerProject({ name: "Repo", path: repository });
     const task = service.createTask({ projectId: project.id, title: "Cancelar", prompt: "Leia" });
     const executor = createExecutor(service, writingRunner("nota.txt"));
     const started = executor.start(task.id, "codex");
     started.catch(() => undefined);
     await vi.waitFor(async () => expect((await git(repository, ["worktree", "list", "--porcelain"])).match(/^worktree /gm)).toHaveLength(2), { timeout: 10_000 });
+    // Git registers the worktree before writing its files. Only when the filter of the last file runs are the others
+    // complete; a file cut in half is rightly kept for manual recovery, which is not what this test covers.
+    await vi.waitFor(() => expect(existsSync(filterStarted)).toBe(true), { timeout: 10_000 });
+    const executionId = store.listExecutions(task.id)[0]!.id;
     const before = Date.now();
-    executor.cancel(store.listExecutions(task.id)[0]!.id);
+    executor.cancel(executionId);
+    await started.catch(() => undefined);
+    // Why a folder was kept, if it was: the assertions below only show how many are left.
+    const reasons = store.listLogs(executionId).map(({ message }) => message);
+    onTestFailed(() => { if (reasons.length) console.error("Limpeza da worktree cancelada:", reasons.join("\n")); });
     await expect(started).rejects.toThrow("cancelada durante a preparacao");
     expect(Date.now() - before).toBeLessThan(15_000);
     expect(store.getTask(task.id)).toMatchObject({ status: "cancelled", dispatchLease: null });
     expect((await git(repository, ["worktree", "list", "--porcelain"])).match(/^worktree /gm)).toHaveLength(1);
     expect(await git(repository, ["branch", "--list", "eleazar/*"])).toBe("");
-  }, 40_000);
+  }, 60_000);
 
   it.runIf(process.platform === "win32")("cria e le arquivos cujo caminho passa do limite do Windows", async () => {
     const { service, store, repository } = await fixture();
@@ -215,7 +227,7 @@ describe("tarefa isolada em worktree", () => {
     const executor = createExecutor(service, runner);
     await expect(executor.continueTask(task.id, "cedo demais")).rejects.toThrow("depois que o turno anterior terminar");
     await executor.start(task.id, "codex");
-    await vi.waitFor(() => expect(store.getTask(task.id)?.status).toBe("completed"));
+    await vi.waitFor(() => expect(store.getTask(task.id)?.status).toBe("completed"), gitCompletionWait);
 
     const server = createControlRoomServer(service, executor);
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -228,7 +240,7 @@ describe("tarefa isolada em worktree", () => {
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
-  });
+  }, 30_000);
 
   it("remove a worktree limpa, mantem a branch e recusa quando ha trabalho sem commit", async () => {
     const { service, store, repository } = await fixture();
@@ -313,6 +325,250 @@ describe("tarefa isolada em worktree", () => {
     if (reason.includes("conteudo")) expect(await readFile(join(worktree.path, "do-usuario.txt"), "utf8")).toBe("manter\n");
     await untouched();
   }, 30_000);
+
+  /** A task over two repositories, API and Web, already approved. */
+  async function twoRepositories() {
+    const context = await fixture();
+    const second = (await fixture()).repository;
+    const project = context.service.registerProject({ name: "Composto", directories: [{ name: "API", path: context.repository }, { name: "Web", path: second }] });
+    const task = context.service.createTask({ projectId: project.id, title: "Duas pastas", prompt: "Crie nota.txt",
+      directoryIds: project.directories.map((item) => item.id), scopeConfirmed: true });
+    const dispatch = (fromStatus: "queued" | "failed" | "completed" = "queued") => context.service.dispatch(task.id,
+      { selectedProvider: "codex", reason: "teste", candidates: [], requestedActions: ["create_worktree"], fromStatus });
+    const finish = (lease: string) => context.service.finishProviderRun(task.id, lease, { provider: "codex", status: "success", response: "feito", durationMs: 1 });
+    const checkouts = async (repository: string) => (await git(repository, ["worktree", "list", "--porcelain"])).match(/^worktree /gm)!.length - 1;
+    const branches = async (repository: string) => (await git(repository, ["branch", "--list", "eleazar/*"])).trim();
+    return { ...context, second, project, task, dispatch, finish, checkouts, branches };
+  }
+
+  it("uma falha na segunda pasta desfaz a primeira, e a nova tentativa parte do HEAD atual", async () => {
+    const { store, repository, second, task, dispatch, checkouts, branches } = await twoRepositories();
+    await writeFile(join(second, ".gitattributes"), "*.txt filter=quebrado\n");
+    await writeFile(join(second, "dados.txt"), "x\n");
+    await git(second, ["add", "."]);
+    await git(second, ["commit", "-m", "dados"]);
+    await git(second, ["config", "filter.quebrado.smudge", "comando-que-nao-existe-eleazar"]);
+    await git(second, ["config", "filter.quebrado.required", "true"]);
+    await expect(dispatch()).resolves.toMatchObject({ status: "failed", dispatchLease: null });
+    expect(store.listTaskWorktrees(task.id)).toEqual([]);
+    for (const path of [repository, second]) {
+      expect(await checkouts(path)).toBe(0);
+      expect(await branches(path)).toBe("");
+    }
+
+    await git(second, ["config", "filter.quebrado.required", "false"]);
+    await git(second, ["config", "--unset", "filter.quebrado.smudge"]);
+    await git(repository, ["commit", "--allow-empty", "-m", "outro trabalho"]);
+    await expect(dispatch("failed")).resolves.toMatchObject({ status: "running" });
+    const heads = await Promise.all([repository, second].map(async (path) => (await git(path, ["rev-parse", "HEAD"])).trim()));
+    expect(store.listTaskWorktrees(task.id).map((item) => item.baseCommit)).toEqual(heads);
+  }, 30_000);
+
+  it("se o banco recusa o preparo, as pastas criadas são desfeitas", async () => {
+    const { store, repository, second, task, dispatch, checkouts, branches } = await twoRepositories();
+    vi.spyOn(store, "completeDispatchPreparation").mockImplementationOnce(() => { throw new Error("disco cheio"); });
+    await expect(dispatch()).resolves.toMatchObject({ status: "failed" });
+    expect(store.listExecutions(task.id)[0]?.summary).toBe("disco cheio");
+    for (const path of [repository, second]) {
+      expect(await checkouts(path)).toBe(0);
+      expect(await branches(path)).toBe("");
+    }
+  }, 30_000);
+
+  it("se outro programa escreveu na pasta antes da recusa do banco, ela é mantida e a execução avisa", async () => {
+    const { service, store, repository, second, task, dispatch, checkouts } = await twoRepositories();
+    let concurrent = "";
+    const writeThen = (finish: () => null) => vi.spyOn(store, "completeDispatchPreparation").mockImplementationOnce((_taskId, _leaseId, worktrees) => {
+      concurrent = join(worktrees![0]!.path, "do-usuario.txt");
+      writeFileSync(concurrent, "manter\n");
+      return finish();
+    });
+    writeThen(() => { throw new Error("disco cheio"); });
+    await expect(dispatch()).resolves.toMatchObject({ status: "failed" });
+    expect(store.listExecutions(task.id)[0]?.summary).toMatch(/^disco cheio .*recuperacao manual/);
+    expect(await readFile(concurrent, "utf8")).toBe("manter\n");
+    expect([await checkouts(repository), await checkouts(second)]).toEqual([1, 0]);
+
+    // A cancelled attempt cannot fail any more, so the warning goes to its log.
+    const other = service.createTask({ projectId: task.projectId, title: "Outra", prompt: "Crie nota.txt" });
+    writeThen(() => { service.transitionTask(other.id, "cancelled"); return null; });
+    await expect(service.dispatch(other.id, { selectedProvider: "codex", reason: "teste", candidates: [], requestedActions: ["create_worktree"] }))
+      .resolves.toMatchObject({ status: "cancelled" });
+    expect(await readFile(concurrent, "utf8")).toBe("manter\n");
+    expect(store.listLogs(store.listExecutions(other.id)[0]!.id)).toMatchObject([{ level: "error", message: expect.stringContaining("recuperacao manual") }]);
+  }, 30_000);
+
+  /** The provisioner over real Git, with a hook around `git worktree add` to simulate failures and other programs. */
+  async function provisionerFixture(add: (run: () => Promise<string>, target: string) => Promise<string> = (run) => run()) {
+    const { service, repository } = await fixture();
+    await writeFile(join(repository, ".gitignore"), "*.local\n");
+    await mkdir(join(repository, "src"));
+    await writeFile(join(repository, "src", "codigo.txt"), "codigo\n");
+    await git(repository, ["add", "."]);
+    await git(repository, ["commit", "-m", "conteudo"]);
+    const project = service.registerProject({ name: "Repo", path: repository });
+    const task = service.createTask({ projectId: project.id, title: "Desfazer", prompt: "Crie nota.txt" });
+    const root = join(await temporary("eleazar-provisioner-"), "worktrees");
+    const target = join(root, task.id, `0-${project.directories[0]!.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 24).replace(/^-+|-+$/g, "")}`);
+    const provisioner = new GitWorktreeProvisioner(root, (cwd, args, signal) =>
+      args.includes("add") ? add(() => runGit(cwd, args, signal), target) : runGit(cwd, args, signal));
+    const prepare = () => provisioner.prepare(project, task, project.directories);
+    const registered = async () => (await git(repository, ["worktree", "list", "--porcelain"])).match(/^worktree /gm)!.length - 1;
+    const branches = async () => (await git(repository, ["branch", "--list", "eleazar/*"])).trim();
+    return { provisioner, prepare, target, registered, branches };
+  }
+
+  it("desfaz um checkout intacto sem deixar pasta, registro ou branch", async () => {
+    const { provisioner, prepare, target, registered, branches } = await provisionerFixture();
+    const made = await prepare();
+    expect(made[0]!.path).toBe(target);
+    expect(existsSync(join(target, "src", "codigo.txt"))).toBe(true);
+    await provisioner.release(made);
+    expect(existsSync(target)).toBe(false);
+    expect(await registered()).toBe(0);
+    expect(await branches()).toBe("");
+  }, 30_000);
+
+  it.each([
+    ["um arquivo novo", async (target: string) => { await writeFile(join(target, "novo.txt"), "manter\n"); }],
+    ["um arquivo ignorado", async (target: string) => { await writeFile(join(target, "src", "segredo.local"), "manter\n"); }],
+    ["um arquivo alterado", async (target: string) => { await writeFile(join(target, "README.md"), "manter\n"); }],
+    ["uma pasta vazia", async (target: string) => { await mkdir(join(target, "vazia")); }],
+    ["um commit novo", async (target: string) => { await git(target, ["commit", "--allow-empty", "-m", "manter"]); }],
+    ["outra branch", async (target: string) => { await git(target, ["checkout", "-b", "do-usuario"]); }],
+    ["um bloqueio", async (target: string) => { await git(target, ["worktree", "lock", target]); }]
+  ])("não desfaz a worktree que recebeu %s", async (_name, change) => {
+    const { provisioner, prepare, target, registered, branches } = await provisionerFixture();
+    const made = await prepare();
+    await change(target);
+    const before = await readdir(target, { recursive: true });
+    await expect(provisioner.release(made)).rejects.toThrow("recuperacao manual");
+    expect(await readdir(target, { recursive: true })).toEqual(before);
+    expect(await registered()).toBe(1);
+    expect(await branches()).not.toBe("");
+  }, 30_000);
+
+  it("mantém os arquivos que outro programa criou no destino depois da verificação", async () => {
+    const { prepare, target } = await provisionerFixture(async (run, folder) => {
+      await mkdir(folder, { recursive: true });
+      await writeFile(join(folder, "do-usuario.txt"), "manter\n");
+      return run();
+    });
+    await expect(prepare()).rejects.toThrow(/git worktree falhou.*recuperacao manual/);
+    expect(await readFile(join(target, "do-usuario.txt"), "utf8")).toBe("manter\n");
+  }, 30_000);
+
+  /** What a killed `git worktree add` leaves: the lock and some files, but no index. */
+  const interruptedAdd = (change: (target: string) => Promise<void>) => async (run: () => Promise<string>, target: string): Promise<string> => {
+    await run();
+    const gitDirectory = (await git(target, ["rev-parse", "--absolute-git-dir"])).trim();
+    await writeFile(join(gitDirectory, "locked"), "initializing");
+    await rm(join(gitDirectory, "index"));
+    await rm(join(target, "README.md"));
+    await change(target);
+    throw new Error("Git interrompido");
+  };
+
+  it("limpa um checkout interrompido quando só há arquivos do commit", async () => {
+    const { prepare, target, registered, branches } = await provisionerFixture(interruptedAdd(async () => undefined));
+    await expect(prepare()).rejects.toThrow(/^Git interrompido$/);
+    expect(existsSync(target)).toBe(false);
+    expect(await registered()).toBe(0);
+    expect(await branches()).toBe("");
+  }, 30_000);
+
+  it.each([
+    ["ignorado", "dados.local"],
+    ["do commit, mas alterado", "src/codigo.txt"]
+  ])("mantém um checkout interrompido com arquivo %s e não o reaproveita", async (_name, file) => {
+    const { prepare, target, registered } = await provisionerFixture(interruptedAdd((folder) => writeFile(join(folder, file), "manter\n")));
+    await expect(prepare()).rejects.toThrow(/^Git interrompido .*recuperacao manual/);
+    expect(await readFile(join(target, file), "utf8")).toBe("manter\n");
+    expect(existsSync(join(target, ".gitignore"))).toBe(true);
+    expect(await registered()).toBe(1);
+    await expect(prepare()).rejects.toThrow("bloqueada ou incompleta");
+    expect(await readFile(join(target, file), "utf8")).toBe("manter\n");
+  }, 30_000);
+
+  it("a remoção normal recusa arquivos ignorados e diz quais são", async () => {
+    const { service, store, repository } = await fixture();
+    await writeFile(join(repository, ".gitignore"), "*.local\n");
+    await git(repository, ["add", "."]);
+    await git(repository, ["commit", "-m", "ignorados"]);
+    const project = service.registerProject({ name: "Repo", path: repository });
+    const task = service.createTask({ projectId: project.id, title: "Ignorados", prompt: "Crie" });
+    const executor = createExecutor(service, writingRunner("segredo.local"));
+    await executor.start(task.id, "codex");
+    await vi.waitFor(() => expect(store.getTask(task.id)?.status).toBe("completed"), gitCompletionWait);
+    const worktree = store.listTaskWorktrees(task.id)[0]!;
+    await expect(service.removeTaskWorktrees(task.id)).rejects.toThrow(/ignorados pelo Git \(segredo\.local\)/);
+    expect(await readFile(join(worktree.path, "segredo.local"), "utf8")).toBe("linha\n");
+    expect(store.listTaskWorktrees(task.id)).toHaveLength(1);
+    await rm(join(worktree.path, "segredo.local"));
+    await expect(service.removeTaskWorktrees(task.id)).resolves.toMatchObject({ worktreePath: null });
+    expect(existsSync(worktree.path)).toBe(false);
+  }, 30_000);
+
+  it("uma sobra de tentativa interrompida é reaproveitada com a base original, não com o HEAD novo", async () => {
+    const { store, databasePath, repository, service } = await fixture();
+    const project = service.registerProject({ name: "Repo", path: repository });
+    const task = service.createTask({ projectId: project.id, title: "Sobra", prompt: "Crie nota.txt" });
+    const base = (await git(repository, ["rev-parse", "HEAD"])).trim();
+    const dispatch = (fromStatus: "queued" | "failed") => service.dispatch(task.id, { selectedProvider: "codex", reason: "teste", candidates: [], requestedActions: ["create_worktree"], fromStatus });
+    const running = await dispatch("queued");
+    const [left] = store.listTaskWorktrees(task.id);
+    // What a crash between the checkout and the record leaves: the folder and the branch, unknown to the database.
+    store.deleteTaskWorktree(task.id, left!.directoryId);
+    const legacy = new Database(databasePath);
+    legacy.prepare("DELETE FROM task_isolations").run();
+    legacy.prepare("UPDATE executions SET status = 'failed', started_at = NULL").run();
+    legacy.prepare("UPDATE tasks SET status = 'failed', dispatch_lease = NULL").run();
+    legacy.close();
+    await git(repository, ["commit", "--allow-empty", "-m", "outro trabalho"]);
+    await expect(dispatch("failed")).resolves.toMatchObject({ status: "running", worktreePath: running.worktreePath });
+    expect(store.listTaskWorktrees(task.id)).toMatchObject([{ path: left!.path, branch: left!.branch, baseCommit: base }]);
+  }, 30_000);
+
+  it("não remove nenhuma pasta quando uma delas tem trabalho sem commit", async () => {
+    const { service, store, task, dispatch, finish } = await twoRepositories();
+    finish((await dispatch()).dispatchLease!);
+    const [first, last] = store.listTaskWorktrees(task.id);
+    await writeFile(join(last!.path, "rascunho.txt"), "manter\n");
+    await expect(service.removeTaskWorktrees(task.id)).rejects.toThrow("alteracoes sem commit");
+    expect([first!.path, last!.path].map((path) => existsSync(path))).toEqual([true, true]);
+    expect(store.listTaskWorktrees(task.id)).toHaveLength(2);
+    expect(await readFile(join(last!.path, "rascunho.txt"), "utf8")).toBe("manter\n");
+  }, 30_000);
+
+  it("uma falha no meio da remoção mantém registrada só a pasta que ainda existe, e o próximo turno recria a outra", async () => {
+    const { service, store, task, dispatch, finish } = await twoRepositories();
+    finish((await dispatch()).dispatchLease!);
+    const recorded = store.listTaskWorktrees(task.id);
+    const [first, last] = recorded;
+    const remove = store.deleteTaskWorktree.bind(store);
+    vi.spyOn(store, "deleteTaskWorktree").mockImplementationOnce((taskId, directoryId) => {
+      remove(taskId, directoryId);
+      throw new Error("falha simulada");
+    });
+    await expect(service.removeTaskWorktrees(task.id)).rejects.toThrow("falha simulada");
+    expect([first!.path, last!.path].map((path) => existsSync(path))).toEqual([false, true]);
+    expect(store.listTaskWorktrees(task.id)).toMatchObject([{ path: last!.path }]);
+    expect(store.getTask(task.id)).toMatchObject({ usesWorktree: true, worktreePath: last!.path });
+
+    const running = await dispatch("completed");
+    expect(running).toMatchObject({ status: "running" });
+    expect(store.listTaskWorktrees(task.id).map(({ path, baseCommit }) => ({ path, baseCommit })))
+      .toEqual(recorded.map(({ path, baseCommit }) => ({ path, baseCommit })));
+    expect(existsSync(first!.path)).toBe(true);
+    finish(running.dispatchLease!);
+
+    // Removed from disk but not from the record: asking again finishes the job.
+    vi.spyOn(store, "deleteTaskWorktree").mockImplementationOnce(() => { throw new Error("disco cheio"); });
+    await expect(service.removeTaskWorktrees(task.id)).rejects.toThrow("disco cheio");
+    expect(store.listTaskWorktrees(task.id)).toHaveLength(2);
+    await expect(service.removeTaskWorktrees(task.id)).resolves.toMatchObject({ usesWorktree: false, worktreePath: null });
+    expect(store.listTaskIsolations(task.id)).toHaveLength(2);
+  }, 40_000);
 
   it("recusa a tarefa isolada em um host sem worktrees e a removida por uma versao sem registro", async () => {
     const { store, databasePath, task, runner, executor, untouched } = await removedWorktree();

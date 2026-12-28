@@ -90,7 +90,7 @@ function handle(message) {
     notify(sessionId, { sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: "parte 1 " } });
     notify(sessionId, { sessionUpdate: "tool_call", toolCallId: "tool-1", title: "ler arquivo", status: "pending" });
     notify(sessionId, { sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: "parte 2" } });
-    pendingPrompt = { id: message.id, sessionId, late: text === "LATE", slow: text === "SLOW" };
+    pendingPrompt = { id: message.id, sessionId, late: text === "LATE", slow: text === "SLOW", usage: text === "USAGE" };
     ignoreCancel = pendingPrompt.slow;
     send({ jsonrpc: "2.0", id: nextId++, method: "session/request_permission", params: {
       sessionId, toolCall: { toolCallId: "tool-1", title: "ler arquivo" },
@@ -104,7 +104,7 @@ function handle(message) {
     const choice = message.result?.outcome?.outcome;
     notify(pendingPrompt.sessionId, { sessionUpdate: "tool_call_update", toolCallId: "tool-1", status: "completed" });
     notify(pendingPrompt.sessionId, { sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: (choice === "selected" ? " permitiu" : " negou") + (prePermission ? ` pre:${prePermission}` : "") } });
-    reply(pendingPrompt.id, { stopReason: "end_turn" });
+    reply(pendingPrompt.id, { stopReason: "end_turn", ...(pendingPrompt.usage ? { usage: { inputTokens: 30, outputTokens: 12, totalTokens: 42 } } : {}) });
     if (pendingPrompt.late) lateTraffic(pendingPrompt.sessionId);
   }
 }

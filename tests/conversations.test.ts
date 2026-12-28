@@ -124,6 +124,48 @@ describe("ConversationService", () => {
     } finally { db.close(); }
   }, 15_000);
 
+  it("keeps an answer the database refuses, shows why, and records it when the database is back", async () => {
+    const db = await store();
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      let finish!: (text: string) => void;
+      const service = new ConversationService(db, { respond: () => new Promise((resolve) => { finish = (text) => resolve({ text }); }) },
+        { catalog: () => catalog, workspace: () => null });
+      const { id } = service.create();
+      service.send(id, "Explique", "chat");
+      await vi.waitFor(() => expect(finish).toBeDefined());
+      const failing = vi.spyOn(db, "saveConversationMessage").mockImplementation(() => { throw new Error("disco cheio"); });
+      finish("Resposta final");
+      await settled(service, id);
+      expect(service.get(id)).toMatchObject({ active: false });
+      expect(service.get(id).messages.at(-1)).toMatchObject({ status: "failed", content: "Resposta final", error: expect.stringContaining("disco cheio") });
+      expect(db.listConversationMessages(id).at(-1)).toMatchObject({ status: "streaming" });
+
+      failing.mockRestore();
+      await vi.waitFor(() => expect(db.listConversationMessages(id).at(-1)).toMatchObject({ status: "done", content: "Resposta final", error: null }), { timeout: 8_000 });
+      expect(service.get(id).messages.at(-1)).toMatchObject({ status: "done" });
+      expect(service.events(id).at(-1)).toMatchObject({ kind: "updated" });
+    } finally { errors.mockRestore(); db.close(); }
+  }, 15_000);
+
+  it("does not let a failing listener or event record end the answer", async () => {
+    const db = await store();
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const service = new ConversationService(db, new FakeAgent(() => "um dois três"), { catalog: () => catalog, workspace: () => null });
+      const { id } = service.create();
+      service.onEvent(id, () => { throw new Error("cliente fechado"); });
+      const append = db.appendConversationEvent.bind(db);
+      vi.spyOn(db, "appendConversationEvent").mockImplementation((...args) => {
+        if (args[1] === "chunk") throw new Error("disco cheio");
+        return append(...args);
+      });
+      service.send(id, "Explique", "chat");
+      await settled(service, id);
+      expect(service.get(id).messages.at(-1)).toMatchObject({ status: "done", content: "um dois três" });
+    } finally { errors.mockRestore(); db.close(); }
+  });
+
   it("ends the answers in progress when the host closes, keeping their text and the reason", async () => {
     const db = await store();
     try {

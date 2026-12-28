@@ -8,7 +8,9 @@ import { GhPullRequestInspector, parsePullRequest } from "../src/adapters/gh-pul
 import { runProcess } from "../src/adapters/process-runner.js";
 import type { PullRequestInspector, PullRequestState, RepositoryPublisher } from "../src/core/control-room.js";
 import { OutboundActionService } from "../src/core/outbound-actions.js";
-import { PullRequestService } from "../src/core/pull-requests.js";
+import type { CommandRunner } from "../src/adapters/git-publisher.js";
+import { ForgeUnavailableError, PullRequestService } from "../src/core/pull-requests.js";
+import { HostMaintenance } from "../src/control-room/host-maintenance.js";
 import { createControlRoomServer } from "../src/control-room/local-api.js";
 import { createLocalControlRoomService } from "../src/control-room/local-service.js";
 import { SqliteControlRoomStore } from "../src/persistence/sqlite-control-room-store.js";
@@ -48,7 +50,24 @@ describe("GhPullRequestInspector", () => {
     expect(calls[0]).toEqual(["gh", "pr", "view", "eleazar/x", "--json", "number,url,title,state,isDraft,reviewDecision,mergeable,statusCheckRollup"]);
     await expect(new GhPullRequestInspector(reply(1, "", 'no pull requests found for branch "eleazar/x"')).find("/repo", "eleazar/x")).resolves.toBeNull();
     await expect(new GhPullRequestInspector(reply(1, "", "fatal: https://u:segredo@github.com falhou")).find("/repo", "b")).rejects.toThrow(/^(?!.*segredo).*falhou/);
-    await expect(new GhPullRequestInspector(async () => { throw new Error("ENOENT"); }).find("/repo", "b")).rejects.toThrow("gh) nao encontrado");
+  });
+
+  it("separa o gh indisponivel, que vale para todos, do erro de um repositorio", async () => {
+    const failure = (run: CommandRunner, path = process.cwd()) => new GhPullRequestInspector(run).find(path, "b").then(() => null, (error: unknown) => error as Error);
+    const exits = (exitCode: number, stderr: string) => async () => ({ exitCode, stdout: "", stderr, durationMs: 1, timedOut: false });
+    const missing = async () => { throw Object.assign(new Error("spawn gh ENOENT"), { code: "ENOENT" }); };
+    const unavailable = [await failure(missing), await failure(exits(4, "To get started with GitHub CLI, please run: gh auth login"))];
+    expect(unavailable.map((error) => error instanceof ForgeUnavailableError)).toEqual([true, true]);
+    expect(unavailable.map((error) => error?.message)).toEqual([expect.stringContaining("gh) nao encontrado"), expect.stringContaining("sem login")]);
+
+    const local = [
+      await failure(missing, join(tmpdir(), "eleazar-pasta-inexistente")),
+      await failure(exits(1, "none of the git remotes configured for this repository point to a known GitHub host. To tell gh about a new GitHub host, please use `gh auth login`")),
+      await failure(async () => { throw new Error("O subprocesso excedeu o limite de saida."); }),
+      await failure(async () => ({ exitCode: null, stdout: "", stderr: "", durationMs: 1, timedOut: true }))
+    ];
+    expect(local.map((error) => error instanceof Error && !(error instanceof ForgeUnavailableError))).toEqual([true, true, true, true]);
+    expect(local[0]?.message).toContain("pasta do repositorio");
   });
 });
 
@@ -88,7 +107,7 @@ describe("PullRequestService", () => {
     await expect(Promise.all([pullRequests.refreshAll(), pullRequests.refreshAll()])).resolves.toMatchObject([{ warnings: [] }, { warnings: [] }]);
     expect(find).toHaveBeenCalledTimes(1);
 
-    find.mockRejectedValue(new Error("GitHub CLI (gh) nao encontrado."));
+    find.mockRejectedValue(new ForgeUnavailableError("GitHub CLI (gh) nao encontrado."));
     await expect(pullRequests.refreshAll()).resolves.toMatchObject({ pullRequests: [{ number: 12 }], warnings: ["GitHub CLI (gh) nao encontrado."] });
 
     find.mockReset(); find.mockResolvedValue({ ...open, state: "closed" });
@@ -96,6 +115,48 @@ describe("PullRequestService", () => {
     find.mockClear();
     await pullRequests.refreshAll();
     expect(find).not.toHaveBeenCalled();
+  });
+
+  /** Two tasks in the same project, each with a branch already pushed. */
+  async function twoPushedTasks() {
+    const { service, store, task } = await finishedTask();
+    const other = service.createTask({ projectId: task.projectId, title: "Outra", prompt: "Crie outra.txt" });
+    const running = await service.dispatch(other.id, { selectedProvider: "codex", reason: "teste", candidates: [], requestedActions: ["create_worktree"] });
+    service.finishProviderRun(other.id, running.dispatchLease!, { provider: "codex", status: "success", response: "feito", durationMs: 1 });
+    for (const { id } of [task, other]) store.createOutboundAction({ id: `pushed-${id}`, taskId: id, kind: "push", status: "completed", title: null, body: null, targets: [], result: "ok",
+      requestedBy: "op", createdAt: "now", decidedAt: "now", finishedAt: "now" });
+    return { store };
+  }
+
+  it("a falha de um repositorio nao impede o seguinte, e so o gh indisponivel encerra a varredura", async () => {
+    const { store } = await twoPushedTasks();
+    const find = vi.fn<PullRequestInspector["find"]>().mockRejectedValueOnce(new Error("remoto desconhecido")).mockResolvedValue(open);
+    const result = await new PullRequestService(store, { find }).refreshAll();
+    expect(find).toHaveBeenCalledTimes(2);
+    expect(result).toMatchObject({ pullRequests: [{ number: 12 }], warnings: [expect.stringMatching(/: remoto desconhecido$/)] });
+
+    const unavailable = vi.fn<PullRequestInspector["find"]>().mockRejectedValue(new ForgeUnavailableError("gh sem login"));
+    await expect(new PullRequestService(store, { find: unavailable }).refreshAll()).resolves.toMatchObject({ warnings: ["gh sem login"] });
+    expect(unavailable).toHaveBeenCalledTimes(1);
+  });
+
+  it("a varredura periodica nao impede o backup e para quando ele comeca", async () => {
+    const { store } = await twoPushedTasks();
+    let answer!: (state: PullRequestState) => void;
+    const find = vi.fn<PullRequestInspector["find"]>(() => new Promise((resolve) => { answer = resolve; }));
+    let copied!: () => void;
+    const host = new HostMaintenance({ backup: () => new Promise((resolve) => { copied = () => resolve({ path: "copia", createdAt: "now", attachments: 0 }); }) });
+    const pass = new PullRequestService(store, { find }).refreshAll(() => !host.inMaintenance);
+    await vi.waitFor(() => expect(find).toHaveBeenCalledTimes(1));
+    expect(host.info().busy).toEqual([]);
+    const backup = host.backup();
+    expect(host.inMaintenance).toBe(true);
+    answer(open);
+    await expect(pass).resolves.toEqual({ pullRequests: [], warnings: [] });
+    expect(find).toHaveBeenCalledTimes(1);
+    copied();
+    await expect(backup).resolves.toMatchObject({ path: "copia" });
+    expect(host.inMaintenance).toBe(false);
   });
 
   it("a API atualiza sob demanda e logo depois de abrir o pull request aprovado", async () => {

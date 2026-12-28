@@ -170,6 +170,8 @@ export interface AgentRunResult {
   sessionId?: string;
   usage?: TokenUsage;
   error?: string;
+  /** Problems that did not change the outcome, such as an agent process that did not end in time. */
+  warnings?: string[];
 }
 
 export interface AgentAdapter {

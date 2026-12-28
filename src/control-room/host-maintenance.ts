@@ -39,6 +39,12 @@ export class HostMaintenance {
     };
   }
 
+  /**
+   * For periodic work nobody is waiting for: it never blocks a backup or a restart, so it must not start, and must
+   * stop at its next step, while this is true.
+   */
+  get inMaintenance(): boolean { return this.#maintenance !== null; }
+
   async request<T>(run: () => Promise<T>): Promise<T> {
     if (this.#maintenance) throw conflict("O servidor local está em manutenção. Aguarde e consulte o diagnóstico.");
     this.#requests++;

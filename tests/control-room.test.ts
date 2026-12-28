@@ -229,7 +229,7 @@ class BlockingWorktrees implements WorktreeProvisioner {
   async prepare(_project: LocalProject, task: ControlRoomTask): Promise<TaskWorktree[]> {
     this.calls += 1; this.#startedResolve(); await this.released; return isolated(task);
   }
-  release(): void { this.#release(); }
+  unblock(): void { this.#release(); }
 }
 
 class FirstAttemptWorktrees implements WorktreeProvisioner {
@@ -300,7 +300,7 @@ describe("safe delegation dispatch", () => {
     const first = service.dispatch(task.id, { selectedProvider: "codex", reason: "primeiro", candidates: [], requestedActions: ["create_worktree"] });
     await worktrees.started;
     await expect(otherService.dispatch(task.id, { selectedProvider: "codex", reason: "segundo", candidates: [], requestedActions: ["create_worktree"] })).rejects.toThrow("reservada");
-    worktrees.release();
+    worktrees.unblock();
     expect((await first).status).toBe("running");
     expect(worktrees.calls).toBe(1);
     expect(store.listExecutions(task.id)).toHaveLength(1);
@@ -317,7 +317,7 @@ describe("safe delegation dispatch", () => {
     const dispatched = service.dispatch(task.id, { selectedProvider: "codex", reason: "isolado", candidates: [], requestedActions: ["create_worktree"] });
     await worktrees.started;
     service.transitionTask(task.id, "cancelled", "user", "cancelou");
-    worktrees.release();
+    worktrees.unblock();
     expect((await dispatched).status).toBe("cancelled");
     expect(store.getTask(task.id)?.status).toBe("cancelled");
     expect(store.listExecutions(task.id)).toMatchObject([{ status: "cancelled" }]);
@@ -438,6 +438,9 @@ describe("Git worktree isolation", () => {
     const provisioner = new GitWorktreeProvisioner(root, async (_cwd, args) => {
       commands.push([...args]);
       if (args[0] === "rev-parse" && args[1] === "HEAD") return "abc123";
+      if (args[0] === "merge-base") return "abc123";
+      if (args[1] === "--git-common-dir") return "/repo/.git";
+      if (args[0] === "symbolic-ref") return "refs/heads/eleazar/corrigir-autenticacao-jwt-0a1b2c3d";
       if (args[0] === "rev-parse") { if (!branchExists) throw new Error("ausente"); return ""; }
       if (args.includes("add")) { branchExists = true; }
       return "";

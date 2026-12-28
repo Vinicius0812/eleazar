@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { agentImage, attachmentMetadata, parseImages, type ConversationImage } from "./conversation-attachments.js";
 import type { ChatReference } from "./chat-reference-types.js";
 import type { ProjectArea } from "./project-area.js";
+import { describeError, PendingWrites } from "./pending-writes.js";
 import { purposeChoice, type PurposeChoice } from "./purpose-defaults.js";
 import { blockedGroupCli, groupContext, groupProviders, parseGroupMessage, planGroupParticipants, type GroupAcp, type GroupChatResponder, type GroupProvider } from "./group-chat.js";
 
@@ -65,6 +66,9 @@ export class ConversationService {
   /** Text already announced as `chunk` events by the answer in progress, by conversation id. */
   readonly #partial = new Map<string, { messageId: string; text: string }>();
   readonly #answers = new Set<Promise<void>>();
+  /** Answers that ended but the database has not accepted yet, by message id; shown in place of the stale record. */
+  readonly #unsaved = new Map<string, ConversationMessage>();
+  readonly #pending = new PendingWrites();
   /** Why the host is ending, once it is. */
   #closing: string | null = null;
 
@@ -117,7 +121,8 @@ export class ConversationService {
     const sequence = this.store.lastConversationEventSequence(id);
     // Chunks are announced synchronously, so this text holds exactly what the events up to the cursor carried.
     const partial = this.#partial.get(id);
-    const messages = this.store.listConversationMessages(id).map((message) => message.id === partial?.messageId ? { ...message, content: partial.text } : message);
+    const messages = this.store.listConversationMessages(id).map((message) => this.#unsaved.get(message.id) ??
+      (message.id === partial?.messageId ? { ...message, content: partial.text } : message));
     return { conversation, messages, active: this.isActive(id), lastEventId: sequence ? `${id}:${sequence}` : null };
   }
 
@@ -217,11 +222,13 @@ export class ConversationService {
     const assistant = this.#message(conversationId, "assistant", mode, "", "streaming");
     if (images.length || options.context) assistant.contextRequiresReview = true;
     if (options.briefSourceTaskIds?.length) assistant.briefSourceTaskIds = options.briefSourceTaskIds;
+    const current = this.store.getConversation(conversationId) ?? conversation;
     this.store.saveConversationMessage(assistant);
-    this.#emit(conversationId, "message", { message: assistant });
+    // From here on the answer is on record as in progress, so nothing may throw before it is tracked.
+    this.#announce(conversationId, "message", { message: assistant });
     const controller = new AbortController();
     this.#active.set(conversationId, controller);
-    this.#track(this.#answer(this.store.getConversation(conversationId) ?? conversation, previous, user, images, options.context, options.pinCatalog, assistant, controller, choice));
+    this.#track(this.#answer(current, previous, user, images, options.context, options.pinCatalog, assistant, controller, choice));
     return { user, assistant };
   }
 
@@ -355,10 +362,16 @@ export class ConversationService {
     });
     this.store.saveConversationMessage(user);
     if (!previous.length && conversation.title === "Nova conversa") this.store.updateConversation({ ...conversation, title: conversationTitle(text), updatedAt: user.createdAt });
-    for (const { reply } of runs) this.store.saveConversationMessage(reply);
+    const saved: ConversationMessage[] = [];
+    try { for (const { reply } of runs) { this.store.saveConversationMessage(reply); saved.push(reply); } }
+    catch (error) {
+      // No participant was called: the replies already on record must not stay in progress.
+      for (const reply of saved) this.#finish({ ...reply, status: "failed", error: "A rodada não foi enviada: o banco local não aceitou a gravação." });
+      throw error;
+    }
     this.#groupActive.set(conversationId, active);
-    this.#emit(conversationId, "message", { message: user });
-    for (const { reply } of runs) this.#emit(conversationId, "message", { message: reply });
+    this.#announce(conversationId, "message", { message: user });
+    for (const { reply } of runs) this.#announce(conversationId, "message", { message: reply });
     for (const { reply, controller, task, respond } of runs) {
       this.#track(this.#answerGroup(reply, controller, respond, { text: prompt, task }, active));
     }
@@ -374,8 +387,9 @@ export class ConversationService {
       if (finished || controller.signal.aborted || !chunk) return;
       content += chunk;
       // A fresh snapshot during streaming includes everything up to its replay cursor.
-      this.store.saveConversationMessage({ ...reply, content });
-      this.#emit(reply.conversationId, "chunk", { messageId: reply.id, text: chunk });
+      // A failed write loses only this step: the final text is recorded when the reply ends.
+      try { this.store.saveConversationMessage({ ...reply, content }); } catch { return; }
+      this.#announce(reply.conversationId, "chunk", { messageId: reply.id, text: chunk });
     };
     const { signal } = controller;
     let endOnAbort!: () => void;
@@ -395,7 +409,7 @@ export class ConversationService {
       if (!active.size) this.#groupActive.delete(reply.conversationId);
       const timedOut = signal.reason === groupReplyTimeout;
       if (signal.aborted) status = timedOut || this.#closing ? "failed" : "cancelled";
-      this.#update({ ...reply, content, status, error: this.#closing && signal.aborted ? this.#closing : timedOut ? "O tempo desta resposta acabou." :
+      this.#finish({ ...reply, content, status, error: this.#closing && signal.aborted ? this.#closing : timedOut ? "O tempo desta resposta acabou." :
         status === "failed" ? "A resposta deste participante não chegou." : null });
     }
   }
@@ -441,6 +455,7 @@ export class ConversationService {
     for (const controller of this.#active.values()) controller.abort();
     for (const group of this.#groupActive.values()) for (const controller of group.values()) controller.abort();
     await Promise.allSettled([...this.#answers]);
+    this.#pending.close();
   }
 
   #assertOpen(): void {
@@ -449,7 +464,8 @@ export class ConversationService {
 
   #track(answer: Promise<void>): void {
     this.#answers.add(answer);
-    void answer.finally(() => this.#answers.delete(answer));
+    void answer.catch((error: unknown) => console.error("Falha ao encerrar uma resposta do chat:", describeError(error)))
+      .finally(() => this.#answers.delete(answer));
   }
 
   /** How an aborted answer is recorded: the operator cancelled it, or the host ended. */
@@ -497,21 +513,21 @@ export class ConversationService {
         this.#partial.set(conversation.id, { messageId: assistant.id, text: streamed });
         saving ??= setTimeout(savePartial, partialSaveMs);
         saving.unref?.();
-        this.#emit(conversation.id, "chunk", { messageId: assistant.id, text: chunk });
+        this.#announce(conversation.id, "chunk", { messageId: assistant.id, text: chunk });
       } });
       endPartial();
       if (result.model) assistant = { ...assistant, model: result.model };
       if (result.provider) assistant = { ...assistant, provider: result.provider };
       if (result.usage) assistant = { ...assistant, usage: result.usage };
-      if (controller.signal.aborted) { this.#update({ ...assistant, content: result.text || streamed, ...this.#stopped(null) }); return; }
-      if (result.error && (images.length || !result.text.trim())) { this.#update({ ...assistant, content: streamed, status: "failed", error: result.error }); return; }
+      if (controller.signal.aborted) { this.#finish({ ...assistant, content: result.text || streamed, ...this.#stopped(null) }); return; }
+      if (result.error && (images.length || !result.text.trim())) { this.#finish({ ...assistant, content: streamed, status: "failed", error: result.error }); return; }
       if (mode === "general" || (area && mode === "chat")) {
-        this.#update({ ...assistant, content: result.text || streamed, status: "done", error: result.error ?? null });
+        this.#finish({ ...assistant, content: result.text || streamed, status: "done", error: result.error ?? null });
         return;
       }
       if (mode === "chat") {
         const answer = readRedirect(result.text || streamed);
-        this.#update({ ...assistant, content: answer.text, kind: answer.redirect ? "redirect" : "text", status: "done", error: result.error ?? null });
+        this.#finish({ ...assistant, content: answer.text, kind: answer.redirect ? "redirect" : "text", status: "done", error: result.error ?? null });
         return;
       }
       if (area) this.#area(conversation);
@@ -523,21 +539,41 @@ export class ConversationService {
         ...(user.references?.length ? { references: user.references } : {})
       }));
       const notes = parsed.rejected.length ? `\n\n_Propostas descartadas por citarem algo que não existe: ${parsed.rejected.join(" ")}_` : "";
-      let saved = this.#update({ ...assistant, content: `${parsed.reply}${notes}`.trim(), kind: proposals.length ? "proposals" : "text", proposals, status: "done", error: result.error ?? null });
-      if (!area && proposals.length && !assistant.contextRequiresReview && this.deps.autoDelegate) {
+      const saved = this.#finish({ ...assistant, content: `${parsed.reply}${notes}`.trim(), kind: proposals.length ? "proposals" : "text", proposals, status: "done", error: result.error ?? null });
+      // Proposals that are not on record are never run: the tasks would have no card to come from.
+      if (saved?.status === "done" && !area && proposals.length && !assistant.contextRequiresReview && this.deps.autoDelegate) {
         const started = await this.deps.autoDelegate(conversation, proposals).catch(() => []);
-        if (started.length) saved = this.#update({ ...saved, proposals: saved.proposals.map((item) => {
+        if (started.length) this.#finish({ ...saved, proposals: saved.proposals.map((item) => {
           const run = started.find((entry) => entry.proposalId === item.id);
           return run ? { ...item, status: "executed" as const, taskId: run.taskId } : item;
         }) });
       }
     } catch (error) {
       endPartial();
-      const detail = error instanceof Error ? error.message : String(error);
-      this.#update({ ...assistant, content: streamed, ...(controller.signal.aborted ? this.#stopped(detail) : { status: "failed" as const, error: detail }) });
+      const detail = describeError(error);
+      this.#finish({ ...assistant, content: streamed, ...(controller.signal.aborted ? this.#stopped(detail) : { status: "failed" as const, error: detail }) });
     } finally {
       this.#active.delete(conversation.id);
     }
+  }
+
+  /**
+   * Records how an answer ended. Never throws: while the database refuses it, the conversation shows the text with the
+   * reason, and the record is tried again. Returns what was recorded, or null when nothing was.
+   */
+  #finish(message: ConversationMessage): ConversationMessage | null {
+    let recorded: ConversationMessage | null = null;
+    const save = (value: ConversationMessage) => {
+      // A deleted conversation has nothing left to record.
+      if (this.store.getConversation(value.conversationId)) recorded = this.#update(value);
+      this.#unsaved.delete(value.id);
+    };
+    const failed = (problem: unknown): ConversationMessage =>
+      ({ ...message, status: "failed", error: `A resposta terminou, mas não pôde ser gravada: ${describeError(problem)}` });
+    let problem: unknown;
+    const complete = () => { try { save(message); } catch (error) { problem = error; throw error; } };
+    if (!this.#pending.record(`resposta ${message.id}`, [complete, complete, () => save(failed(problem))])) this.#unsaved.set(message.id, failed(problem));
+    return recorded;
   }
 
   #update(message: ConversationMessage): ConversationMessage {
@@ -556,7 +592,16 @@ export class ConversationService {
 
   #emit(conversationId: string, kind: ConversationEvent["kind"], payload: Record<string, unknown>): void {
     const event = this.store.appendConversationEvent(conversationId, kind, payload, this.#now());
-    for (const listener of this.#listeners.get(conversationId) ?? []) listener(event);
+    // The event is already on record, so a client that cannot receive it never affects the answer.
+    for (const listener of [...this.#listeners.get(conversationId) ?? []]) {
+      try { listener(event); } catch (error) { console.error("Falha ao transmitir um evento da conversa:", describeError(error)); }
+    }
+  }
+
+  /** For events the operator can do without, because the message itself is recorded separately. */
+  #announce(conversationId: string, kind: ConversationEvent["kind"], payload: Record<string, unknown>): void {
+    try { this.#emit(conversationId, kind, payload); }
+    catch (error) { console.error("Falha ao gravar um evento da conversa:", describeError(error)); }
   }
 
   #require(id: string): Conversation {

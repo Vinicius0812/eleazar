@@ -7,6 +7,7 @@ import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { hasExited, terminateProcessTree } from "../src/adapters/process-tree.js";
+import { runProcess } from "../src/adapters/process-runner.js";
 import { superviseProcesses, type ManagedCommand, type SupervisorOptions } from "../src/control-room/dev-supervisor.js";
 
 // Real subprocesses (parent + descendant) from a provider-free fixture. They cover the platform the
@@ -129,6 +130,45 @@ describe("terminateProcessTree", () => {
     missing.once("error", () => undefined);
     await expect(terminateProcessTree(missing)).resolves.toBeUndefined();
   });
+});
+
+describe("runProcess", () => {
+  it("ends the whole tree at the time limit and keeps the output received", async () => {
+    const pidFile = join(workDir(), "pids.json");
+    const script = `const { spawn } = require("node:child_process"); const { writeFileSync } = require("node:fs");
+      const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 10000)"], { stdio: "inherit" });
+      process.stdout.write("parcial");
+      writeFileSync(process.argv[1], JSON.stringify({ parent: process.pid, descendant: child.pid }));
+      setTimeout(() => {}, 15000);`;
+    const startedAt = Date.now();
+    const result = await runProcess(process.execPath, ["-e", script, pidFile], { timeoutMs: 4_000 });
+    expect(result).toMatchObject({ timedOut: true, stdout: "parcial" });
+    expect(Date.now() - startedAt).toBeLessThan(9_000); // well before either process would end on its own
+    const pids = await readPids(pidFile);
+    await until(() => !alive(pids.parent) && !alive(pids.descendant));
+  }, 15_000);
+
+  it("returns within the limit when a descendant that outlived its parent holds the output", async () => {
+    const pidFile = join(workDir(), "pids.json");
+    const script = `const { spawn } = require("node:child_process"); const { writeFileSync } = require("node:fs");
+      const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 5000)"], { stdio: "inherit", detached: true, windowsHide: true });
+      child.unref();
+      writeFileSync(process.argv[1], JSON.stringify({ parent: process.pid, descendant: child.pid }));
+      process.stdout.write("pronto", () => process.exit(0));`;
+    const startedAt = Date.now();
+    const result = await runProcess(process.execPath, ["-e", script, pidFile], { timeoutMs: 1_500 });
+    const elapsed = Date.now() - startedAt;
+    selfEnding.push((await readPids(pidFile)).descendant); // ends by its own 5 s TTL; never killed by PID
+    expect(result).toMatchObject({ timedOut: true, exitCode: 0, stdout: "pronto" });
+    expect(elapsed).toBeLessThan(4_000);
+  }, 15_000);
+
+  it("ends the tree when the output passes the limit", async () => {
+    const startedAt = Date.now();
+    await expect(runProcess(process.execPath, ["-e", "process.stdout.write('x'.repeat(5000)); setTimeout(() => {}, 15000)"], { maxOutputBytes: 1_000, timeoutMs: 12_000 }))
+      .rejects.toThrow("limite de saida");
+    expect(Date.now() - startedAt).toBeLessThan(9_000);
+  }, 15_000);
 });
 
 describe("superviseProcesses", () => {

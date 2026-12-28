@@ -89,6 +89,12 @@ export function createControlRoomServer(service: ControlRoomService, executor?: 
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : "Erro interno.";
+      if (response.headersSent) {
+        // A stream already started: closing it runs its cleanup, and the client reconnects from the last event it received.
+        console.error("Resposta interrompida:", message);
+        response.destroy();
+        return;
+      }
       const status = error instanceof Error ? (error as Error & { statusCode?: number }).statusCode : undefined;
       json(response, status ?? 400, { error: message });
     }

@@ -42,6 +42,15 @@ export interface WorktreeProvisioner {
    * and stop when `signal` aborts, because the operator cancelled the preparation.
    */
   prepare(project: LocalProject, task: ControlRoomTask, directories: readonly LocalProjectDirectory[], signal?: AbortSignal): Promise<TaskWorktree[]>;
+  /**
+   * Undoes the checkouts that the call returning `prepared` created, because the host could not record them.
+   * Rejects when one had to be kept, because its content could not be proven to be only what was checked out.
+   */
+  release?(prepared: readonly TaskWorktree[]): Promise<void>;
+  /** False when the recorded checkout is no longer on disk. */
+  exists?(worktree: TaskWorktree): boolean;
+  /** Rejects when `remove` would refuse; it changes nothing, so every folder can be checked before the first removal. */
+  checkRemovable?(worktree: TaskWorktree, sourcePath: string): Promise<void>;
   remove?(worktree: TaskWorktree, sourcePath: string): Promise<void>;
   /**
    * Checks out the task's existing branches again after its worktrees were removed, keeping each recorded base.
@@ -63,12 +72,22 @@ export interface DispatchRequest {
   routing?: RoutingRecord;
 }
 
+/** A failed preparation left a folder on disk that the operator has to inspect: the message says which and why. */
+export class PreservedCheckoutError extends Error {}
+
+/** A preparation failed and the database refused to record it: the task still looks reserved until `retry` succeeds. */
+export class UnrecordedFailure extends Error {
+  constructor(message: string, readonly executionId: string, readonly retry: () => void) { super(message); }
+}
+
 /** When disabled, dispatches run in the selected directory and are protected by its lease. */
 export interface ControlRoomDispatchOptions { useWorktrees?: boolean; }
 
 export class ControlRoomService {
   private readonly useWorktrees: boolean;
   private readonly preparing = new Map<string, AbortController>();
+  /** Last checkout operation of each task: creating, undoing and removing its worktrees never overlap. */
+  private readonly checkoutWork = new Map<string, Promise<void>>();
   private readonly eventListeners = new Map<string, Set<(event: ExecutionEvent) => void>>();
 
   constructor(
@@ -374,46 +393,92 @@ export class ControlRoomService {
     try {
       if (waitForSlot) await waitForSlot(task, execution.id, preparation.signal);
       if (preparation.signal.aborted) return this.requireTask(taskId);
-      let worktrees: TaskWorktree[] | null = null;
-      if (this.useWorktrees && request.requestedActions.includes("create_worktree")) {
-        // The worktree belongs to the task, not to the attempt: later turns keep working in it.
-        worktrees = this.store.listTaskWorktrees(taskId);
-        if (!worktrees.length) {
-          if (!this.worktrees) throw new Error("Provisionador de worktree nao configurado.");
-          const project = this.requireProject(task.projectId);
-          const directories = this.scopeDirectories(project, task);
-          const recorded = this.store.listTaskIsolations(taskId);
-          if (recorded.length) {
-            if (!this.worktrees.restore) throw new Error("Este host nao recria a copia separada da tarefa.");
-            worktrees = await this.worktrees.restore(recorded, directories, preparation.signal);
-          } else {
-            this.assertNoUnrecordedIsolation(taskId);
-            worktrees = await this.worktrees.prepare(project, task, directories, preparation.signal);
-          }
-        }
-        // A folder without its own checkout would be edited in place.
-        const isolated = worktrees;
-        if (task.directoryIds.some((id) => !isolated.some((item) => item.directoryId === id))) {
-          throw new Error("Falta a copia separada de uma das pastas da tarefa; nada foi executado na pasta original.");
-        }
-      }
-      const completed = this.store.completeDispatchPreparation(taskId, leaseId, worktrees, {
+      const complete = (worktrees: readonly TaskWorktree[] | null) => this.store.completeDispatchPreparation(taskId, leaseId, worktrees, {
         id: randomUUID(), taskId, fromStatus: "planning", fromDispatchLease: leaseId, toStatus: "running", actor: "dispatcher",
         reason: "despacho preparado; execucao do provedor e externa", createdAt: now()
       }, now());
+      const completed = attempt.usesWorktree ? await this.withCheckouts(task, preparation.signal, complete) : complete(null);
       if (completed) this.publishLatest(execution.id, "started");
       return completed ?? this.requireTask(taskId);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      const failed = this.store.failDispatchAttempt(taskId, leaseId, {
-        id: randomUUID(), taskId, fromStatus: "planning", fromDispatchLease: leaseId, toStatus: "failed", actor: "dispatcher",
-        reason: "falha ao preparar despacho", createdAt: now()
-      }, message, { id: randomUUID(), executionId: execution.id, level: "error", message, createdAt: now() });
-      if (failed) this.publishLatest(execution.id, "failed");
+      const record = () => {
+        const failed = this.store.failDispatchAttempt(taskId, leaseId, {
+          id: randomUUID(), taskId, fromStatus: "planning", fromDispatchLease: leaseId, toStatus: "failed", actor: "dispatcher",
+          reason: "falha ao preparar despacho", createdAt: now()
+        }, message, { id: randomUUID(), executionId: execution.id, level: "error", message, createdAt: now() });
+        if (failed) this.publishLatest(execution.id, "failed");
+        return failed;
+      };
+      let failed: ControlRoomTask | null;
+      try { failed = record(); }
+      catch { throw new UnrecordedFailure(message, execution.id, record); }
+      // Already cancelled or claimed again: the attempt cannot fail any more, but the kept folder must still be reported.
+      if (!failed && error instanceof PreservedCheckoutError) {
+        this.store.appendLog({ id: randomUUID(), executionId: execution.id, level: "error", message, createdAt: now() });
+      }
       return failed ?? this.requireTask(taskId);
     } finally {
       this.preparing.delete(execution.id);
     }
+  }
+
+  /** Gives the task its checkouts and records them in one step; when they cannot be recorded, the ones made here are undone. */
+  private withCheckouts(task: ControlRoomTask, signal: AbortSignal, complete: (worktrees: readonly TaskWorktree[]) => ControlRoomTask | null): Promise<ControlRoomTask | null> {
+    return this.exclusively(task.id, async () => {
+      if (signal.aborted) return null;
+      const { worktrees, made } = await this.taskCheckouts(task, signal);
+      let completed: ControlRoomTask | null;
+      try {
+        // A folder without its own checkout would be edited in place.
+        if (task.directoryIds.some((id) => !worktrees.some((item) => item.directoryId === id))) throw missingCheckout();
+        completed = complete(worktrees);
+      } catch (error) {
+        await this.releaseCheckouts(made, error);
+        throw error;
+      }
+      if (!completed) await this.releaseCheckouts(made);
+      return completed;
+    });
+  }
+
+  /** A folder that could not be undone is reported together with the reason the preparation stopped. */
+  private async releaseCheckouts(made: readonly TaskWorktree[] | null, cause?: unknown): Promise<void> {
+    if (!made) return;
+    try { await this.worktrees?.release?.(made); }
+    catch (error) {
+      throw new PreservedCheckoutError([cause, error].filter((item) => item !== undefined)
+        .map((item) => item instanceof Error ? item.message : String(item)).join(" "));
+    }
+  }
+
+  /** The worktree belongs to the task, not to the attempt: later turns keep working in it, and only a missing one is made. */
+  private async taskCheckouts(task: ControlRoomTask, signal: AbortSignal): Promise<{ worktrees: readonly TaskWorktree[]; made: readonly TaskWorktree[] | null }> {
+    const current = this.store.listTaskWorktrees(task.id).filter((item) => this.worktrees?.exists?.(item) ?? true);
+    const missing = task.directoryIds.filter((id) => !current.some((item) => item.directoryId === id));
+    if (current.length && !missing.length) return { worktrees: current, made: null };
+    if (!this.worktrees) throw new Error("Provisionador de worktree nao configurado.");
+    const project = this.requireProject(task.projectId);
+    const directories = this.scopeDirectories(project, task);
+    const isolations = this.store.listTaskIsolations(task.id);
+    if (!isolations.length && !current.length) {
+      this.assertNoUnrecordedIsolation(task.id);
+      const made = await this.worktrees.prepare(project, task, directories, signal);
+      return { worktrees: made, made };
+    }
+    const recorded = isolations.filter((item) => missing.includes(item.directoryId));
+    if (recorded.length !== missing.length) throw missingCheckout();
+    if (!this.worktrees.restore) throw new Error("Este host nao recria a copia separada da tarefa.");
+    const made = await this.worktrees.restore(recorded, directories, signal);
+    return { worktrees: [...current, ...made], made };
+  }
+
+  private async exclusively<T>(taskId: string, operation: () => Promise<T>): Promise<T> {
+    const work = (this.checkoutWork.get(taskId) ?? Promise.resolve()).then(operation);
+    const settled = work.then(() => undefined, () => undefined);
+    this.checkoutWork.set(taskId, settled);
+    try { return await work; }
+    finally { if (this.checkoutWork.get(taskId) === settled) this.checkoutWork.delete(taskId); }
   }
 
   /**
@@ -454,20 +519,31 @@ export class ControlRoomService {
     }
   }
 
-  /** Removes the task's worktrees and keeps its branch, which the next turn checks out again. Git refuses when there is uncommitted work. */
-  async removeTaskWorktrees(taskId: string): Promise<ControlRoomTask> {
-    const task = this.requireTask(taskId);
-    if (task.dispatchLease) throw conflict("A tarefa esta em execucao; aguarde ou cancele antes de remover a worktree.");
-    const worktrees = this.store.listTaskWorktrees(taskId);
-    if (!worktrees.length) throw conflict("Esta tarefa nao possui worktree.");
-    if (!this.worktrees?.remove) throw new Error("Provisionador de worktree nao configurado.");
-    const project = this.requireProject(task.projectId);
-    for (const worktree of worktrees) {
-      const source = project.directories.find((directory) => directory.id === worktree.directoryId);
-      if (source) await this.worktrees.remove(worktree, source.path);
-    }
-    this.store.deleteTaskWorktrees(taskId);
-    return this.requireTask(taskId);
+  /**
+   * Removes the task's worktrees and keeps its branch, which the next turn checks out again. Uncommitted work in any
+   * folder refuses the whole removal; a later failure keeps on record exactly the folders still on disk.
+   */
+  removeTaskWorktrees(taskId: string): Promise<ControlRoomTask> {
+    return this.exclusively(taskId, async () => {
+      const task = this.requireTask(taskId);
+      if (task.dispatchLease) throw conflict("A tarefa esta em execucao; aguarde ou cancele antes de remover a worktree.");
+      const worktrees = this.store.listTaskWorktrees(taskId);
+      if (!worktrees.length) throw conflict("Esta tarefa nao possui worktree.");
+      const provisioner = this.worktrees;
+      if (!provisioner?.remove) throw new Error("Provisionador de worktree nao configurado.");
+      const project = this.requireProject(task.projectId);
+      const targets = worktrees.map((worktree) => {
+        const source = project.directories.find((directory) => directory.id === worktree.directoryId);
+        if (!source) throw conflict(`A pasta original de ${worktree.path} nao pertence mais ao projeto; nada foi removido.`);
+        return { worktree, source: source.path };
+      });
+      for (const { worktree, source } of targets) await provisioner.checkRemovable?.(worktree, source);
+      for (const { worktree, source } of targets) {
+        await provisioner.remove(worktree, source);
+        this.store.deleteTaskWorktree(taskId, worktree.directoryId);
+      }
+      return this.requireTask(taskId);
+    });
   }
 
   private scopeDirectories(project: LocalProject, task: ControlRoomTask): LocalProjectDirectory[] {
@@ -559,17 +635,22 @@ export class ControlRoomService {
 
   /** Host shutdown: records every active or waiting execution as interrupted and stops the preparations in progress. */
   interruptExecutions(reason: string): void {
-    this.store.recoverInterruptedExecutions(reason, "shutdown");
-    for (const preparation of this.preparing.values()) preparation.abort();
+    try { this.store.recoverInterruptedExecutions(reason, "shutdown"); }
+    finally { for (const preparation of this.preparing.values()) preparation.abort(); }
   }
 
+  /** The event is already on record, so a client that cannot receive it never affects the execution. */
   private publish(event: ExecutionEvent): void {
-    for (const listener of this.eventListeners.get(event.executionId) ?? []) listener(event);
+    for (const listener of [...this.eventListeners.get(event.executionId) ?? []]) {
+      try { listener(event); } catch (error) { console.error("Falha ao transmitir um evento da execucao:", error instanceof Error ? error.message : error); }
+    }
   }
 
-  /** Announces an event the store wrote together with a state change. */
+  /** Announces an event the store wrote together with a state change, which stands even if this read fails. */
   private publishLatest(executionId: string, kind: string): void {
-    const event = this.store.listExecutionEvents(executionId).at(-1);
+    let event: ExecutionEvent | undefined;
+    try { event = this.store.listExecutionEvents(executionId).at(-1); }
+    catch (error) { console.error("Falha ao ler o evento da execucao:", error instanceof Error ? error.message : error); }
     if (event?.kind === kind) this.publish(event);
   }
 
@@ -592,7 +673,7 @@ export class ControlRoomService {
       id: randomUUID(),
       executionId: this.requireExecutionId(taskId, leaseId),
       level: succeeded ? "info" : "error",
-      message: [formatProviderLog(result), ...warnings.map((warning) => `[aviso Git] ${warning}`)].join("\n"),
+      message: [formatProviderLog(result), ...(result.warnings ?? []).map((warning) => `[aviso] ${warning}`), ...warnings.map((warning) => `[aviso Git] ${warning}`)].join("\n"),
       createdAt: finishedAt
     }, result.usage);
     if (completed) this.publishLatest(this.requireExecutionId(taskId, leaseId), status);
@@ -635,6 +716,9 @@ export class ControlRoomService {
 function now(): string { return new Date().toISOString(); }
 function conflict(message: string): Error {
   return Object.assign(new Error(message), { statusCode: 409 });
+}
+function missingCheckout(): Error {
+  return new Error("Falta a copia separada de uma das pastas da tarefa; nada foi executado na pasta original.");
 }
 function visibleAgentPayload(update: AgentUpdate): Record<string, unknown> | null {
   const value = update.payload;

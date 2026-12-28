@@ -88,7 +88,7 @@ describe("Control Room task executor", () => {
       expect(run).not.toHaveBeenCalled();
     } finally { store.close(); }
   });
-  it("aplica os tetos global e por provedor, inicia em ordem e remove da fila ao cancelar", async () => {
+  it("aplica os tetos global e por provedor, deixa avançar outro provedor e remove da fila ao cancelar", async () => {
     const { service, store, directory } = await fixture();
     try {
       const registry = acpRegistry();
@@ -119,24 +119,211 @@ describe("Control Room task executor", () => {
       const [first, second, third, cancelled, last] = [tasks[0]!, tasks[1]!, tasks[2]!, tasks[3]!, tasks[4]!];
       await executor.start(first.id, "codex");
       expect(await executor.start(second.id, "codex")).toMatchObject({ status: "planning", waitingForSlot: true });
-      expect(await executor.start(third.id, "claude")).toMatchObject({ waitingForSlot: true });
+      // The second Codex task waits for its provider only; Claude has a free slot and does not wait behind it.
+      expect(await executor.start(third.id, "claude")).toMatchObject({ status: "running" });
       const cancelledRun = await executor.start(cancelled.id, "claude");
       const executionId = store.listExecutions(cancelledRun.id)[0]!.id;
       expect(store.listLogs(executionId)).toMatchObject([{ message: expect.stringContaining("Aguardando vaga") }]);
       executor.cancel(executionId);
       expect(store.getExecution(executionId)?.status).toBe("cancelled");
       expect(await executor.start(last.id, "antigravity")).toMatchObject({ waitingForSlot: true });
-      expect(started).toEqual(["codex"]);
+      await vi.waitFor(() => expect(started).toEqual(["codex", "claude"]));
 
       completions.shift()!();
-      await vi.waitFor(() => expect(started).toEqual(["codex", "codex", "claude"]));
+      await vi.waitFor(() => expect(started).toEqual(["codex", "claude", "codex"]));
       expect(store.getTask(last.id)).toMatchObject({ waitingForSlot: true });
       completions.shift()!();
-      await vi.waitFor(() => expect(started).toEqual(["codex", "codex", "claude", "antigravity"]));
+      await vi.waitFor(() => expect(started).toEqual(["codex", "claude", "codex", "antigravity"]));
       completions.splice(0).forEach((finish) => finish());
       await Promise.all([first, second, third, last].map((task) => settle(store, task.id)));
       expect(store.getTask(cancelled.id)?.status).toBe("cancelled");
     } finally { store.close(); }
+  });
+
+  /** Direct folders, one controllable run per task (by title) and no Git reading. */
+  async function queueFixture() {
+    const context = await fixture();
+    const registry = acpRegistry();
+    const started: string[] = [];
+    const finish = new Map<string, () => void>();
+    const runner: ControlRoomTaskRunner = { router: new Orchestrator(registry).router, run: async (request, provider = "codex") => {
+      const title = /Tarefa Eleazar: (.+)/.exec(request.prompt)![1]!;
+      started.push(title);
+      await new Promise<void>((resolve) => finish.set(title, resolve));
+      return { route: { taskKind: "planning", selected: provider, candidates: [] },
+        result: { provider, status: "success", response: `resposta de ${title}`, durationMs: 1, usage: { total: 7 } } };
+    } };
+    const changes = new GitChangeCollector();
+    vi.spyOn(changes, "capture").mockResolvedValue(new GitChangeSnapshot([]));
+    const executor = new ControlRoomTaskExecutor(context.service, runner, registry, changes);
+    const project = async (name: string) => {
+      const folder = join(context.directory, name);
+      await mkdir(folder);
+      return context.service.registerProject({ name, path: folder });
+    };
+    const task = (projectId: string, title: string, priority: "low" | "critical" = "low") =>
+      context.service.createTask({ projectId, title, prompt: "Planeje a etapa", priority });
+    return { ...context, executor, started, finish, project, task };
+  }
+
+  it("uma pasta ocupada não segura a fila, e ninguém ultrapassa quem espera por ela", async () => {
+    const { store, executor, started, finish, project, task } = await queueFixture();
+    try {
+      executor.setExecutionLimits(1, {});
+      const [busy, shared, free] = [await project("ocupada"), await project("disputada"), await project("livre")];
+      const first = task(busy.id, "primeira");
+      const blocked = task(shared.id, "bloqueada");
+      const independent = task(free.id, "independente");
+      const newer = task(shared.id, "mais nova", "critical");
+      let release!: () => void;
+      await executor.start(first.id, "codex");
+      await vi.waitFor(() => expect(started).toEqual(["primeira"]));
+      for (const item of [blocked, independent, newer]) expect(await executor.start(item.id, "codex")).toMatchObject({ waitingForSlot: true });
+
+      // A publication outside the executor takes the folder of the oldest waiting task.
+      const publishing = store.withProjectPublication(shared.directories[0]!.id, () => new Promise<void>((resolve) => { release = resolve; }));
+      finish.get("primeira")!();
+      await vi.waitFor(() => expect(started).toEqual(["primeira", "independente"]));
+      release();
+      await publishing;
+      finish.get("independente")!();
+      await vi.waitFor(() => expect(started).toEqual(["primeira", "independente", "bloqueada"]), { timeout: 5_000 });
+      expect(store.getTask(newer.id)).toMatchObject({ waitingForSlot: true });
+      finish.get("bloqueada")!();
+      await vi.waitFor(() => expect(started.at(-1)).toBe("mais nova"), { timeout: 5_000 });
+      finish.get("mais nova")!();
+      await settle(store, newer.id);
+      await vi.waitFor(() => expect(executor.hasActiveRuns()).toBe(false));
+    } finally { store.close(); }
+  }, 20_000);
+
+  it("uma tarefa nova espera atrás da mais antiga na mesma pasta, mesmo com outro provedor livre", async () => {
+    const { store, executor, started, finish, project, task } = await queueFixture();
+    try {
+      executor.setExecutionLimits(3, { codex: 1 });
+      const [one, two] = [await project("um"), await project("dois")];
+      await executor.start(task(one.id, "a").id, "codex");
+      expect(await executor.start(task(two.id, "b").id, "codex")).toMatchObject({ waitingForSlot: true });
+      const last = task(two.id, "c", "critical");
+      expect(await executor.start(last.id, "claude")).toMatchObject({ waitingForSlot: true });
+      await vi.waitFor(() => expect(started).toEqual(["a"]));
+      finish.get("a")!();
+      await vi.waitFor(() => expect(started).toEqual(["a", "b"]));
+      expect(store.getTask(last.id)).toMatchObject({ waitingForSlot: true });
+      finish.get("b")!();
+      await vi.waitFor(() => expect(started).toEqual(["a", "b", "c"]), { timeout: 5_000 });
+      finish.get("c")!();
+      await settle(store, last.id);
+      await vi.waitFor(() => expect(executor.hasActiveRuns()).toBe(false));
+    } finally { store.close(); }
+  }, 20_000);
+
+  it("uma falha passageira ao gravar preserva o resultado e libera a vaga", async () => {
+    const { store, executor, started, finish, project, task } = await queueFixture();
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      executor.setExecutionLimits(1, {});
+      const [one, two] = [task((await project("um")).id, "a"), task((await project("dois")).id, "b")];
+      await executor.start(one.id, "codex");
+      await executor.start(two.id, "codex");
+      await vi.waitFor(() => expect(started).toEqual(["a"]));
+      vi.spyOn(store, "finishExecution").mockImplementationOnce(() => { throw new Error("disco cheio"); });
+      finish.get("a")!();
+      await vi.waitFor(() => expect(started).toEqual(["a", "b"]));
+      expect(store.listExecutions(one.id)).toMatchObject([{ status: "completed", output: "resposta de a", usage: { total: 7 } }]);
+      finish.get("b")!();
+      await settle(store, two.id);
+      await vi.waitFor(() => expect(executor.hasActiveRuns()).toBe(false));
+    } finally { errors.mockRestore(); store.close(); }
+  });
+
+  it("quando só o registro mínimo é aceito, a tarefa mostra a falha de gravação", async () => {
+    const { store, executor, started, finish, project, task } = await queueFixture();
+    try {
+      const one = task((await project("um")).id, "a");
+      await executor.start(one.id, "codex");
+      await vi.waitFor(() => expect(started).toEqual(["a"]));
+      const original = store.finishExecution.bind(store);
+      vi.spyOn(store, "finishExecution").mockImplementation((...args) => {
+        if (args[3] === "completed") throw new Error("disco cheio");
+        return original(...args);
+      });
+      finish.get("a")!();
+      await settle(store, one.id);
+      expect(store.getTask(one.id)).toMatchObject({ status: "failed", dispatchLease: null });
+      expect(store.listExecutions(one.id)[0]?.summary).toContain("disco cheio");
+      await vi.waitFor(() => expect(executor.hasActiveRuns()).toBe(false));
+    } finally { store.close(); }
+  });
+
+  it("com o banco indisponível, libera a vaga, avisa no log e grava o resultado quando ele volta", async () => {
+    const { store, executor, started, finish, project, task } = await queueFixture();
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      executor.setExecutionLimits(1, {});
+      const [one, two] = [task((await project("um")).id, "a"), task((await project("dois")).id, "b")];
+      await executor.start(one.id, "codex");
+      await executor.start(two.id, "codex");
+      await vi.waitFor(() => expect(started).toEqual(["a"]));
+      const failing = vi.spyOn(store, "finishExecution").mockImplementation(() => { throw new Error("banco bloqueado"); });
+      finish.get("a")!();
+      await vi.waitFor(() => expect(started).toEqual(["a", "b"]));
+      expect(errors.mock.calls.flat().join("\n")).toContain("banco bloqueado");
+      expect(store.getTask(one.id)?.status).toBe("running");
+      failing.mockRestore();
+      await vi.waitFor(() => expect(store.listExecutions(one.id)).toMatchObject([{ status: "completed", output: "resposta de a" }]), { timeout: 8_000 });
+      finish.get("b")!();
+      await settle(store, two.id);
+      await vi.waitFor(() => expect(executor.hasActiveRuns()).toBe(false));
+    } finally { errors.mockRestore(); store.close(); }
+  }, 15_000);
+
+  it("uma falha ao ler o banco no fim do turno não derruba o host nem trava a fila", async () => {
+    const { store, executor, started, finish, project, task } = await queueFixture();
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      executor.setExecutionLimits(1, {});
+      const [one, two] = [task((await project("um")).id, "a"), task((await project("dois")).id, "b")];
+      await executor.start(one.id, "codex");
+      await executor.start(two.id, "codex");
+      await vi.waitFor(() => expect(started).toEqual(["a"]));
+      vi.spyOn(store, "getExecutionLimits").mockImplementationOnce(() => { throw new Error("leitura falhou"); });
+      finish.get("a")!();
+      await vi.waitFor(() => expect(started).toEqual(["a", "b"]), { timeout: 5_000 });
+      finish.get("b")!();
+      await settle(store, two.id);
+      await vi.waitFor(() => expect(executor.hasActiveRuns()).toBe(false));
+    } finally { errors.mockRestore(); store.close(); }
+  });
+
+  it("um erro depois de iniciar o SSE encerra só aquela resposta", async () => {
+    const { service, store, executor, started, finish, project, task } = await queueFixture();
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const server = createControlRoomServer(service, executor);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("Endereço local indisponível");
+      const base = `http://127.0.0.1:${address.port}/api/control-room`;
+      const one = task((await project("um")).id, "a");
+      await executor.start(one.id, "codex");
+      await vi.waitFor(() => expect(started).toEqual(["a"]));
+      const events = `${base}/executions/${store.listExecutions(one.id)[0]!.id}/events`;
+      vi.spyOn(service, "listExecutionEvents").mockImplementationOnce(() => { throw new Error("replay falhou"); });
+      await expect(fetch(events).then((response) => response.text())).rejects.toThrow();
+      expect(errors.mock.calls.flat().join("\n")).toContain("replay falhou");
+
+      expect((await fetch(`${base}/snapshot`)).status).toBe(200);
+      finish.get("a")!();
+      await settle(store, one.id);
+      expect(await (await fetch(events)).text()).toContain("event: completed");
+      await vi.waitFor(() => expect(executor.hasActiveRuns()).toBe(false));
+    } finally {
+      errors.mockRestore();
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      store.close();
+    }
   });
 
   it("contabiliza o consumo reportado e bloqueia a fila e pedidos explicitos ao esgotar a cota", async () => {

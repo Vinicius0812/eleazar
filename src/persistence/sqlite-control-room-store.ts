@@ -185,6 +185,13 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
       return !own || !other || scopesOverlap(own, other);
     });
   }
+  sharesDirectories(taskId: string, otherTaskId: string): boolean {
+    const own = this.#writeScopes.get(taskId)?.scope;
+    const other = this.#writeScopes.get(otherTaskId)?.scope;
+    if (own && other) return scopesOverlap(own, other);
+    const shared = this.sharedDirectoryIds(this.#taskDirectoryIds(taskId));
+    return this.#taskDirectoryIds(otherTaskId).some((id) => shared.includes(id));
+  }
   /** Lives with the host: a restart ends the processes and the recovery fails their tasks, so nothing stays reserved. */
   readonly #writeScopes = new Map<string, { scope: WriteScope; held: boolean }>();
   reserveWriteScope(taskId: string, scope: WriteScope): void { this.#writeScopes.set(taskId, { scope, held: false }); }
@@ -514,9 +521,16 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
       .map((item) => ({ taskId: stringValue(item, "task_id"), directoryId: stringValue(item, "directory_id"), path: stringValue(item, "path"),
         branch: stringValue(item, "branch"), baseCommit: nullableString(item, "base_commit"), createdAt: stringValue(item, "created_at") }));
   }
-  deleteTaskWorktrees(taskId: string): void {
+  deleteTaskWorktree(taskId: string, directoryId: string): void {
     this.#db.transaction(() => {
-      this.#db.prepare("DELETE FROM task_worktrees WHERE task_id = ?").run(taskId);
+      const removed = this.#db.prepare("SELECT path FROM task_worktrees WHERE task_id = ? AND directory_id = ?").get(taskId, directoryId) as { path: string } | undefined;
+      this.#db.prepare("DELETE FROM task_worktrees WHERE task_id = ? AND directory_id = ?").run(taskId, directoryId);
+      const [remaining] = this.listTaskWorktrees(taskId);
+      if (remaining) {
+        // The task is still isolated; only a path that no longer exists stops being shown.
+        this.#db.prepare("UPDATE tasks SET worktree_path = ? WHERE id = ? AND worktree_path = ? AND dispatch_lease IS NULL").run(remaining.path, taskId, removed?.path ?? null);
+        return;
+      }
       this.#db.prepare("UPDATE tasks SET worktree_path = NULL, uses_worktree = CASE WHEN area_id IS NULL THEN 0 ELSE uses_worktree END WHERE id = ? AND dispatch_lease IS NULL").run(taskId);
     })();
   }
