@@ -57,7 +57,7 @@ ControlRoomService (validação, seleção e política)
 SQLite: projects -> project_directories <- tasks.target_directory_id
 ```
 
-`project_directories` é uma lista ordenada e contém `id`, `name`, `path`, `createdAt` e `isGitRepository`. `task_directory_scopes` persiste a lista ordenada dos diretórios afetados por cada tarefa. As migrações criam um diretório sintético para cada projeto legado que só possui `projects.path` e vinculam cada tarefa antiga a um escopo de um diretório. O campo `projects.path` permanece como diretório principal apenas para compatibilidade.
+`project_directories` é uma lista ordenada e contém `id`, `name`, `path`, `createdAt` e `isGitRepository`. `task_directory_scopes` persiste a lista ordenada dos diretórios afetados por cada tarefa. As migrações criam um diretório sintético para cada projeto legado que só possui `projects.path` e vinculam cada tarefa antiga a um escopo de um diretório. O campo `projects.path` permanece como diretório principal apenas para compatibilidade. As migrações são versionadas e aplicadas em uma única transação; veja [Dados e armazenamento](control-room.md#dados-e-armazenamento).
 
 Cada tarefa declara um `targetDirectoryId` principal e uma lista `directoryIds` que sempre o inclui. Isso torna explícito que um projeto com vários checkouts não significa que toda tarefa tocará todos eles. Um escopo com mais de um diretório nasce em `waiting_approval`; o operador aprova a transição para `queued` antes de qualquer claim de despacho.
 

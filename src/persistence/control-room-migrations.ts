@@ -1,0 +1,75 @@
+import type Database from "better-sqlite3";
+
+/** One schema step. It runs inside the migration transaction, so it must not open or commit another one. */
+export interface Migration {
+  version: number;
+  up(db: Database.Database): void;
+}
+
+/** The database was written by a newer Eleazar: opening it could lose what that version recorded. */
+export class NewerDatabaseError extends Error {
+  constructor(readonly found: number, readonly supported: number) {
+    super(`O banco do Control Room foi aberto por uma versão mais nova do Eleazar (esquema ${found}; esta versão entende até o ${supported}). ` +
+      "Nenhum registro foi alterado. Atualize o Eleazar ou restaure um backup feito por esta versão.");
+    this.name = "NewerDatabaseError";
+  }
+}
+
+/** Databases from before the versioned migrations report 0. */
+export function schemaVersion(db: Database.Database): number {
+  return Number(db.pragma("user_version", { simple: true }));
+}
+
+/** Refuses a newer database. Called before any pragma or statement that writes. */
+export function assertSupportedSchema(db: Database.Database, migrations: readonly Migration[]): void {
+  const found = schemaVersion(db);
+  const supported = latestVersion(migrations);
+  if (found > supported) throw new NewerDatabaseError(found, supported);
+}
+
+/**
+ * Runs the pending steps in one transaction together with the new version number: either the
+ * database reaches the latest schema or it stays exactly as it was. Returns the versions applied.
+ */
+export function migrateSchema(db: Database.Database, migrations: readonly Migration[]): number[] {
+  const latest = latestVersion(migrations);
+  assertSupportedSchema(db, migrations);
+  if (schemaVersion(db) === latest) return [];
+  return db.transaction(() => {
+    // Read again under the write lock: another connection may have migrated while this one waited.
+    assertSupportedSchema(db, migrations);
+    const current = schemaVersion(db);
+    const pending = migrations.filter((migration) => migration.version > current);
+    for (const migration of pending) migration.up(db);
+    if (pending.length) db.pragma(`user_version = ${latest}`);
+    return pending.map((migration) => migration.version);
+  }).immediate();
+}
+
+function latestVersion(migrations: readonly Migration[]): number {
+  migrations.forEach((migration, index) => {
+    if (migration.version !== index + 1) throw new Error("As migrações do banco devem ser numeradas em sequência a partir de 1.");
+  });
+  return migrations.length;
+}
+
+/**
+ * Lookups by task and by execution used by the panel and by the removal of a task. Tables whose
+ * primary key already starts with that column need no index of their own.
+ */
+export const lookupIndexes: Migration = {
+  version: 2,
+  up: (db) => {
+    db.exec(`
+      CREATE INDEX executions_by_task ON executions(task_id);
+      CREATE INDEX execution_logs_by_execution ON execution_logs(execution_id);
+      CREATE INDEX execution_permissions_by_execution ON execution_permissions(execution_id);
+      CREATE INDEX task_transitions_by_task ON task_transitions(task_id);
+      CREATE INDEX delegation_decisions_by_task ON delegation_decisions(task_id);
+      CREATE INDEX task_outbound_actions_by_task ON task_outbound_actions(task_id);
+      CREATE INDEX task_outbound_actions_by_status ON task_outbound_actions(status);
+      CREATE INDEX task_directory_scopes_by_directory ON task_directory_scopes(directory_id);
+      CREATE INDEX tasks_by_project ON tasks(project_id);
+    `);
+  }
+};

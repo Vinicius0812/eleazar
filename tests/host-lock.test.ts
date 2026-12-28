@@ -94,6 +94,21 @@ it("refuses a second host with the same data before it recovers or migrates anyt
   } finally { owner.release(); }
 }, 30_000);
 
+it("refuses a database of a newer version with a readable message, and leaves the data free", async () => {
+  await runningTask();
+  const database = new Database(join(data, "control-room.sqlite"));
+  try { database.pragma("user_version = 99"); } finally { database.close(); }
+  const before = records();
+  const { server, port } = await listen();
+  await close(server);
+  const { code, output } = await startHost(port);
+  expect(code).toBe(1);
+  expect(output).toContain("versão mais nova do Eleazar");
+  expect(output).not.toContain("NewerDatabaseError");
+  expect(records()).toEqual(before);
+  acquireHostLock(data).release();
+}, 30_000);
+
 it("refuses an occupied port without touching the running task, and leaves the data free", async () => {
   await runningTask();
   const before = records();

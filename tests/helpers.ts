@@ -1,3 +1,5 @@
+import type Database from "better-sqlite3";
+
 import { AcpAgentAdapter } from "../src/adapters/acp-agent-adapter.js";
 import { builtInProviders } from "../src/adapters/built-in-providers.js";
 import type { AcpClient } from "../src/adapters/acp-client.js";
@@ -28,5 +30,12 @@ export function acpRegistry(clients: Record<string, Pick<AcpClient, "inspect">> 
     catalogPolicy: { selectableModes: modes[id] ?? ["default"], allSettings: id === "claude" } })), stored);
 }
 
-export const preferences = (fields: Partial<ProviderPreferences> = {}): ProviderPreferences =>
+/** Turns a current database into one from before the versioned migrations. The caller then removes what that release did not have. */
+export function downgradeToUnversioned(db: Database.Database): void {
+  const indexes = db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL").all() as Array<{ name: string }>;
+  for (const { name } of indexes) db.exec(`DROP INDEX "${name}"`);
+  db.pragma("user_version = 0");
+}
+
+export const preferences =(fields: Partial<ProviderPreferences> = {}): ProviderPreferences =>
   ({ enabled: true, automatic: true, executablePath: null, defaultModel: null, ...fields });

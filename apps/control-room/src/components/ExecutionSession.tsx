@@ -6,7 +6,7 @@ import { AutomaticEditHistory } from "./AutomaticEditHistory.js";
 import { AgentMarkdown } from "./AgentMarkdown.js";
 import { LoadingOverlay } from "./LoadingOverlay.js";
 import { useExecutionSession, type ConnectionState } from "./useExecutionSession.js";
-import { terminalEventKinds, type ControlRoomClient, type ExecutionDetail, type ExecutionEvent, type ExecutionPermission } from "../services/contracts.js";
+import { type ControlRoomClient, type ExecutionDetail, type ExecutionEvent, type ExecutionPermission } from "../services/contracts.js";
 import { readableSummary } from "../services/run-messages.js";
 
 const connectionCopy: Record<ConnectionState, string> = {
@@ -34,7 +34,8 @@ export function ExecutionSession({ client, executionId, showRequest = true, show
   retryDelayMs?: (attempt: number) => number;
 }) {
   const session = useExecutionSession(client, executionId, onChanged, retryDelayMs);
-  const { detail, permissions, items, plan, connection, error, actionError, pendingAction } = session;
+  const { detail, permissions, connection, error, actionError, pendingAction } = session;
+  const { items, plan, started, settled, active: hasEvents, autoDecisions } = session.view;
   if (!detail && connection !== "error") return <div className="loading-area"><LoadingOverlay label="Carregando sessão…" /></div>;
   if (!detail) {
     return <div className="error" role="alert">
@@ -42,16 +43,14 @@ export function ExecutionSession({ client, executionId, showRequest = true, show
     </div>;
   }
   const { execution, task } = detail;
-  const outcome = failedOutcome(execution, session.events);
-  const settled = session.events.some((event) => terminalEventKinds.includes(event.kind));
+  const outcome = failedOutcome(execution, session.view.failure);
   const active = (execution.status === "running" || execution.status === "planned") && !settled;
   const pending = permissions.filter((permission) => permission.status === "pending");
   const decided = permissions.filter((permission) => permission.status !== "pending");
-  const preparing = active && execution.status === "planned" && !session.events.some((event) => event.kind === "started");
+  const preparing = active && execution.status === "planned" && !started;
   const queued = preparing && task.waitingForSlot;
-  const editPolicy = session.events.filter((event) => event.kind === "edit_policy").at(-1)?.payload;
+  const editPolicy = session.view.editPolicy?.payload;
   const autonomy = recordedPolicy(editPolicy?.autonomy);
-  const hasEvents = session.events.some((event) => event.kind !== "started");
   // Persisted fallback for runs without streamed text (legacy history or a reload). For a failed or
   // cancelled run it is kept as partial output, unless it merely repeats the reason shown above.
   const persisted = execution.output?.trim() || "";
@@ -101,7 +100,7 @@ export function ExecutionSession({ client, executionId, showRequest = true, show
         {body && <AgentMarkdown>{body}</AgentMarkdown>}
       </AgentConversation>
       {pending.map((permission) => <PermissionCard key={permission.id} permission={permission} busy={pendingAction} onChoose={(optionId) => void session.respond(permission.id, optionId)} />)}
-      <AutomaticEditHistory events={session.events} />
+      <AutomaticEditHistory events={autoDecisions} />
       {decided.length > 0 && (
         <div className="session-tools">
           <div className="task-turn-heading"><Terminal size={16} aria-hidden="true" /><h3>Decisões de permissão</h3></div>
@@ -135,8 +134,7 @@ const outcomeFallback: Record<OutcomeKind, string> = {
  * refreshed, so it counts as much as `execution.status`; the persisted summary wins as the fuller text.
  * Returns null for running and completed runs.
  */
-function failedOutcome(execution: ExecutionDetail["execution"], events: ExecutionEvent[]): { kind: OutcomeKind; message: string | null } | null {
-  const event = [...events].reverse().find((item) => item.kind === "failed" || item.kind === "cancelled" || item.kind === "interrupted");
+function failedOutcome(execution: ExecutionDetail["execution"], event: ExecutionEvent | null): { kind: OutcomeKind; message: string | null } | null {
   const kind: OutcomeKind | null = event ? event.kind as OutcomeKind : execution.status === "failed" || execution.status === "cancelled" ? execution.status : null;
   if (!kind) return null;
   const payload = event?.payload;

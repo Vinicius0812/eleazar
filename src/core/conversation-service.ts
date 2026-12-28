@@ -434,9 +434,9 @@ export class ConversationService {
     throw failure("Proposta nao encontrada.", 404);
   }
 
-  events(conversationId: string, afterSequence = 0): ConversationEvent[] {
+  events(conversationId: string, afterSequence = 0, limit?: number): ConversationEvent[] {
     this.#require(conversationId);
-    return this.store.listConversationEvents(conversationId, afterSequence);
+    return this.store.listConversationEvents(conversationId, afterSequence, limit);
   }
 
   onEvent(conversationId: string, listener: (event: ConversationEvent) => void): () => void {

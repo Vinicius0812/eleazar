@@ -15,7 +15,7 @@ import { Orchestrator } from "../src/core/orchestrator.js";
 import { parseRoutingSettings, rankRouting, type RoutingEntry } from "../src/core/routing-intelligence.js";
 import { defaultRoutingSettings, type FeedbackRating, type RoutingEvidence, type RoutingStrategy } from "../src/core/routing-intelligence-types.js";
 import { SqliteControlRoomStore } from "../src/persistence/sqlite-control-room-store.js";
-import { acpRegistry, preferences } from "./helpers.js";
+import { acpRegistry, downgradeToUnversioned, preferences } from "./helpers.js";
 
 const entry = (model: string, facts: Partial<RoutingEvidence>, extra: Partial<RoutingEntry> = {}): RoutingEntry => ({
   provider: "claude", model, affinity: 50, exclusion: null,
@@ -226,6 +226,7 @@ describe("escolha automática pelo histórico", () => {
     await db.backup(copy);
     db.close();
     const legacy = new Database(copy);
+    downgradeToUnversioned(legacy);
     legacy.exec("ALTER TABLE delegation_decisions DROP COLUMN routing_json; DROP TABLE routing_settings; DROP TABLE execution_feedback");
     legacy.close();
     const reopened = new SqliteControlRoomStore(copy);

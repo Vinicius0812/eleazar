@@ -122,8 +122,19 @@ export class ProjectTerminals {
   subscribe(sessionId: string, afterSequence: number, listener: Listener): () => void {
     const session = this.#require(sessionId);
     for (const event of session.events) if (event.sequence > afterSequence) listener(event);
+    return this.follow(sessionId, listener);
+  }
+
+  /** Only what happens from now on. */
+  follow(sessionId: string, listener: Listener): () => void {
+    const session = this.#require(sessionId);
     session.listeners.add(listener);
     return () => { session.listeners.delete(listener); };
+  }
+
+  eventsAfter(sessionId: string, afterSequence: number, limit: number): TerminalEvent[] {
+    const { events, sequence } = this.#require(sessionId);
+    return bufferedEvents(sessionId, events, sequence, afterSequence, limit);
   }
 
   #stdout(session: Session, chunk: string): void {
@@ -173,6 +184,22 @@ export class ProjectTerminals {
     if (!session) throw Object.assign(new Error("Terminal nao encontrado."), { statusCode: 404 });
     return session;
   }
+}
+
+/**
+ * Kept events after the sequence, oldest first. A reader too slow for the buffer gets one notice in
+ * place of the output already dropped, so a gap is never silent.
+ */
+export function bufferedEvents(sessionId: string, events: readonly TerminalEvent[], lastSequence: number, afterSequence: number, limit: number): TerminalEvent[] {
+  // Sequences have no holes, so the position is arithmetic. An empty buffer lost everything up to the last one.
+  const first = events[0]?.sequence ?? lastSequence + 1;
+  const dropped = first - 1 - afterSequence;
+  if (afterSequence === 0 || dropped <= 0) {
+    const start = Math.max(0, afterSequence + 1 - first);
+    return events.slice(start, start + limit);
+  }
+  return [{ sessionId, sequence: first - 1, id: `${sessionId}:${first - 1}`, kind: "stderr", createdAt: new Date().toISOString(),
+    text: `[Eleazar: a saída passou do limite do buffer e ${dropped} ${dropped === 1 ? "trecho foi descartado" : "trechos foram descartados"}]\n` }, ...events.slice(0, limit - 1)];
 }
 
 /** Git for Windows' bash on Windows (never the WSL launcher in System32); the system bash elsewhere. */

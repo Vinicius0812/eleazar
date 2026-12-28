@@ -521,7 +521,7 @@ describe("Chat", () => {
     expect(card.getByText("Claude Code")).toBeInTheDocument();
     await user.click(card.getByRole("button", { name: "Executar" }));
     expect(execute).toHaveBeenCalledWith("c1", "p1");
-    act(() => emit({ conversationId: "c1", sequence: 5, id: "c1:5", kind: "updated", payload: { message: answer({ kind: "proposals", content: "Uma tarefa.", proposals: [proposal({ status: "executed", taskId: "task-new" })] }) }, createdAt: "2026-01-01T00:00:00.000Z" }));
+    await act(async () => emit({ conversationId: "c1", sequence: 5, id: "c1:5", kind: "updated", payload: { message: answer({ kind: "proposals", content: "Uma tarefa.", proposals: [proposal({ status: "executed", taskId: "task-new" })] }) }, createdAt: "2026-01-01T00:00:00.000Z" }));
     const live = within(await screen.findByRole("group", { name: "Proposta: Corrigir login" }));
     expect(await live.findByRole("link", { name: /Abrir tarefa/ })).toHaveAttribute("href", "#/tasks/task-new");
     expect(live.getByText("Trabalhando", { selector: ".status" })).toBeInTheDocument();

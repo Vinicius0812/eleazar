@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowDown, FilePen, FileSearch, FileText, Globe, ListChecks, SquareTerminal, Trash2, Wrench, type LucideIcon } from "lucide-react";
 
 import { AgentGlyph } from "./AgentGlyph.js";
 import { AgentMarkdown } from "./AgentMarkdown.js";
-import type { ConversationItem, PlanEntry, ToolActivity } from "./useExecutionSession.js";
+import type { ConversationItem, PlanEntry, ToolActivity } from "./session-log.js";
 
 const toolStatusCopy: Record<string, string> = { pending: "Pendente", in_progress: "Em andamento", completed: "Concluída", failed: "Falhou" };
 const planStatusCopy: Record<string, string> = { pending: "A fazer", in_progress: "Em andamento", completed: "Feito" };
@@ -45,7 +45,7 @@ export function AgentConversation({ provider, items, plan, active, waiting, chil
       {plan.length > 0 && <PlanCard plan={plan} />}
       <div ref={area} className="conversation-log" role="log" aria-live="off" aria-label="Conversa com o agente" {...(bounded ? { tabIndex: 0, onScroll } : {})}>
         {items.map((item) => item.kind === "message"
-          ? <div className="conversation-message" key={item.id}><AgentGlyph provider={provider} size={18} /><AgentMarkdown>{item.text}</AgentMarkdown></div>
+          ? <AgentMessage key={item.id} provider={provider} text={item.text} />
           : <ToolGroup key={item.id} tools={item.tools} />)}
         {children && <div className="conversation-message"><AgentGlyph provider={provider} size={18} />{children}</div>}
         {waiting && <p className="session-waiting">{waiting}</p>}
@@ -58,6 +58,11 @@ export function AgentConversation({ provider, items, plan, active, waiting, chil
     </div>
   );
 }
+
+/** Only the message still being written is parsed again as its text arrives. */
+const AgentMessage = memo(function AgentMessage({ provider, text }: { provider: string | null; text: string }) {
+  return <div className="conversation-message"><AgentGlyph provider={provider} size={18} /><AgentMarkdown>{text}</AgentMarkdown></div>;
+});
 
 /** Some agents already put the full path in the title. */
 function extraLocations(tool: ToolActivity): string[] {
@@ -74,7 +79,7 @@ export function shortPath(path: string): string {
   return `…/${parts.slice(-3).join("/")}`;
 }
 
-function ToolGroup({ tools }: { tools: ToolActivity[] }) {
+const ToolGroup = memo(function ToolGroup({ tools }: { tools: ToolActivity[] }) {
   return (
     <ul className="conversation-tools" aria-label="Atividade de ferramentas">
       {tools.map((tool) => {
@@ -89,7 +94,7 @@ function ToolGroup({ tools }: { tools: ToolActivity[] }) {
       })}
     </ul>
   );
-}
+});
 
 function PlanCard({ plan }: { plan: PlanEntry[] }) {
   const done = plan.filter((entry) => entry.status === "completed").length;

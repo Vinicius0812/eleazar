@@ -63,6 +63,15 @@ describe("HTTP Control Room client", () => {
         expect.objectContaining({ method: "POST", body: JSON.stringify(payload) }));
     }
   });
+  it("asks for one page of the run history and keeps the status of a refusal", async () => {
+    const page = { items: [], nextCursor: null };
+    const fetch = vi.fn().mockResolvedValueOnce(Response.json(page)).mockResolvedValueOnce(Response.json({ error: "Rota nao encontrada." }, { status: 404 }));
+    stubApi(fetch);
+    const client = createHttpControlRoomClient("/api/control-room");
+    await expect(client.listExecutionHistory!({ limit: 50, before: 71, taskId: "a&b" })).resolves.toEqual(page);
+    expect(fetch).toHaveBeenCalledWith("/api/control-room/executions?limit=50&before=71&taskId=a%26b", expect.objectContaining({ cache: "no-store" }));
+    await expect(client.listExecutionHistory!({ limit: 50 })).rejects.toMatchObject({ status: 404 });
+  });
   it("encodes project and folder in the Git history request", async () => {
     const history = { branch: null, commits: [] };
     const fetch = vi.fn().mockResolvedValue(Response.json(history));

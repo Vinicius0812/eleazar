@@ -7,6 +7,7 @@ const { homedir } = require("node:os");
 const { createInterface } = require("node:readline");
 const { pathToFileURL } = require("node:url");
 const { activeWork, externalUrl, permissionAllowed, safeOutput } = require("./security.cjs");
+const { createLog, failureMessage, wholeLines } = require("./desktop-log.cjs");
 
 const runtime = join(process.resourcesPath, "runtime");
 const ui = "http://127.0.0.1:4173";
@@ -15,8 +16,12 @@ const smoke = process.argv.includes("--eleazar-smoke");
 if (smoke) app.setPath("userData", mkdtempSync(join(process.env.ELEAZAR_SMOKE_ROOT || app.getPath("temp"), "eleazar-test-")));
 const data = app.getPath("userData");
 let child, window, server, stopping = false, ready = false, closeAllowed = false, asking = false;
-// Only for the report of a failed smoke: what was being done, how the server ended and the end of its error output.
+// For the report of a failure: what was being done, how the server ended and the end of its error output.
 let step = "início", failed = false, backendExit = "", backendErrors = "";
+// The user's folder in every form it takes in an error: plain, inside JSON, with slashes and as an address.
+const homes = [homedir(), homedir().replaceAll("\\", "\\\\"), homedir().replaceAll("\\", "/"), pathToFileURL(homedir()).href];
+const safe = text => safeOutput(text, process.env, homes);
+const log = createLog({ path: join(data, "logs", "desktop.log"), clean: safe });
 // What the handlers decided, for the smoke checks. In the smoke, links are only recorded, never opened.
 const record = { opened: [], refused: [], deniedPermissions: [] };
 const openExternal = smoke ? async url => { record.opened.push(url); } : url => shell.openExternal(url);
@@ -90,20 +95,17 @@ function fail(error) {
   if (stopping || failed) return;
   failed = true;
   ready = false;
-  if (smoke) {
-    const failedStep = step; // the checks may go on until the report
-    // The exit of the server may arrive before the end of its output, or right after the error it caused.
-    setTimeout(() => {
-      const safe = text => safeOutput(text, process.env, [homedir(), pathToFileURL(homedir()).href]);
-      console.error("Falha no teste do Eleazar. Etapa: " + failedStep + ". " + safe(error?.message || error?.name || "Erro sem descrição."));
-      if (backendExit) console.error(backendExit);
-      console.error("Saída de erro do servidor local: " + (safe(backendErrors) || "vazia"));
-      shutdown(1);
-    }, 500);
-    return;
-  }
-  dialog.showErrorBox("Eleazar", "Não foi possível manter o painel local aberto. Verifique se outro Eleazar está aberto com os mesmos dados, se as portas 4173 e 4317 estão livres e se há permissão para gravar em " + data);
-  shutdown(1);
+  const failedStep = step; // the smoke checks may go on until the report
+  // The exit of the server may arrive before the end of its output, or right after the error it caused.
+  setTimeout(() => {
+    const busyPort = error?.code === "EADDRINUSE" ? "a porta 4173 já está em uso por outro programa. " : "";
+    const cause = busyPort + safe(error?.message || error?.name);
+    log.write("app", "Falha. Etapa: " + failedStep + ". " + (error?.stack || cause));
+    const text = failureMessage({ step: failedStep, cause, exit: backendExit, output: safe(backendErrors), logPath: log.path });
+    if (smoke) console.error("Falha no teste do Eleazar. " + safe(text));
+    else dialog.showErrorBox("Eleazar", text);
+    shutdown(1);
+  }, 500);
 }
 
 function startBackend() {
@@ -113,14 +115,20 @@ function startBackend() {
     delete env.NODE_OPTIONS;
     delete env.NODE_PATH;
     child = spawn(join(runtime, "node.exe"), [join(runtime, "backend.mjs")], {
-      cwd: data, env, windowsHide: true, stdio: ["ignore", "pipe", smoke ? "pipe" : "ignore", "ipc"]
+      cwd: data, env, windowsHide: true, stdio: ["ignore", "pipe", "pipe", "ipc"]
     });
-    child.stderr?.setEncoding("utf8").on("data", text => { backendErrors = (backendErrors + text).slice(-20000); });
+    backendExit = backendErrors = ""; // a restarted server does not answer for the previous one
+    const lines = wholeLines(line => {
+      backendErrors = (backendErrors + line + "\n").slice(-20000);
+      log.write("servidor", line);
+    });
+    child.stderr.setEncoding("utf8").on("data", lines.push).on("end", lines.end);
     let started = false; // `ready` is also cleared by a failure elsewhere
     const timer = setTimeout(() => reject(Error("O servidor local não ficou pronto em 30 s.")), 30000);
     child.once("error", error => { clearTimeout(timer); child = undefined; reject(error); });
     child.once("exit", (code, signal) => {
       backendExit = "O servidor local encerrou com " + (signal ? "o sinal " + signal : "o código " + code) + (started ? ", depois de ficar pronto." : ", antes de ficar pronto.");
+      log.write("app", backendExit);
       clearTimeout(timer);
       child = undefined;
       ready = false;
@@ -141,6 +149,7 @@ function startBackend() {
 }
 
 async function openPanel() {
+  log.write("app", "Eleazar " + app.getVersion() + " iniciado.");
   step = "abrir a interface local";
   await serveUi();
   step = "iniciar o servidor local";
@@ -195,7 +204,7 @@ async function openPanel() {
     step = "verificar o aplicativo";
     await require("./smoke-checks.cjs").runSmokeChecks(window, ui, record);
     if (!failed) shutdown(); // otherwise fail() is about to report and end it
-  }
+  } else step = "manter o painel aberto";
 }
 
 async function createSmokeProject() {

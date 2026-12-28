@@ -392,11 +392,27 @@ export interface DispatchAttempt {
   execution: TaskExecution;
 }
 
+/** An execution without its full answer, which only the execution detail loads. */
+export type ExecutionSummary = Omit<TaskExecution, "output">;
+
+export interface ExecutionHistoryQuery {
+  taskId?: string;
+  /** `nextCursor` of the previous page; absent for the newest executions. */
+  before?: number;
+  limit: number;
+}
+
+/** Newest first. The cursor is stable: executions created meanwhile never shift the next pages. */
+export interface ExecutionHistoryPage {
+  items: Array<{ execution: ExecutionSummary; taskTitle: string; projectId: string; lastLog: ExecutionLog | null }>;
+  nextCursor: number | null;
+}
+
 /** Read-only aggregate exposed by the local HTTP API. */
 export interface ControlRoomSnapshot {
   projects: LocalProject[];
   tasks: ControlRoomTask[];
-  executions: TaskExecution[];
+  executions: ExecutionSummary[];
   logs: ExecutionLog[];
   actions: TaskOutboundAction[];
   pullRequests: TaskPullRequest[];
@@ -560,6 +576,14 @@ export interface ControlRoomStore extends ProjectMemoryStore, UsageHistoryStore,
   getExecution(id: string): TaskExecution | null;
   updateExecution(execution: TaskExecution): void;
   listExecutions(taskId: string): TaskExecution[];
+  /** Consistent aggregate in a number of queries that does not depend on how many records exist. */
+  readSnapshot(excludeAreaTasks?: boolean): ControlRoomSnapshot;
+  listExecutionHistory(query: ExecutionHistoryQuery): ExecutionHistoryPage;
+  /** Most recent execution of each task, in the given order; tasks without one are skipped. */
+  listLatestExecutions(taskIds: readonly string[]): ExecutionSummary[];
+  hasRunningExecution(provider: ProviderName): boolean;
+  /** Tokens per provider: in total, and in executions that finished from `since` until just before `until` (ISO, UTC). */
+  tokensByProvider(since: string, until: string): Map<string, { total: number; period: number }>;
   listExecutionFiles(executionId: string): ExecutionFileChange[];
   appendLog(log: ExecutionLog): void;
   listLogs(executionId: string): ExecutionLog[];
@@ -569,7 +593,7 @@ export interface ControlRoomStore extends ProjectMemoryStore, UsageHistoryStore,
   listTransitions(taskId: string): TaskTransition[];
   setExecutionMetadata(executionId: string, leaseId: string, transport: TaskExecution["transport"], model: string | null, sessionId?: string | null): boolean;
   appendExecutionEvent(executionId: string, leaseId: string, kind: string, payload: Record<string, unknown>): ExecutionEvent | null;
-  listExecutionEvents(executionId: string, afterSequence?: number): ExecutionEvent[];
+  listExecutionEvents(executionId: string, afterSequence?: number, limit?: number): ExecutionEvent[];
   requestExecutionPermission(permission: ExecutionPermission): ExecutionEvent | null;
   getExecutionPermission(permissionId: string): ExecutionPermission | null;
   listExecutionPermissions(executionId: string): ExecutionPermission[];
@@ -595,6 +619,8 @@ export interface ControlRoomStore extends ProjectMemoryStore, UsageHistoryStore,
   createOutboundAction(action: TaskOutboundAction): void;
   getOutboundAction(id: string): TaskOutboundAction | null;
   listOutboundActions(taskId?: string): TaskOutboundAction[];
+  /** Only the ones waiting for a decision or being carried out; finished ones are never read. */
+  listActiveOutboundActions(): TaskOutboundAction[];
   /** Compare-and-set on the status so two decisions cannot both win. */
   setTaskPinned(taskId: string, pinnedAt: string | null): ControlRoomTask | null;
   saveSkill(skill: Skill): void;

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent, type Keyboard
 import { Eraser, Power, RotateCcw, TerminalSquare } from "lucide-react";
 
 import type { ControlRoomClient, Project, TerminalEvent, TerminalSession } from "../services/contracts.js";
+import { inBatches } from "../services/in-batches.js";
 import { Select } from "./Select.js";
 
 /** Output kept on screen; the host keeps more for a reload. */
@@ -51,13 +52,18 @@ export function ProjectTerminal({ client, project }: { client: ControlRoomClient
     if (!session) return;
     const controller = new AbortController();
     let last: string | undefined;
+    let sequence = 0;
     let stopped = false;
+    const show = inBatches<TerminalEvent>((received) => { if (!stopped) setEvents((current) => [...current, ...received].slice(-maxLines)); });
     async function follow() {
       while (!stopped) {
         try {
           const exited = await client.streamTerminalEvents(session!.id, { afterId: last, signal: controller.signal, onEvent: (event) => {
+            // A reconnection may repeat what is already on screen.
+            if (event.sequence <= sequence) return;
+            sequence = event.sequence;
             last = event.id;
-            setEvents((current) => [...current, event].slice(-maxLines));
+            show(event);
             if (event.kind === "done") setSession((current) => current && { ...current, busy: false, cwd: event.cwd ?? current.cwd });
             if (event.kind === "input") setSession((current) => current && { ...current, busy: true });
             if (event.kind === "exit") setSession((current) => current && { ...current, busy: false, closed: true, exitCode: event.exitCode ?? null });

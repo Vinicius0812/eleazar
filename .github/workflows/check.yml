@@ -20,3 +20,23 @@ jobs:
       - run: npm ci
       - run: npm ci --prefix apps/control-room
       - run: npm run check:all
+
+  # Packages the app and opens it in a hidden window. Nothing is signed, published or kept.
+  desktop:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            apps/control-room/package-lock.json
+            apps/desktop/package-lock.json
+      - run: npm ci
+      - run: npm ci --prefix apps/control-room
+      - run: npm ci --prefix apps/desktop
+      - run: npm --prefix apps/desktop run build
+      - run: npm --prefix apps/desktop run smoke

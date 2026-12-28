@@ -39,7 +39,7 @@ npm --prefix apps/desktop run smoke   # opcional
 ```
 
 - O `build` compila o núcleo e a interface, prepara o runtime (Node.js, SQLite e interface) e gera o instalador NSIS. O empacotamento usa `--publish never`: nada é enviado para fora da máquina.
-- O `smoke` é opcional. Ele abre uma cópia temporária do aplicativo em janela oculta, cria um projeto de exemplo e verifica o editor, sem chamar modelos e sem executar o instalador. As portas `4173` e `4317` precisam estar livres. Se der certo, a última linha é `Eleazar OK: interface isolada, API, SQLite temporário e editor Monaco.`
+- O `smoke` é opcional. Ele abre uma cópia temporária do aplicativo em janela oculta, cria um projeto de exemplo e verifica o editor, sem chamar modelos e sem executar o instalador. Depois, ele abre o aplicativo outra vez com a porta `4317` ocupada de propósito e confere se a falha mostra a causa e o caminho do registro. As portas `4173` e `4317` precisam estar livres no início. Se der certo, a última linha é `Eleazar OK: interface isolada, API, SQLite temporário, editor Monaco e registro de falhas.` O CI roda o mesmo teste a cada push e pull request.
 
 ### Arquivo gerado
 
@@ -180,7 +180,15 @@ O aviso aparece porque o executável não tem assinatura digital. Clique em **Ma
 
 ### O aplicativo não abre: "Não foi possível manter o painel local aberto"
 
-As portas `4173` e `4317` estão ocupadas, geralmente por um `npm run control-room` ou outra instância do Eleazar, outro Eleazar já usa os mesmos dados, ou não há permissão para gravar em `%APPDATA%\Eleazar`. Feche o outro processo e abra o Eleazar de novo. A segunda instância é recusada antes de alterar os dados, então o trabalho da primeira continua. Não é preciso apagar o arquivo `host.lock`.
+A mensagem mostra a etapa, a causa, a última saída de erro do servidor local e o caminho do registro completo:
+
+```text
+%APPDATA%\Eleazar\logs\desktop.log
+```
+
+O registro guarda a abertura do aplicativo, os erros do servidor local e as falhas. Ele fica só na sua máquina, em até três arquivos de cerca de 1 MB (`desktop.log`, `desktop.log.1` e `desktop.log.2`). Valores de variáveis de ambiente com nome de credencial, formatos comuns de token e o caminho da sua pasta de usuário são removidos antes da gravação. Essa limpeza não reconhece todo dado sensível: um erro pode citar nomes de projetos ou arquivos, então leia o registro antes de enviá-lo a alguém.
+
+Se a causa for uma versão mais nova do banco, instale a versão atual do Eleazar. Nos outros casos, o mais comum é que as portas `4173` e `4317` estejam ocupadas, geralmente por um `npm run control-room` ou outra instância do Eleazar, que outro Eleazar já use os mesmos dados ou que não haja permissão para gravar em `%APPDATA%\Eleazar`. Feche o outro processo e abra o Eleazar de novo. A segunda instância é recusada antes de alterar os dados, então o trabalho da primeira continua. Não é preciso apagar o arquivo `host.lock`.
 
 ### Falha do better-sqlite3 durante o build (pessoa responsável)
 

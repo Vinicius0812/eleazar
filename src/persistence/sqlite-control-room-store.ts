@@ -5,9 +5,13 @@ import { basename, dirname, resolve, sep } from "node:path";
 import Database from "better-sqlite3";
 
 import type {
+  ControlRoomSnapshot,
   ControlRoomStore,
   ControlRoomTask,
   DelegationDecision,
+  ExecutionHistoryPage,
+  ExecutionHistoryQuery,
+  ExecutionSummary,
   ExecutionLog,
   ExecutionFileChange,
   ExecutionEvent,
@@ -37,6 +41,7 @@ import {
 import type { ExecutionFeedback, RoutingDecision, RoutingDecisionFilter, RoutingEvidence, RoutingSettings, RoutingStore } from "../core/routing-intelligence-types.js";
 import type { UsageExecutionRow, UsagePlanningRow, UsageRunRow, UsageScope } from "../core/usage-history-types.js";
 import { scopesOverlap, type WriteScope } from "../core/write-scope.js";
+import { assertSupportedSchema, lookupIndexes, migrateSchema, type Migration } from "./control-room-migrations.js";
 import { prunePrivateImages, readPrivateImage, removePrivateImage, writePrivateImage } from "./private-image-files.js";
 
 /** Operator choices of an existing database, read without migrating or writing to it. */
@@ -57,15 +62,23 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
   constructor(databasePath: string) {
     mkdirSync(dirname(databasePath), { recursive: true });
     this.#db = new Database(databasePath);
-    this.#db.pragma("journal_mode = WAL");
-    this.#db.pragma("foreign_keys = ON");
-    this.#migrate();
-    this.#db.transaction(() => {
-      const exists = this.#db.prepare("SELECT 1 FROM conversation_images WHERE id = ?");
-      prunePrivateImages(this.#conversationImageDirectory(), (id) => Boolean(exists.get(id)));
-      const taskImageExists = this.#db.prepare("SELECT 1 FROM task_input_images WHERE image_id = ?");
-      prunePrivateImages(this.#taskImageDirectory(), (id) => Boolean(taskImageExists.get(id)));
-    }).immediate();
+    try {
+      const migrations: Migration[] = [{ version: 1, up: () => this.#createBaseSchema() }, lookupIndexes];
+      assertSupportedSchema(this.#db, migrations);
+      this.#db.pragma("journal_mode = WAL");
+      this.#db.pragma("foreign_keys = ON");
+      migrateSchema(this.#db, migrations);
+      this.#db.transaction(() => {
+        const exists = this.#db.prepare("SELECT 1 FROM conversation_images WHERE id = ?");
+        prunePrivateImages(this.#conversationImageDirectory(), (id) => Boolean(exists.get(id)));
+        const taskImageExists = this.#db.prepare("SELECT 1 FROM task_input_images WHERE image_id = ?");
+        prunePrivateImages(this.#taskImageDirectory(), (id) => Boolean(taskImageExists.get(id)));
+      }).immediate();
+    } catch (error) {
+      // Nobody else can close this handle, and an open one keeps the files locked on Windows.
+      this.close();
+      throw error;
+    }
   }
 
   close(): void {
@@ -115,10 +128,9 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
       WHERE project_id = @projectId AND revision = @oldRevision`).run(params).changes === 1;
   }
   listProjects(): LocalProject[] {
-    return this.#db.prepare("SELECT * FROM projects ORDER BY created_at DESC").all().map((row) => {
-      const item = row as Row;
-      return mapProject(row, this.#directoriesFor(stringValue(item, "id")));
-    }).filter(isPresent);
+    const directories = groupRows(this.#db.prepare("SELECT * FROM project_directories ORDER BY project_id, position").all(), "project_id");
+    return this.#db.prepare("SELECT * FROM projects ORDER BY created_at DESC").all().map((row) =>
+      mapProject(row, (directories.get(stringValue(row as Row, "id")) ?? []).map(mapDirectory).filter(isPresent))).filter(isPresent);
   }
   setProjectAutoDelegate(id: string, autoDelegate: boolean): LocalProject | null {
     this.#db.prepare("UPDATE projects SET auto_delegate = ? WHERE id = ?").run(autoDelegate ? 1 : 0, id);
@@ -165,7 +177,10 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
       || Boolean(this.#db.prepare("SELECT 1 FROM project_areas WHERE directory_id = ? AND archived_at IS NULL LIMIT 1").get(directoryId));
   }
   hasActiveDispatchForDirectories(directoryIds: readonly string[], excludingTaskId?: string): boolean {
-    directoryIds = this.sharedDirectoryIds(directoryIds);
+    return this.#hasActiveDispatch(this.#sharedDirectoryIds(directoryIds, this.#resolveFolders()), excludingTaskId);
+  }
+  /** `directoryIds` already includes every registered folder that shares files with the requested ones. */
+  #hasActiveDispatch(directoryIds: readonly string[], excludingTaskId?: string): boolean {
     if (!directoryIds.length) return false;
     const placeholders = directoryIds.map(() => "?").join(", ");
     const rows = this.#db.prepare(`SELECT DISTINCT t.id FROM tasks t JOIN task_directory_scopes scope ON scope.task_id = t.id
@@ -189,7 +204,7 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
     const own = this.#writeScopes.get(taskId)?.scope;
     const other = this.#writeScopes.get(otherTaskId)?.scope;
     if (own && other) return scopesOverlap(own, other);
-    const shared = this.sharedDirectoryIds(this.#taskDirectoryIds(taskId));
+    const shared = this.#sharedDirectoryIds(this.#taskDirectoryIds(taskId), this.#resolveFolders());
     return this.#taskDirectoryIds(otherTaskId).some((id) => shared.includes(id));
   }
   /** Lives with the host: a restart ends the processes and the recovery fails their tasks, so nothing stays reserved. */
@@ -202,15 +217,42 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
   releaseWriteScope(taskId: string): void { this.#writeScopes.delete(taskId); }
   heldWriteTaskIds(): string[] { return [...this.#writeScopes].filter(([, entry]) => entry.held).map(([id]) => id); }
   hasActivePublicationForDirectories(directoryIds: readonly string[], excludingActionId?: string): boolean {
-    const shared = this.sharedDirectoryIds(directoryIds);
-    if (shared.some((id) => this.#projectPublications.has(id))) return true;
-    return this.listOutboundActions().some((action) => action.id !== excludingActionId && (action.status === "pending" || action.status === "running") && action.targets.some((target) => target.direct && shared.includes(target.directoryId)));
+    return this.#hasActivePublication(this.#sharedDirectoryIds(directoryIds, this.#resolveFolders()), excludingActionId);
   }
-  private sharedDirectoryIds(ids: readonly string[]): string[] {
-    const directories = this.listProjects().flatMap((project) => project.directories);
+  #hasActivePublication(shared: readonly string[], excludingActionId?: string): boolean {
+    if (shared.some((id) => this.#projectPublications.has(id))) return true;
+    return this.listActiveOutboundActions().some((action) => action.id !== excludingActionId && action.targets.some((target) => target.direct && shared.includes(target.directoryId)));
+  }
+  #registeredFolders(): Array<{ id: string; path: string }> {
+    return this.#db.prepare("SELECT id, path FROM project_directories ORDER BY id").all() as Array<{ id: string; path: string }>;
+  }
+  /** Reads the disk for every registered folder, which can be slow (network, sleeping drive): never inside a write transaction. */
+  #resolveFolders(): ResolvedFolder[] {
     const canonical = (path: string) => { try { path = realpathSync(path); } catch { path = resolve(path); } return process.platform === "win32" ? path.toLowerCase() : path; };
-    const paths = new Set(directories.filter((directory) => ids.includes(directory.id)).map((directory) => canonical(directory.path)));
-    return directories.filter((directory) => { const path = canonical(directory.path); return [...paths].some((other) => path === other || path.startsWith(other + sep) || other.startsWith(path + sep)); }).map((directory) => directory.id);
+    return this.#registeredFolders().map((folder) => ({ ...folder, canonical: canonical(folder.path) }));
+  }
+  /** Registered folders that are the requested ones, contain them or are inside them, under any alias. */
+  #sharedDirectoryIds(ids: readonly string[], folders: readonly ResolvedFolder[]): string[] {
+    const paths = new Set(folders.filter((folder) => ids.includes(folder.id)).map((folder) => folder.canonical));
+    return folders.filter(({ canonical: path }) => [...paths].some((other) => path === other || path.startsWith(other + sep) || other.startsWith(path + sep))).map((folder) => folder.id);
+  }
+  /**
+   * Resolves the folders first and only then takes the write lock, under which `operation` checks
+   * the occupancy and reserves. Folders registered or removed in between make it start over, so a
+   * reservation never relies on paths that no longer describe the projects. An isolated task locks
+   * no folder, so it skips the disk.
+   */
+  #reserveFolders<T>(usesWorktree: boolean, operation: (shared: (ids: readonly string[]) => string[]) => T): T {
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const folders = usesWorktree ? [] : this.#resolveFolders();
+      const outcome = this.#db.transaction((): { value: T } | null => {
+        const current = usesWorktree ? [] : this.#registeredFolders();
+        if (current.length !== folders.length || current.some((folder, index) => folder.id !== folders[index]!.id || folder.path !== folders[index]!.path)) return null;
+        return { value: operation((ids) => this.#sharedDirectoryIds(ids, folders)) };
+      }).immediate();
+      if (outcome) return outcome.value;
+    }
+    throw Object.assign(new Error("As pastas dos projetos mudaram durante a reserva. Tente novamente."), { statusCode: 409 });
   }
   createTask(task: ControlRoomTask, imageInput?: import("../core/control-room.js").TaskImageInput): void {
     const createdImages: string[] = [];
@@ -251,10 +293,65 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
     return mapTask(row, row ? this.#taskDirectoryIds(id) : [], row ? this.#taskBranch(id) : null);
   }
   listTasks(projectId?: string): ControlRoomTask[] {
-    const rows = projectId
-      ? this.#db.prepare("SELECT * FROM tasks WHERE project_id = ? ORDER BY created_at DESC").all(projectId)
-      : this.#db.prepare("SELECT * FROM tasks ORDER BY created_at DESC").all();
-    return rows.map((row) => mapTask(row, this.#taskDirectoryIds(stringValue(row as Row, "id")), this.#taskBranch(stringValue(row as Row, "id")))).filter(isPresent);
+    // Three queries whatever the number of tasks: the rows, their folders and the branch of their first checkout.
+    const only = projectId ? "WHERE task_id IN (SELECT id FROM tasks WHERE project_id = @projectId)" : "";
+    const all = (sql: string) => projectId ? this.#db.prepare(sql).all({ projectId }) : this.#db.prepare(sql).all();
+    const rows = all(`SELECT * FROM tasks ${projectId ? "WHERE project_id = @projectId" : ""} ORDER BY created_at DESC`);
+    const scopes = groupRows(all(`SELECT task_id, directory_id FROM task_directory_scopes ${only} ORDER BY task_id, position`), "task_id");
+    const branches = groupRows(all(`SELECT task_id, branch FROM task_worktrees ${only} ORDER BY task_id, directory_id`), "task_id");
+    return rows.map((row) => {
+      const id = stringValue(row as Row, "id");
+      const branch = branches.get(id)?.[0];
+      return mapTask(row, (scopes.get(id) ?? []).map((scope) => stringValue(scope, "directory_id")), branch ? stringValue(branch, "branch") : null);
+    }).filter(isPresent);
+  }
+  readSnapshot(excludeAreaTasks = false): ControlRoomSnapshot {
+    // One read transaction: every list describes the same moment, in a fixed number of queries.
+    return this.#db.transaction(() => {
+      const tasks = this.listTasks().filter((task) => !excludeAreaTasks || task.areaId === undefined);
+      const runs = groupRows(this.#db.prepare(`SELECT ${executionSummaryColumns} FROM executions e ORDER BY e.rowid DESC`).all(), "task_id");
+      const executions = tasks.flatMap((task) => (runs.get(task.id) ?? []).map(mapExecutionSummary));
+      const logs = groupRows(this.#db.prepare("SELECT * FROM execution_logs ORDER BY rowid").all(), "execution_id");
+      return {
+        projects: this.listProjects(), tasks, executions,
+        logs: executions.flatMap((execution) => (logs.get(execution.id) ?? []).map(mapLog).filter(isPresent)),
+        actions: this.listOutboundActions(), pullRequests: this.listTaskPullRequests()
+      };
+    })();
+  }
+  listExecutionHistory({ taskId, before, limit }: ExecutionHistoryQuery): ExecutionHistoryPage {
+    // Area tasks have their own screens and never enter the general history.
+    const rows = this.#db.prepare(`SELECT ${executionSummaryColumns}, e.rowid AS position, t.title AS task_title, t.project_id
+      FROM executions e JOIN tasks t ON t.id = e.task_id
+      WHERE t.area_id IS NULL AND (@taskId IS NULL OR e.task_id = @taskId) AND (@before IS NULL OR e.rowid < @before)
+      ORDER BY e.rowid DESC LIMIT @limit`).all({ taskId: taskId ?? null, before: before ?? null, limit: limit + 1 }) as Row[];
+    const page = rows.slice(0, limit);
+    const ids = JSON.stringify(page.map((row) => stringValue(row, "id")));
+    const logs = new Map((this.#db.prepare(`SELECT * FROM execution_logs WHERE rowid IN (
+      SELECT MAX(rowid) FROM execution_logs WHERE execution_id IN (SELECT value FROM json_each(?)) GROUP BY execution_id)`).all(ids))
+      .map(mapLog).filter(isPresent).map((log) => [log.executionId, log]));
+    return {
+      items: page.map((row) => ({ execution: mapExecutionSummary(row), taskTitle: stringValue(row, "task_title"), projectId: stringValue(row, "project_id"),
+        lastLog: logs.get(stringValue(row, "id")) ?? null })),
+      nextCursor: rows.length > limit ? Number(page.at(-1)!.position) : null
+    };
+  }
+  listLatestExecutions(taskIds: readonly string[]): ExecutionSummary[] {
+    if (!taskIds.length) return [];
+    const rows = this.#db.prepare(`SELECT ${executionSummaryColumns} FROM executions e WHERE e.rowid IN (
+      SELECT MAX(rowid) FROM executions WHERE task_id IN (SELECT value FROM json_each(?)) GROUP BY task_id)`).all(JSON.stringify(taskIds));
+    const latest = groupRows(rows, "task_id");
+    return taskIds.flatMap((id) => (latest.get(id) ?? []).map(mapExecutionSummary));
+  }
+  hasRunningExecution(provider: string): boolean {
+    return Boolean(this.#db.prepare(`SELECT 1 FROM tasks t JOIN executions e ON e.task_id = t.id
+      WHERE t.dispatch_lease IS NOT NULL AND e.status = 'running' AND e.provider = ? LIMIT 1`).get(provider));
+  }
+  tokensByProvider(since: string, until: string): Map<string, { total: number; period: number }> {
+    const rows = this.#db.prepare(`SELECT provider, SUM(json_extract(usage_json, '$.total')) AS total,
+        SUM(CASE WHEN finished_at >= @since AND finished_at < @until THEN json_extract(usage_json, '$.total') ELSE 0 END) AS period
+      FROM executions WHERE provider IS NOT NULL AND json_valid(usage_json) GROUP BY provider`).all({ since, until }) as Row[];
+    return new Map(rows.map((row) => [stringValue(row, "provider"), { total: Number(row.total ?? 0), period: Number(row.period ?? 0) }]));
   }
   updateTask(task: ControlRoomTask): void {
     this.#db.transaction(() => {
@@ -292,22 +389,28 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
     this.#db.prepare("INSERT INTO execution_settings VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET limits_json = excluded.limits_json").run(JSON.stringify(limits));
   }
   admitDispatch(taskId: string, leaseId: string): boolean {
-    return this.#db.transaction(() => {
+    const usesWorktree = this.getTask(taskId)?.usesWorktree ?? false;
+    return this.#reserveFolders(usesWorktree, (sharedWith) => {
       const task = this.getTask(taskId);
-      if (!task?.waitingForSlot || task.dispatchLease !== leaseId) return false;
-      if (!task.usesWorktree && (this.hasActiveDispatchForDirectories(task.directoryIds, taskId) ||
-        this.hasActivePublicationForDirectories(task.directoryIds))) return false;
+      if (!task?.waitingForSlot || task.dispatchLease !== leaseId || task.usesWorktree !== usesWorktree) return false;
+      if (!task.usesWorktree) {
+        const shared = sharedWith(task.directoryIds);
+        if (this.#hasActiveDispatch(shared, taskId) || this.#hasActivePublication(shared)) return false;
+      }
       return this.#db.prepare("UPDATE tasks SET waiting_for_slot = 0 WHERE id = ?").run(taskId).changes === 1;
-    })();
+    });
   }
   claimDispatch(taskId: string, attempt: import("../core/control-room.js").DispatchAttempt): ControlRoomTask | null {
-    return this.#db.transaction(() => {
+    return this.#reserveFolders(attempt.usesWorktree, (sharedWith) => {
       const current = this.getTask(taskId);
       // A new turn starts from the queue or, for a follow-up message, from a finished turn.
       const fromStatus = attempt.transition.fromStatus;
       if (!current || current.status !== fromStatus || !["queued", "completed", "failed"].includes(fromStatus)) return null;
-      if (!attempt.waitingForSlot && !attempt.usesWorktree && this.hasActiveDispatchForDirectories(current.directoryIds, taskId)) return null;
-      if (!attempt.usesWorktree && this.hasActivePublicationForDirectories(current.directoryIds)) return null;
+      if (!attempt.usesWorktree) {
+        const shared = sharedWith(current.directoryIds);
+        if (!attempt.waitingForSlot && this.#hasActiveDispatch(shared, taskId)) return null;
+        if (this.#hasActivePublication(shared)) return null;
+      }
       const claimed = { ...current, ...(attempt.waitingForSlot ? { waitingForSlot: true as const } : {}), status: "planning" as const, usesWorktree: attempt.usesWorktree, dispatchLease: attempt.leaseId, updatedAt: attempt.transition.createdAt };
       const result = this.#db.prepare(`UPDATE tasks SET status = @status, uses_worktree = @usesWorktree, dispatch_lease = @dispatchLease, updated_at = @updatedAt, waiting_for_slot = @waitingForSlot
         WHERE id = @id AND status = @fromStatus AND dispatch_lease IS NULL`).run({ ...claimed, fromStatus, waitingForSlot: attempt.waitingForSlot ? 1 : 0, usesWorktree: claimed.usesWorktree ? 1 : 0 });
@@ -319,7 +422,7 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
         this.appendLog({ id: randomUUID(), executionId: attempt.execution.id, level: "info", message: "Aguardando vaga na fila de execucoes.", createdAt: attempt.transition.createdAt });
       }
       return claimed;
-    })();
+    });
   }
   completeDispatchPreparation(taskId: string, leaseId: string, worktrees: readonly TaskWorktree[] | null, transition: TaskTransition, startedAt: string): ControlRoomTask | null {
     return this.#db.transaction(() => {
@@ -418,9 +521,9 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
       return active ? this.#insertEvent(executionId, kind, payload) : null;
     })();
   }
-  listExecutionEvents(executionId: string, afterSequence = 0): ExecutionEvent[] {
-    return this.#db.prepare("SELECT * FROM execution_events WHERE execution_id = ? AND sequence > ? ORDER BY sequence")
-      .all(executionId, afterSequence).map(mapEvent).filter(isPresent);
+  listExecutionEvents(executionId: string, afterSequence = 0, limit = -1): ExecutionEvent[] {
+    return this.#db.prepare("SELECT * FROM execution_events WHERE execution_id = ? AND sequence > ? ORDER BY sequence LIMIT ?")
+      .all(executionId, afterSequence, limit).map(mapEvent).filter(isPresent);
   }
   requestExecutionPermission(permission: ExecutionPermission): ExecutionEvent | null {
     return this.#db.transaction(() => {
@@ -612,6 +715,9 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
       : this.#db.prepare("SELECT * FROM task_outbound_actions ORDER BY rowid DESC").all();
     return rows.map(mapOutboundAction).filter(isPresent);
   }
+  listActiveOutboundActions(): TaskOutboundAction[] {
+    return this.#db.prepare("SELECT * FROM task_outbound_actions WHERE status IN ('pending', 'running') ORDER BY rowid DESC").all().map(mapOutboundAction).filter(isPresent);
+  }
   updateOutboundAction(id: string, fromStatus: TaskOutboundAction["status"], patch: Pick<TaskOutboundAction, "status"> & Partial<Pick<TaskOutboundAction, "result" | "decidedAt" | "finishedAt" | "targets">>): TaskOutboundAction | null {
     const result = this.#db.prepare(`UPDATE task_outbound_actions SET status = @status, result = COALESCE(@result, result),
       targets_json = COALESCE(@targetsJson, targets_json), decided_at = COALESCE(@decidedAt, decided_at), finished_at = COALESCE(@finishedAt, finished_at) WHERE id = @id AND status = @fromStatus`)
@@ -693,7 +799,12 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
     return event;
   }
 
-  #migrate(): void {
+  /**
+   * Version 1: everything that existed before the schema had a number. It completes a database of
+   * any earlier release, so each statement still checks what is already there. Frozen: a new column
+   * or table is a new step in control-room-migrations.ts.
+   */
+  #createBaseSchema(): void {
     this.#db.exec(`
       CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, path TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS project_briefs (project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
@@ -824,10 +935,12 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
     this.#addColumnIfMissing("executions", "lease_id", "TEXT");
     this.#addColumnIfMissing("executions", "output", "TEXT");
     this.#addColumnIfMissing("executions", "usage_json", "TEXT");
-    this.#addColumnIfMissing("executions", "transport", "TEXT");
+    // Only rows older than the column are legacy; an execution interrupted before it had a transport stays without one.
+    if (this.#addColumnIfMissing("executions", "transport", "TEXT")) {
+      this.#db.exec("UPDATE executions SET transport = 'legacy' WHERE provider IS NOT NULL");
+    }
     this.#addColumnIfMissing("executions", "model", "TEXT");
     this.#addColumnIfMissing("executions", "session_id", "TEXT");
-    this.#db.exec("UPDATE executions SET transport = 'legacy' WHERE transport IS NULL AND provider IS NOT NULL");
     this.#addColumnIfMissing("task_transitions", "from_lease", "TEXT");
     this.#migrateLegacyProjectDirectories();
     this.#db.exec(`UPDATE tasks SET target_directory_id = (
@@ -997,8 +1110,8 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
       return { conversationId, sequence, id: `${conversationId}:${sequence}`, kind, payload, createdAt };
     })();
   }
-  listConversationEvents(conversationId: string, afterSequence = 0): ConversationEvent[] {
-    return this.#db.prepare("SELECT * FROM conversation_events WHERE conversation_id = ? AND sequence > ? ORDER BY sequence").all(conversationId, afterSequence).map((row) => {
+  listConversationEvents(conversationId: string, afterSequence = 0, limit = -1): ConversationEvent[] {
+    return this.#db.prepare("SELECT * FROM conversation_events WHERE conversation_id = ? AND sequence > ? ORDER BY sequence LIMIT ?").all(conversationId, afterSequence, limit).map((row) => {
       const item = row as Row;
       const id = stringValue(item, "conversation_id"); const sequence = Number(item.sequence);
       return { conversationId: id, sequence, id: `${id}:${sequence}`, kind: stringValue(item, "kind") as ConversationEventKind,
@@ -1209,15 +1322,31 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
     return (this.#db.prepare(sql).all(...values) as Array<{ data_json: string }>).map((row) => JSON.parse(row.data_json) as T);
   }
 
-  #addColumnIfMissing(table: "projects" | "project_areas" | "tasks" | "executions" | "task_transitions" | "provider_settings" | "conversations" | "conversation_messages" | "delegation_decisions", column: string, definition: string): void {
+  #addColumnIfMissing(table: "projects" | "project_areas" | "tasks" | "executions" | "task_transitions" | "provider_settings" | "conversations" | "conversation_messages" | "delegation_decisions", column: string, definition: string): boolean {
     const columns = this.#db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
-    if (!columns.some((item) => item.name === column)) this.#db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+    if (columns.some((item) => item.name === column)) return false;
+    this.#db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+    return true;
   }
 }
 
 type Row = Record<string, unknown>;
+interface ResolvedFolder { id: string; path: string; canonical: string }
 const isPresent = <T>(value: T | null): value is T => value !== null;
 const stringValue = (row: Row, key: string): string => String(row[key]);
+/** Everything of an execution except `output`, which can be megabytes and only the detail shows. */
+const executionSummaryColumns = `e.id, e.task_id, e.lease_id, e.provider, e.status, e.started_at, e.finished_at, e.summary, e.prompt,
+  e.usage_json, e.transport, e.model, e.session_id`;
+/** Rows by the value of one column, each group in the order of the query. */
+function groupRows(rows: readonly unknown[], key: string): Map<string, Row[]> {
+  const groups = new Map<string, Row[]>();
+  for (const row of rows as readonly Row[]) {
+    const id = stringValue(row, key);
+    const group = groups.get(id);
+    if (group) group.push(row); else groups.set(id, [row]);
+  }
+  return groups;
+}
 const nullableString = (row: Row, key: string): string | null => row[key] === null ? null : String(row[key]);
 /** Texts of a coordination run that no listing needs. */
 const largeRunFields = ["$.references", "$.memories", ...Array.from({ length: maxCoordinationSubtasks }, (_, index) => [`$.results[${index}].content`, `$.results[${index}].review.patch`]).flat()];
@@ -1283,8 +1412,11 @@ function mapTask(row: unknown, directoryIds: string[], branch: string | null): C
 }
 function mapExecution(row: unknown): TaskExecution | null {
   if (!row) return null; const item = row as Row;
+  return { ...mapExecutionSummary(item), output: nullableString(item, "output") };
+}
+function mapExecutionSummary(item: Row): ExecutionSummary {
   return { id: stringValue(item, "id"), taskId: stringValue(item, "task_id"), leaseId: nullableString(item, "lease_id"), provider: nullableString(item, "provider") as TaskExecution["provider"],
-    status: stringValue(item, "status") as TaskExecution["status"], startedAt: nullableString(item, "started_at"), finishedAt: nullableString(item, "finished_at"), summary: nullableString(item, "summary"), prompt: nullableString(item, "prompt"), output: nullableString(item, "output"), usage: parseUsage(nullableString(item, "usage_json")),
+    status: stringValue(item, "status") as TaskExecution["status"], startedAt: nullableString(item, "started_at"), finishedAt: nullableString(item, "finished_at"), summary: nullableString(item, "summary"), prompt: nullableString(item, "prompt"), usage: parseUsage(nullableString(item, "usage_json")),
     transport: nullableString(item, "transport") as "acp" | "legacy" | null, model: nullableString(item, "model"), sessionId: nullableString(item, "session_id") };
 }
 function mapEvent(row: unknown): ExecutionEvent | null {

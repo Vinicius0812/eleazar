@@ -94,6 +94,7 @@ export interface PullRequestRefresh { pullRequests: TaskPullRequest[]; warnings:
 /** `confirmed`: sent from the review screen, so the host records and runs it in one step. */
 export type OutboundActionInput = import("../../../../src/core/outbound-actions.js").OutboundActionInput & { confirmed?: boolean };
 export type { CommitFileGroup } from "../../../../src/core/control-room.js";
+export type ExecutionHistoryPage = import("../../../../src/core/control-room.js").ExecutionHistoryPage;
 export type DirectPublishingDirectory = import("../../../../src/core/control-room.js").DirectPublishingDirectory;
 export interface Approval { id: string; taskId: string; title: string; description: string; action: string; }
 export interface Alert { id: string; level: "warning" | "info" | "error"; title: string; message: string; }
@@ -285,6 +286,8 @@ export interface ControlRoomClient {
   savePurposeDefaults(defaults: PurposeDefaults, projectId?: string): Promise<PurposeScopes>;
   getWorktreeCommitFiles?(taskId: string): Promise<import("../../../../src/core/control-room.js").CommitFileGroup[]>;
   getSnapshot(): Promise<ControlRoomSnapshot>;
+  /** Runs newest first, without their output. Optional for older hosts and offline fixtures. */
+  listExecutionHistory?(query: { taskId?: string; before?: number; limit?: number }): Promise<ExecutionHistoryPage>;
   getExecutionDetail(executionId: string): Promise<ExecutionDetail>;
   antigravityLogin?(action?: "start" | "cancel"): Promise<{ state: ProviderLoginState }>;
   getProviderStatuses(refresh?: boolean, setup?: boolean): Promise<ProviderStatus[]>;

@@ -10,7 +10,9 @@ import { isStableRelease } from "./provider-releases.js";
 import type { OutboundActionService } from "../core/outbound-actions.js";
 import type { PullRequestService } from "../core/pull-requests.js";
 import { maxPreviewBytes, TaskFileExplorer } from "./file-explorer.js";
-import type { ProjectTerminals, TerminalEvent } from "./project-terminal.js";
+import type { ProjectTerminals } from "./project-terminal.js";
+import { conversationEvents, executionEvents, terminalEvents } from "./event-sources.js";
+import { streamEvents } from "./event-stream.js";
 import { findProjectIcon } from "./project-icon.js";
 import { SkillCatalog } from "../core/skill-catalog.js";
 import { applyImport, exportBundle, parseBundle, previewImport, type BundleFile, type ConflictChoice } from "../core/catalog-bundle.js";
@@ -26,7 +28,7 @@ import { listProjectMemories, memoryHistory, saveProjectMemory, usableMemories }
 import { usageHistory, type UsageHistoryFilter } from "../core/usage-history.js";
 import { parseRoutingSettings, routingSettings } from "../core/routing-intelligence.js";
 import { maxRoutingDecisions } from "../core/routing-intelligence-types.js";
-import { conversationModes, type ConversationEvent, type ConversationMode, type ConversationSpace } from "../core/conversations.js";
+import { conversationModes, type ConversationMode, type ConversationSpace } from "../core/conversations.js";
 import { ProjectAreas } from "./project-areas.js";
 import { previewBrainContext } from "./brain-context-preview.js";
 import { ProjectGit } from "./project-git.js";
@@ -40,6 +42,10 @@ const uiOrigins = new Set([
   "http://127.0.0.1:5173", "http://localhost:5173",
   "http://127.0.0.1:4173", "http://localhost:4173"
 ]);
+
+/** Executions in one page of GET /executions. */
+const defaultHistoryPage = 50;
+const maxHistoryPage = 200;
 
 /** A small, local JSON API intended for the future React Control Room UI. */
 export function createControlRoomServer(service: ControlRoomService, executor?: ControlRoomTaskExecutor, providers?: ProviderStatusService, actions?: OutboundActionService, pullRequests?: PullRequestService, explorer: TaskFileExplorer = new TaskFileExplorer(service), terminals?: ProjectTerminals, suggestions?: CommitSuggestionService, conversations?: ConversationService, host = new HostMaintenance(), coordinations?: CoordinationService): Server {
@@ -145,8 +151,7 @@ async function route(service: ControlRoomService, executor: ControlRoomTaskExecu
     const areaId = decodeURIComponent(areaTasks[2]);
     new ProjectAreas(service).require(projectId, areaId);
     const tasks = service.listTasks(projectId).filter((task) => task.areaId === areaId);
-    const runs = tasks.flatMap((task) => service.store.listExecutions(task.id).slice(0, 1)).map(({ output: _output, ...run }) => run);
-    return json(response, 200, { tasks, runs });
+    return json(response, 200, { tasks, runs: service.store.listLatestExecutions(tasks.map((task) => task.id)) });
   }
   const brainPreview = /^\/api\/control-room\/projects\/([^/]+)\/areas\/([^/]+)\/brain-preview$/.exec(url.pathname);
   if (method === "POST" && brainPreview?.[1] && brainPreview[2]) {
@@ -177,6 +182,12 @@ async function route(service: ControlRoomService, executor: ControlRoomTaskExecu
     throw Object.assign(new Error("Esta operação ainda não está disponível para tarefas de Área."), { statusCode: 409 });
   }
   if (method === "GET" && url.pathname === "/api/control-room/snapshot") return json(response, 200, service.snapshot(true));
+  if (method === "GET" && url.pathname === "/api/control-room/executions") {
+    const taskId = url.searchParams.get("taskId");
+    const before = positiveParameter(url, "before");
+    return json(response, 200, service.store.listExecutionHistory({ ...(taskId ? { taskId } : {}), ...(before === undefined ? {} : { before }),
+      limit: positiveParameter(url, "limit", maxHistoryPage) ?? defaultHistoryPage }));
+  }
   if (url.pathname === "/api/control-room/autonomy" && (method === "GET" || method === "POST")) {
     const projectId = url.searchParams.get("projectId");
     const areaId = url.searchParams.get("areaId");
@@ -252,7 +263,7 @@ async function route(service: ControlRoomService, executor: ControlRoomTaskExecu
   }
   const eventsMatch = /^\/api\/control-room\/executions\/([^/]+)\/events$/.exec(url.pathname);
   if (method === "GET" && eventsMatch?.[1]) {
-    return streamExecutionEvents(service, decodeURIComponent(eventsMatch[1]), request, response);
+    return streamEvents(request, response, executionEvents(service, decodeURIComponent(eventsMatch[1])));
   }
   const cancelMatch = /^\/api\/control-room\/executions\/([^/]+)\/cancel$/.exec(url.pathname);
   if (method === "POST" && cancelMatch?.[1]) {
@@ -391,7 +402,7 @@ async function route(service: ControlRoomService, executor: ControlRoomTaskExecu
   if (terminalMatch?.[1] && terminalMatch[2]) {
     if (!terminals) throw new Error("Terminal nao configurado neste host local.");
     const sessionId = decodeURIComponent(terminalMatch[1]);
-    if (method === "GET" && terminalMatch[2] === "events") return streamTerminal(terminals, sessionId, request, response);
+    if (method === "GET" && terminalMatch[2] === "events") return streamEvents(request, response, terminalEvents(terminals, sessionId));
     if (method === "POST" && terminalMatch[2] === "input") {
       const body = await readBody(request);
       const command = typeof body.command === "string" ? body.command : "";
@@ -843,7 +854,7 @@ async function routeConversations(conversations: ConversationService | undefined
   const id = decodeURIComponent(match[1]);
   const action = match[2];
   if (method === "GET" && !action && !match[3] && !match[4]) { json(response, 200, conversations.get(id)); return true; }
-  if (method === "GET" && action === "events") { streamConversationEvents(conversations, id, request, response); return true; }
+  if (method === "GET" && action === "events") { streamEvents(request, response, conversationEvents(conversations, id)); return true; }
   if (method !== "POST") { json(response, 404, { error: "Rota nao encontrada." }); return true; }
   const body = await readBody(request, action === "messages/context" ? maxMessageBodyBytes : action === "messages/group" ? 150_000 : undefined);
   if (action === "messages/group") { json(response, 202, await conversations.sendGroup(id, body, isDirectGroupUi(request))); return true; }
@@ -912,94 +923,6 @@ async function routeConversations(conversations: ConversationService | undefined
   return true;
 }
 
-function streamConversationEvents(conversations: ConversationService, conversationId: string, request: IncomingMessage, response: ServerResponse): void {
-  const lastId = request.headers["last-event-id"];
-  let cursor = 0;
-  if (lastId) {
-    const match = new RegExp(`^${escapeRegExp(conversationId)}:(\\d+)$`).exec(Array.isArray(lastId) ? lastId[0] ?? "" : lastId);
-    if (!match) throw new Error("Last-Event-ID invalido para esta conversa.");
-    cursor = Number(match[1]);
-  }
-  const replay = conversations.events(conversationId, cursor);
-  response.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache, no-transform", connection: "keep-alive", "x-accel-buffering": "no" });
-  response.write(": connected\n\n");
-  let closed = false;
-  const deliver = (event: ConversationEvent) => {
-    if (closed || event.sequence <= cursor) return;
-    cursor = event.sequence;
-    if (!response.write(`id: ${event.id}\nevent: ${event.kind}\ndata: ${JSON.stringify(event)}\n\n`)) { cleanup(); response.end(); }
-  };
-  const unsubscribe = conversations.onEvent(conversationId, deliver);
-  const heartbeat = setInterval(() => { if (!closed) response.write(": heartbeat\n\n"); }, 15_000);
-  heartbeat.unref();
-  function cleanup() { if (closed) return; closed = true; clearInterval(heartbeat); unsubscribe(); }
-  response.on("close", cleanup);
-  for (const event of replay) deliver(event);
-}
-
-function streamExecutionEvents(service: ControlRoomService, executionId: string, request: IncomingMessage, response: ServerResponse): void {
-  const execution = service.store.getExecution(executionId);
-  if (!execution) {
-    const error = new Error("Execucao nao encontrada.");
-    (error as Error & { statusCode?: number }).statusCode = 404;
-    throw error;
-  }
-  const lastId = request.headers["last-event-id"];
-  let cursor = 0;
-  if (lastId) {
-    const match = new RegExp(`^${escapeRegExp(executionId)}:(\\d+)$`).exec(Array.isArray(lastId) ? lastId[0] ?? "" : lastId);
-    if (!match) throw new Error("Last-Event-ID invalido para esta execucao.");
-    cursor = Number(match[1]);
-    if (!Number.isSafeInteger(cursor)) throw new Error("Last-Event-ID invalido.");
-  }
-  response.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache, no-transform", connection: "keep-alive", "x-accel-buffering": "no" });
-  response.write(": connected\n\n");
-  let closed = false;
-  let heartbeat: ReturnType<typeof setInterval> | undefined;
-  let unsubscribe = () => {};
-  const cleanup = () => { if (closed) return; closed = true; if (heartbeat) clearInterval(heartbeat); unsubscribe(); };
-  const deliver = (event: import("../core/control-room.js").ExecutionEvent) => {
-    if (closed || event.sequence <= cursor) return;
-    cursor = event.sequence;
-    const writable = response.write(`id: ${event.id}\nevent: ${event.kind}\ndata: ${JSON.stringify(event)}\n\n`);
-    if (!writable) { cleanup(); response.end(); return; }
-    if (["completed", "failed", "cancelled", "interrupted"].includes(event.kind)) { cleanup(); response.end(); }
-  };
-  response.on("close", cleanup);
-  unsubscribe = service.onExecutionEvent(executionId, deliver);
-  for (const event of service.listExecutionEvents(executionId, cursor)) deliver(event);
-  if (closed) return;
-  if (["completed", "failed", "cancelled"].includes(service.store.getExecution(executionId)?.status ?? "")) {
-    cleanup(); response.end(); return;
-  }
-  heartbeat = setInterval(() => { if (!closed) response.write(": heartbeat\n\n"); }, 15_000);
-  heartbeat.unref();
-}
-function streamTerminal(terminals: ProjectTerminals, sessionId: string, request: IncomingMessage, response: ServerResponse): void {
-  const info = terminals.get(sessionId);
-  const lastId = request.headers["last-event-id"];
-  const match = lastId ? new RegExp(`^${escapeRegExp(sessionId)}:(\\d+)$`).exec(Array.isArray(lastId) ? lastId[0] ?? "" : lastId) : null;
-  if (lastId && !match) throw new Error("Last-Event-ID invalido para este terminal.");
-  response.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache, no-transform", connection: "keep-alive", "x-accel-buffering": "no" });
-  response.write(": connected\n\n");
-  let closed = false;
-  let heartbeat: ReturnType<typeof setInterval> | undefined;
-  let unsubscribe = () => {};
-  const cleanup = () => { if (closed) return; closed = true; if (heartbeat) clearInterval(heartbeat); unsubscribe(); };
-  const deliver = (event: TerminalEvent) => {
-    if (closed) return;
-    response.write(`id: ${event.id}\nevent: ${event.kind}\ndata: ${JSON.stringify(event)}\n\n`);
-    if (event.kind === "exit") { cleanup(); response.end(); }
-  };
-  response.on("close", cleanup);
-  unsubscribe = terminals.subscribe(sessionId, match ? Number(match[1]) : 0, deliver);
-  if (closed) return;
-  if (info.closed) { cleanup(); response.end(); return; }
-  heartbeat = setInterval(() => { if (!closed) response.write(": heartbeat\n\n"); }, 15_000);
-  heartbeat.unref();
-}
-function escapeRegExp(value: string): string { return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); }
-
 /** Files of a catalog import: attached one by one (folder or files) or as a .zip in base64. */
 function bundleFiles(body: Record<string, unknown>): BundleFile[] {
   if (typeof body.zipBase64 === "string") {
@@ -1055,6 +978,14 @@ function executeOptions(value: unknown): CreateAndStartOptions | null {
   const choice = purposeChoice(body.provider, body.model);
   const editPolicy = turnEditPolicy(body);
   return { ...(choice ? { provider: choice.provider } : {}), ...(choice?.model ? { model: choice.model } : {}), editPolicy };
+}
+/** A positive integer from the query string; undefined when absent. Repeated, empty or out of range values are refused. */
+function positiveParameter(url: URL, name: string, max = Number.MAX_SAFE_INTEGER): number | undefined {
+  const values = url.searchParams.getAll(name);
+  if (!values.length) return undefined;
+  const value = Number(values[0]);
+  if (values.length > 1 || !/^\d+$/.test(values[0]!) || !Number.isSafeInteger(value) || value < 1 || value > max) throw new Error(`Parâmetro inválido: ${name}`);
+  return value;
 }
 function stringField(body: Record<string, unknown>, name: string): string { const value = optionalString(body, name); if (!value) throw new Error(`Campo obrigatorio: ${name}`); return value; }
 function optionalString(body: Record<string, unknown>, name: string): string | undefined { const value = body[name]; return typeof value === "string" ? value.trim() : undefined; }

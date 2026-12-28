@@ -160,9 +160,7 @@ export class ProviderStatusService {
     try {
       const before = await adapter.health();
       if (before.version !== expectedVersion) throw new Error("A versão mudou. Atualize o status e confira antes de continuar.");
-      const hasActiveRun = this.controlRoom.listTasks().some((task) => task.dispatchLease &&
-        this.controlRoom.store.listExecutions(task.id).some((run) => run.status === "running" && run.provider === provider));
-      if (hasActiveRun) throw new Error("Espere a tarefa desse provedor terminar antes de atualizar.");
+      if (this.controlRoom.store.hasRunningExecution(provider)) throw new Error("Espere a tarefa desse provedor terminar antes de atualizar.");
       const executable = before.executablePath && before.executableSource ? { path: before.executablePath, source: before.executableSource } : null;
       const target = { provider, version: expectedVersion, available: before.available, executable };
       const updateCommand = nativeUpdateCommand(target);
@@ -219,19 +217,10 @@ async function assertExecutable(path: string, names: readonly string[]): Promise
 
 /** Tokens the Eleazar saw per provider: in total, and in executions that finished today (host's local day). */
 function observedTokens(controlRoom: ControlRoomService, now = new Date()): Map<ProviderStatus["provider"], { total: number; today: number }> {
-  const totals = new Map<ProviderStatus["provider"], { total: number; today: number }>();
-  const today = localDay(now);
-  for (const task of controlRoom.listTasks()) {
-    for (const execution of controlRoom.store.listExecutions(task.id)) {
-      if (!execution.provider || !execution.usage?.total) continue;
-      const current = totals.get(execution.provider) ?? { total: 0, today: 0 };
-      const finishedToday = execution.finishedAt !== null && localDay(new Date(execution.finishedAt)) === today;
-      totals.set(execution.provider, { total: current.total + execution.usage.total, today: current.today + (finishedToday ? execution.usage.total : 0) });
-    }
-  }
-  return totals;
+  // The calendar arithmetic of Date keeps days of 23 and 25 hours right.
+  const midnight = (days: number) => new Date(now.getFullYear(), now.getMonth(), now.getDate() + days).toISOString();
+  return new Map([...controlRoom.store.tokensByProvider(midnight(0), midnight(1))].map(([provider, tokens]) => [provider, { total: tokens.total, today: tokens.period }]));
 }
-function localDay(date: Date): string { return `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`; }
 
 /** The tighter of the account's limit and the operator's daily budget; null when neither applies. */
 export function quotaFor(accountPercent: number | null, dailyTokenBudget: number | null, todayTokens: number): ProviderQuotaStatus | null {

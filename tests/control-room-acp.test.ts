@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import Database from "better-sqlite3";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { AgentRunRequest, RouteDecision } from "../src/core/contracts.js";
@@ -12,7 +13,7 @@ import { createLocalControlRoomService } from "../src/control-room/local-service
 import { ControlRoomTaskExecutor, type ControlRoomTaskRunner } from "../src/control-room/task-executor.js";
 import { createControlRoomServer } from "../src/control-room/local-api.js";
 import { SqliteControlRoomStore } from "../src/persistence/sqlite-control-room-store.js";
-import { acpRegistry } from "./helpers.js";
+import { acpRegistry, downgradeToUnversioned } from "./helpers.js";
 
 const directories: string[] = [];
 const stores: SqliteControlRoomStore[] = [];
@@ -36,6 +37,15 @@ function openStore(path: string) {
   const store = new SqliteControlRoomStore(path);
   stores.push(store);
   return store;
+}
+
+/** Leaves the file as a release from before `executions.transport` would have left it. */
+function beforeTransports(path: string) {
+  const legacy = new Database(path);
+  try {
+    downgradeToUnversioned(legacy);
+    legacy.exec("ALTER TABLE executions DROP COLUMN transport");
+  } finally { legacy.close(); }
 }
 
 async function fixture() {
@@ -131,6 +141,7 @@ describe("ACP Control Room backend", () => {
     const id = store.listExecutions(task.id)[0]!.id;
     service.finishProviderRun(task.id, running.dispatchLease!, { provider: "codex", status: "success", response: "old output", durationMs: 1 });
     store.close();
+    beforeTransports(path);
     const reopened = openStore(path);
     expect(reopened.getExecution(id)).toMatchObject({ transport: "legacy", output: "old output", model: null, sessionId: null });
     expect(reopened.listExecutionEvents(id).at(-1)?.kind).toBe("completed");
@@ -144,6 +155,7 @@ describe("ACP Control Room backend", () => {
     store.createExecution({ id: "old-run", taskId: task.id, leaseId: null, provider: "codex", status: "running",
       startedAt: new Date().toISOString(), finishedAt: null, summary: null });
     store.close();
+    beforeTransports(path);
     const reopened = openStore(path);
     expect(reopened.recoverInterruptedExecutions("restart")).toBe(1);
     expect(reopened.getTask(task.id)).toMatchObject({ status: "failed", dispatchLease: null });

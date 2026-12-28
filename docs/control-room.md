@@ -32,7 +32,8 @@ O Windows não entrega SIGTERM. Por isso, o launcher de `npm run control-room` e
 
 O cliente HTTP usa um snapshot consistente para leitura e mutacoes confirmadas pelo servidor:
 
-- `GET /api/control-room/snapshot` retorna projetos, tarefas, execucoes e logs persistidos.
+- `GET /api/control-room/snapshot` retorna projetos, tarefas, execucoes e logs persistidos. As execuções vêm sem `output`, e o número de consultas ao banco não depende do tamanho do histórico. O tamanho da resposta ainda cresce com ele.
+- `GET /api/control-room/executions?taskId=&before=&limit=` retorna uma página do histórico, da rodada mais nova para a mais antiga: `{ items: [{ execution, taskTitle, projectId, lastLog }], nextCursor }`. Repita com `before=<nextCursor>` até `nextCursor` ser `null`. `limit` vai de 1 a 200 (padrão 50), e rodadas criadas entre duas leituras não deslocam as páginas. As execuções vêm sem `output`, e as de tarefas de Área ficam de fora. **Histórico → Rodadas** usa essa rota; com um host anterior, que responde `404`, a tela usa o snapshot.
 - `GET /api/control-room/providers/status` consulta, sob demanda, saúde e capacidade dos provedores. A leitura do Codex usa somente métodos de conta de leitura do App Server; tokens de Antigravity são apenas os reportados por execuções locais.
 - `GET /api/control-room/executions/:id` retorna a execução completa sob demanda: saída do agente, logs, arquivos atribuídos e histórico da tarefa. A tela usa a rota local `#/executions/:id` para esse detalhe.
 - `POST /projects` e `POST /tasks` registram estado no nucleo. `POST /projects` aceita `isolation` (`worktree`, o padrão, ou `direct`).
@@ -47,6 +48,10 @@ A interface não inicia provedores sozinha: o operador clica em **Criar e execut
 **Fila de execução.** Uma tarefa sem vaga (teto global ou do provedor) fica em `planning` com `waitingForSlot`. A cada vaga ou pasta liberada, o host percorre a fila da mais antiga para a mais nova e inicia todas as que podem rodar. Uma tarefa bloqueada pelo provedor ou pela pasta não segura as outras, mas mantém o lugar: nenhuma tarefa mais nova usa antes dela a mesma pasta direta, e ela é a primeira considerada quando o provedor ou a pasta libera. Com o teto global cheio, a próxima vaga vai para a mais antiga que puder rodar. A ordem é a de chegada; a prioridade da tarefa não altera a fila, então uma prioridade baixa não é ultrapassada indefinidamente. Tarefas em worktree não disputam pasta. As dependências entre subtarefas de uma coordenação são resolvidas antes de elas entrarem na fila.
 
 **Falha ao gravar.** Rodar e gravar são etapas separadas. Se o banco recusar o resultado de uma rodada, o host tenta de novo, depois sem a lista de arquivos e, por fim, registra a tarefa como falha com o motivo. Se nada for aceito, a vaga é liberada, o erro aparece no log do host e uma nova tentativa ocorre a cada 5 s. Até lá, a tarefa continua como `running` e uma pasta direta continua reservada. Se o host for encerrado antes, a rodada vira interrompida na próxima abertura. As respostas do chat seguem a mesma regra: enquanto não são gravadas, a conversa reaberta mostra o texto com o motivo da falha. Um erro depois do início de um SSE encerra só aquela conexão, e o cliente retoma pelo último evento.
+
+**Eventos (SSE).** Conversas, execuções e terminais usam o mesmo emissor (`src/control-room/event-stream.ts`). Quando o cliente lê devagar, o host para de escrever, espera o `drain` da conexão e continua do último evento enviado, sem fechar o fluxo nem acumular a saída em memória. Eventos de conversas e execuções são relidos do banco, então nada se perde. A saída do terminal existe só em memória: se um cliente lento ficar para trás do limite do buffer, um aviso na tela informa quantos trechos foram descartados. A interface aplica cada evento uma vez, sem reconstruir a sessão.
+
+**Reserva de pastas.** Os caminhos reais das pastas são resolvidos antes da transação que reserva a tarefa. Dentro dela, o host confere se as pastas cadastradas continuam as mesmas e se nenhuma foi ocupada. Se mudarem repetidamente durante a tentativa, a API responde `409` e nada é iniciado.
 
 Projetos usam `directories[]` no transporte. Cada item contém `name` opcional e `path` absoluto; o servidor devolve o ID, a ordem e a detecção de Git (incluindo metadata `.git` como arquivo de worktree). A UI permite adicionar, remover e reordenar entradas, e exige `targetDirectoryId` e `directoryIds` ao criar uma tarefa. O alvo precisa estar no escopo; diretórios repetidos ou de outro projeto são rejeitados. Escopos com mais de um diretório aparecem em `waiting_approval` até que o operador os mova para `queued`, exceto quando a própria pessoa escolheu as pastas: o formulário (e o card do coordenador) envia `scopeConfirmed: true` e a tarefa entra direto na fila.
 
@@ -317,6 +322,8 @@ npm run control-room
 
 `ELEAZAR_CONTROL_ROOM_DATA_DIR` seleciona dados, backups e worktrees novas do host do Control Room e é respeitada pelo comando `data backup`. O CLI principal, a configuração de provedores da instalação e o MCP continuam usando suas próprias raízes. Remova a variável ao voltar para o banco habitual.
 
+**Versão do banco.** O esquema tem um número de versão no próprio arquivo (`PRAGMA user_version`). Ao abrir, o host aplica as migrações que faltam em uma única transação: se uma falhar, tudo é desfeito e a API não inicia. Um banco sem número é tratado como legado e migrado uma vez. Um banco de versão mais nova é recusado antes de qualquer alteração, com uma mensagem que pede a atualização do Eleazar. Essa recusa existe a partir desta versão: um Eleazar anterior não confere o número e abre o banco novo. Faça um backup antes de atualizar e não volte a usar uma versão anterior com os mesmos dados. Novas migrações entram em `src/persistence/control-room-migrations.ts`; as já publicadas não mudam.
+
 ### Navegação da tarefa e "Precisa de você"
 
 - A rota `#/tasks/:id` abre **Resultado** para tarefas concluídas e **Conversa** para as demais. A aba **Conversa** também tem rota explícita (`#/tasks/:id/conversation`), assim como **Arquivos** (`#/tasks/:id/files`) e **Entregar** (`#/tasks/:id/publish`, commit, push e pull request). Em **Resultado**, as alterações abrem no explorador existente, os detalhes técnicos ficam em **Contexto** e **Preparar entrega** leva à revisão. O painel distingue trabalho concluído de envio e não verifica se o projeto está no ar.
@@ -420,5 +427,30 @@ A API escuta exclusivamente em `127.0.0.1`. Ela exige conexão e Host loopback. 
 npm run check
 npm run check --prefix apps/control-room
 ```
+
+O CI repete essas verificações e, em outro job no Windows, empacota o aplicativo desktop e roda o `smoke`.
+
+### Benchmark das leituras
+
+`npm run benchmark:control-room` mede as leituras do banco com dados sintéticos (1.000 tarefas e 5.000 execuções) em uma pasta temporária. Ele não abre o banco do operador nem chama provedores. Para comparar com outra versão sem trocar o checkout, extraia o código dela em uma pasta nova. No PowerShell, na raiz do repositório:
+
+```powershell
+$repo = (Get-Location).Path
+$bench = Join-Path $env:TEMP ("eleazar-bench-" + [guid]::NewGuid())
+New-Item -ItemType Directory $bench | Out-Null
+git archive --format=zip -o "$bench\antes.zip" 4712e4c
+Expand-Archive "$bench\antes.zip" "$bench\antes"
+New-Item -ItemType Junction -Path "$bench\antes\node_modules" -Target "$repo\node_modules" | Out-Null
+
+npm run benchmark:control-room -- --source "$bench\antes" --output "$bench\antes.json"
+npm run benchmark:control-room -- --output "$bench\depois.json"
+npm run benchmark:control-room -- --compare "$bench\antes.json" "$bench\depois.json" --max-p95-ms 250
+
+# Remova primeiro o atalho: apagar a pasta com ele poderia alcançar o node_modules do repositório.
+(Get-Item "$bench\antes\node_modules").Delete()
+Remove-Item $bench -Recurse
+```
+
+O atalho serve quando as duas versões têm as mesmas dependências; se o `package-lock.json` mudou, rode `npm ci` na pasta extraída. A comparação mostra o número de consultas SQL, a latência (p50 e p95), a memória e o tamanho da resposta. Ela termina com código 1 se o número de consultas depender da quantidade de registros, se o snapshot não fizer menos consultas que antes ou se o p95 passar do limite. Os 250 ms são uma meta inicial, não um requisito medido: ajuste com `--max-p95-ms`.
 
 As fixtures existentes ficam apenas nos testes. A aplicacao de producao usa `createHttpControlRoomClient`; nao ha dados, textos ou cliente de demonstracao em memoria.

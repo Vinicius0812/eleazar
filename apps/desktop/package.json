@@ -24,6 +24,7 @@
     "files": [
       "main.cjs",
       "security.cjs",
+      "desktop-log.cjs",
       "smoke-checks.cjs"
     ],
     "afterPack": "./after-pack.cjs",

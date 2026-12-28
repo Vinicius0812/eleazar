@@ -34,7 +34,7 @@ const stateDirectory = resolve(process.env.ELEAZAR_CONTROL_ROOM_DATA_DIR || ".el
 const databasePath = join(stateDirectory, "control-room.sqlite");
 // Opening the store already migrates, and the recovery below ends every execution on record: only the owner may do it.
 const lock = await claimHost();
-const store = new SqliteControlRoomStore(databasePath);
+const store = openStore();
 store.recoverInterruptedExecutions("Host local reiniciado; execucao interrompida. Use Retomar para continuar de onde parou.");
 store.failStreamingConversationMessages("O Eleazar foi reiniciado antes de a resposta terminar. Envie a mensagem de novo.", new Date().toISOString());
 // ELEAZAR_CONTROL_ROOM_WORKTREES=off keeps every task running directly in its folder.
@@ -137,6 +137,11 @@ async function claimHost(): Promise<HostLock> {
     try { await assertPortFree(port); return owned; }
     catch (error) { owned.release(); throw error; }
   } catch (error) { return refuse(error); }
+}
+/** A failed migration was already rolled back; a newer database was not touched. Either way the operator reads why. */
+function openStore(): SqliteControlRoomStore {
+  try { return new SqliteControlRoomStore(databasePath); }
+  catch (error) { lock.release(); return refuse(error); }
 }
 function refuse(error: unknown): never {
   console.error(error instanceof Error ? error.message : String(error));

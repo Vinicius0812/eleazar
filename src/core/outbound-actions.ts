@@ -167,7 +167,7 @@ export class OutboundActionService {
 
   /** Marks actions left running by a previous host process as failed; their real outcome is unknown. */
   recoverInterrupted(): number {
-    const interrupted = this.store.listOutboundActions().filter((action) => action.status === "running");
+    const interrupted = this.store.listActiveOutboundActions().filter((action) => action.status === "running");
     for (const action of interrupted) {
       this.store.updateOutboundAction(action.id, "running", { status: "failed", finishedAt: now(),
         result: "Host local reiniciado durante a acao; confira o estado do repositorio antes de repetir." });

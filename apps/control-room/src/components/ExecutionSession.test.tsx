@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ExecutionSession } from "./ExecutionSession.js";
 import { PreviousTurns } from "./PreviousTurns.js";
-import { deriveSession } from "./useExecutionSession.js";
+import { deriveSession } from "./session-log.js";
 import type { ControlRoomClient, EventStreamOptions, ExecutionDetail, ExecutionEvent, ExecutionPermission } from "../services/contracts.js";
 
 afterEach(cleanup);

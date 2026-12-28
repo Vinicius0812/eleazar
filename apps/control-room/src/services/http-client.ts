@@ -298,6 +298,7 @@ export function createHttpControlRoomClient(baseUrl = apiBase): ControlRoomClien
     getProjectFile(projectId, directoryId, path, areaId, reviewed) { return request<ExplorerFile>(`/projects/${encodeURIComponent(projectId)}/files/content?${inArea(explorerQuery(directoryId, path), areaId)}${reviewed ? "&reviewed=true" : ""}`); },
     saveProjectFile(projectId, directoryId, path, input, areaId) { return request<ExplorerFile>(`/projects/${encodeURIComponent(projectId)}/files/content${areaQuery(areaId)}`, { method: "POST", body: JSON.stringify({ directoryId, path, ...input }) }); },
     searchProjectFiles(projectId, directoryId, query, areaId) { return request<ExplorerSearch>(`/projects/${encodeURIComponent(projectId)}/files/search?${inArea(explorerQuery(directoryId), areaId)}&${new URLSearchParams({ q: query }).toString()}`); },
+    listExecutionHistory(query) { return request(`/executions?${filterQuery(query)}`, { cache: "no-store" }); },
     getExecutionDetail(executionId: string) { return request<ExecutionDetail>(`/executions/${encodeURIComponent(executionId)}`); },
     antigravityLogin(action) {
       return request<{ state: import("./contracts.js").ProviderLoginState }>("/providers/antigravity/login", action ? { method: "POST", body: JSON.stringify({ action }) } : undefined);

@@ -585,8 +585,8 @@ export class ControlRoomService {
     this.eventListeners.set(executionId, listeners);
     return () => { listeners.delete(listener); if (!listeners.size) this.eventListeners.delete(executionId); };
   }
-  listExecutionEvents(executionId: string, afterSequence = 0): ExecutionEvent[] {
-    return this.store.listExecutionEvents(executionId, afterSequence);
+  listExecutionEvents(executionId: string, afterSequence = 0, limit?: number): ExecutionEvent[] {
+    return this.store.listExecutionEvents(executionId, afterSequence, limit);
   }
   setExecutionMetadata(executionId: string, leaseId: string, transport: "acp" | "legacy", model: string | null, sessionId?: string): boolean {
     return this.store.setExecutionMetadata(executionId, leaseId, transport, model, sessionId);
@@ -681,16 +681,7 @@ export class ControlRoomService {
   }
 
   snapshot(excludeAreaTasks = false): import("./control-room.js").ControlRoomSnapshot {
-    const tasks = this.store.listTasks().filter((task) => !excludeAreaTasks || task.areaId === undefined);
-    const executions = tasks.flatMap((task) => this.store.listExecutions(task.id));
-    return {
-      projects: this.store.listProjects(),
-      tasks,
-      executions: executions.map(({ output: _output, ...execution }) => execution),
-      logs: executions.flatMap((execution) => this.store.listLogs(execution.id)),
-      actions: this.store.listOutboundActions(),
-      pullRequests: this.store.listTaskPullRequests()
-    };
+    return this.store.readSnapshot(excludeAreaTasks);
   }
 
   private requireTask(id: string): ControlRoomTask {

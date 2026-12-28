@@ -1,19 +1,31 @@
 import { useCallback, useEffect, useState } from "react";
 
 import type { ControlRoomClient, Conversation, ConversationEvent, ConversationMessage } from "../services/contracts.js";
+import { inBatches } from "../services/in-batches.js";
 
 const reconnectMs = 1_500;
 
-/** Applies one stream event: a new or updated message replaces its copy; a chunk extends a streaming answer. */
-export function applyConversationEvent(messages: ConversationMessage[], event: ConversationEvent): ConversationMessage[] {
-  const message = event.payload.message;
-  if ((event.kind === "message" || event.kind === "updated") && message) {
-    return messages.some((item) => item.id === message.id) ? messages.map((item) => item.id === message.id ? message : item) : [...messages, message];
+/**
+ * Applies the events of one network read: a new or updated message replaces its copy; a chunk
+ * extends a streaming answer. The list is copied once per read, and only when something changed.
+ */
+export function applyConversationEvents(messages: ConversationMessage[], events: readonly ConversationEvent[]): ConversationMessage[] {
+  let next = messages;
+  const put = (index: number, message: ConversationMessage) => { if (next === messages) next = [...messages]; next[index] = message; };
+  // The message being answered is one of the last.
+  const find = (id: string) => { let index = next.length - 1; while (index >= 0 && next[index]!.id !== id) index -= 1; return index; };
+  for (const { kind, payload } of events) {
+    if ((kind === "message" || kind === "updated") && payload.message) {
+      const index = find(payload.message.id);
+      put(index === -1 ? next.length : index, payload.message);
+    }
+    if (kind === "chunk" && payload.messageId && payload.text) {
+      const index = find(payload.messageId);
+      const current = next[index];
+      if (current?.status === "streaming") put(index, { ...current, content: current.content + payload.text });
+    }
   }
-  if (event.kind === "chunk" && event.payload.messageId && event.payload.text) {
-    return messages.map((item) => item.id === event.payload.messageId && item.status === "streaming" ? { ...item, content: item.content + event.payload.text } : item);
-  }
-  return messages;
+  return next;
 }
 
 /**
@@ -33,7 +45,8 @@ export function useConversation(client: ControlRoomClient, conversationId: strin
     let alive = true;
     const controller = new AbortController();
     let lastId: string | undefined;
-    const onEvent = (event: ConversationEvent) => { lastId = event.id; setMessages((current) => applyConversationEvent(current, event)); };
+    const receive = inBatches<ConversationEvent>((events) => { if (alive) setMessages((current) => applyConversationEvents(current, events)); });
+    const onEvent = (event: ConversationEvent) => { lastId = event.id; receive(event); };
     setLoading(true);
     void (async () => {
       try {

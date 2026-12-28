@@ -58,6 +58,7 @@ import { LoadingOverlay } from "./components/LoadingOverlay.js";
 import { Modal } from "./components/Modal.js";
 import { Select } from "./components/Select.js";
 import { ExecutionResultPage } from "./components/ExecutionResultPage.js";
+import { RunHistory } from "./components/RunHistory.js";
 import { FileExplorerPage, fileExplorerHash, fileExplorerRoute } from "./components/FileExplorerPage.js";
 import { ExecutionLaunchFields } from "./components/ExecutionLaunchFields.js";
 import { useExecutionLaunch } from "./components/useExecutionLaunch.js";
@@ -114,13 +115,12 @@ import type {
   TaskTemplate,
   Skill,
   AgentProfile,
-  LogEntry,
   Run,
   Task,
 } from "./services/contracts.js";
 import { isLiveExecution, priorityOrder } from "./services/contracts.js";
-import { failureHint, readableRunSummary } from "./services/run-messages.js";
-import { isolationLabel as isolationLabels, runStatusLabel as runStatuses, taskStatusLabel as statuses } from "./services/labels.js";
+import { readableRunSummary } from "./services/run-messages.js";
+import { isolationLabel as isolationLabels, taskStatusLabel as statuses } from "./services/labels.js";
 const priorities = { critical: "Crítica", high: "Alta", normal: "Normal", low: "Baixa" };
 const navigation: ReadonlyArray<{ id: PageRoute; label: string; icon: typeof Activity; pages: readonly PageRoute[] }> = [
   { id: "overview", label: "Início", icon: House, pages: ["overview"] },
@@ -213,21 +213,8 @@ function pageFromHash(hash: string): PageRoute {
   const value = hash.replace(/^#\/?/, "").split("?")[0]!.split("/")[0] || "chat";
   return ["git", "orchestration", "chat", "settings", "overview", "inbox", "skills", "agents", "projects", "tasks", "executions", "approvals", "providers", "logs"].includes(value) ? value as PageRoute : "not-found";
 }
-function ExecutionFeedback({ run, latestLog }: { run: Run; latestLog?: LogEntry | undefined }) {
-  const failed = run.status === "failed";
-  return (
-    <section className={`execution-feedback ${failed ? "error" : ""}`} aria-label="Resultado da última rodada">
-      <strong>{failed ? "Por que parou" : "Resultado da última rodada"}</strong>
-      <p className="execution-summary">{readableRunSummary(run.summary)}</p>
-      {failed && <p className="execution-hint">{failureHint(run.summary, run.transport)}</p>}
-      <dl>
-        <div><dt>Provedor</dt><dd>{run.provider ?? "Não informado"}</dd></div>
-        <div><dt>Encerrada</dt><dd>{run.finishedAt ? new Date(run.finishedAt).toLocaleString("pt-BR") : "Ainda em andamento"}</dd></div>
-      </dl>
-      {latestLog && <p className="execution-log"><strong>Último log:</strong> {latestLog.message}</p>}
-    </section>
-  );
-}
+/** Records rendered at a time in Registros. */
+const logPageSize = 200;
 export function App({ client }: { client: ControlRoomClient }) {
   const [data, setData] = useState<ControlRoomSnapshot | null>(null);
   const [error, setError] = useState("");
@@ -241,6 +228,7 @@ export function App({ client }: { client: ControlRoomClient }) {
   const [projectFilter, setProjectFilter] = useState("all");
   const [query, setQuery] = useState("");
   const [logLevel, setLogLevel] = useState("all");
+  const [logLimit, setLogLimit] = useState(logPageSize);
   const [taskView, setTaskView] = useState<"board" | "list">(() => window.localStorage.getItem("eleazar.taskView") === "list" ? "list" : "board");
   useEffect(() => { window.localStorage.setItem("eleazar.taskView", taskView); }, [taskView]);
   const [startup, setStartup] = usePanelPreference<StartupPage>(startupPageKey, "new-chat", isStartupPage);
@@ -1326,45 +1314,7 @@ export function App({ client }: { client: ControlRoomClient }) {
                       </span>
                     }
                   >
-                    <div className="run-grid">
-                      {data.runs.map((run) => {
-                        const task = tasks.find(
-                          (item) => item.id === run.taskId,
-                        );
-                        return (
-                          <article className={`run-card ${run.status === "failed" ? "failed" : ""}`} key={run.id}>
-                            <div className="run-top">
-                              <span>
-                                <Activity size={15} />
-                                {run.id}
-                              </span>
-                              <span className="provider-tag">
-                                {run.provider ?? "Nenhum provedor"}
-                              </span>
-                            </div>
-                            <h3>{task?.title ?? "Tarefa indisponível"}</h3>
-                            <p>
-                              {task
-                                ? projectName(task.projectId)
-                                : "Projeto indisponível"}
-                            </p>
-                             <span className={`status ${run.status}`}>{runStatuses[run.status]}</span>
-                            <small>
-                              {run.startedAt
-                                ? `Iniciada em ${new Date(run.startedAt).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}`
-                                : "Ainda não iniciada"}
-                            </small>
-                            {run.status === "failed" && (
-                              <ExecutionFeedback run={run} latestLog={latestLogForRun(run.id)} />
-                            )}
-                            {(run.status === "completed" || run.status === "failed") && <button className={`text-button ${run.status === "failed" ? "danger" : ""}`} onClick={() => openExecution(run.id)}>{run.status === "failed" ? "Ver por que parou" : "Abrir resultado"}</button>}
-                          </article>
-                        );
-                      })}
-                    </div>
-                    {!data.runs.length && (
-                       <div className="empty">Nenhuma rodada ainda.</div>
-                    )}
+                    <RunHistory client={client} runs={data.runs} tasks={tasks} projectName={projectName} latestLog={latestLogForRun} onOpen={openExecution} />
                   </Panel>}
                   {active === "logs" &&
                   <Panel
@@ -1386,6 +1336,7 @@ export function App({ client }: { client: ControlRoomClient }) {
                         .filter(
                           (log) => logLevel === "all" || log.level === logLevel,
                         )
+                        .slice(0, logLimit)
                         .map((log) => (
                           <div key={log.id} className="log-row">
                             <time dateTime={log.createdAt}>
@@ -1405,6 +1356,10 @@ export function App({ client }: { client: ControlRoomClient }) {
                         (log) => logLevel === "all" || log.level === logLevel,
                       ) && <div className="empty">Nenhum log neste nível.</div>}
                     </div>
+                    {data.logs.filter((log) => logLevel === "all" || log.level === logLevel).length > logLimit && <div className="panel-footer">
+                      <span>{logLimit} registros exibidos</span>
+                      <button className="secondary" onClick={() => setLogLimit((value) => value + logPageSize)}>Mostrar mais</button>
+                    </div>}
                   </Panel>}
                 </div>
               </div>}

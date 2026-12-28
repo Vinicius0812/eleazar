@@ -18,7 +18,7 @@ import { createControlRoomServer } from "../src/control-room/local-api.js";
 import { createLocalControlRoomService } from "../src/control-room/local-service.js";
 import { ControlRoomTaskExecutor, type ControlRoomTaskRunner } from "../src/control-room/task-executor.js";
 import { SqliteControlRoomStore } from "../src/persistence/sqlite-control-room-store.js";
-import { acpRegistry } from "./helpers.js";
+import { acpRegistry, downgradeToUnversioned } from "./helpers.js";
 import { formatCommitMessage } from "../src/core/commit-message.js";
 
 const temporaryDirectories: string[] = [];
@@ -590,6 +590,7 @@ describe("tarefa isolada em worktree", () => {
     await createExecutor(service, writingRunner("nota.txt")).start(task.id, "codex");
     await vi.waitFor(() => expect(store.getTask(task.id)?.status).toBe("completed"), gitCompletionWait);
     const legacy = new Database(databasePath);
+    downgradeToUnversioned(legacy);
     legacy.exec("DROP TABLE task_isolations");
     legacy.close();
     const reopened = new SqliteControlRoomStore(databasePath);
