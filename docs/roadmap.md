@@ -691,14 +691,21 @@ Os lotes 8.5.1 a 8.5.6 estão implementados e passaram na [validação de 29/12/
 
 **Migração 5 do banco:** acrescenta às automações a opção de contexto reduzido, desligada nas existentes. Ela roda na primeira abertura e não tem caminho de volta: um Eleazar anterior não deve usar o banco migrado. Faça o [backup](INSTALACAO.md#backup-antes-de-atualizar) antes.
 
-## Etapa 9. Gestão de orçamento e consumo (planejada, nada implementado)
+## Etapa 9. Gestão de orçamento e consumo (entrada 9.0 concluída, 9.1 pendente)
 
 Já existem o orçamento diário por provedor, a cota da conta do Codex, a reserva das automações e o consumo por execução. O orçamento diário considera só as rodadas de tarefas.
 
-### Entrada 9.0. Diagnóstico e contrato
+### Entrada 9.0. Diagnóstico e contrato (concluída)
 
-1. **Inventário:** listar onde o consumo é gravado (tarefas, chat, grupos, coordenação, automações e sugestões), o que cada provedor informa e o que fica de fora.
-2. **Contrato:** definir em `src/core` um registro único de consumo, com origem, provedor, modelo, projeto e campos de tokens. Valor não informado continua desconhecido, nunca zero.
-3. **Decisões do mantenedor:** se o chat entra no orçamento diário; escopos (provedor, projeto, automação) e períodos; avisar ou bloquear ao atingir o limite; e se haverá custo estimado, com preços informados pelo operador.
-4. **Regras a preservar:** cota da conta e orçamento local são medidas separadas; nenhuma troca silenciosa de provedor; nenhuma chamada a modelo só para medir.
-5. **Aceite:** inventário e decisões documentados, contrato com testes simulados e plano de migração sem perda do histórico. Telas e bloqueios novos ficam para as entradas seguintes.
+O [contrato de consumo](contrato-consumo.md) reúne o inventário, as lacunas, as decisões e o plano de migração.
+
+- **Inventário:** o chat individual grava o consumo, mas fica fora do histórico e do orçamento. Grupos, sugestões do editor e de commit e a CLI não gravam. Planejamento, texto, revisão e consolidação aparecem no histórico, mas não no orçamento.
+- **Contrato:** `src/core/consumption.ts` define um registro por chamada, com identidade estável e sem contar cópias. Valor não informado continua desconhecido, nunca zero, e um total ausente não é calculado.
+- **Decisões do mantenedor:** chat e automações entram no orçamento; escopos global, provedor, projeto e automação; períodos diário, semanal e mensal; alertas em 70% e 85%; bloqueio em 90%, com reserva de 10%. Os limites serão configuráveis, sem enfraquecer a reserva de 15% das automações, sem créditos extras por padrão e sem preços presumidos.
+- **Regras preservadas:** cota da conta e orçamento local são medidas separadas; nenhuma troca silenciosa de provedor; nenhuma chamada a modelo só para medir.
+- **Fora desta entrada:** gravação nova, migração efetiva, telas, bloqueios e mudanças de rota. O contrato ainda não é usado pelo aplicativo.
+- **Validação,** informada pelo mantenedor: `npm run check:all` aprovou 743 testes do núcleo, incluindo 19 novos em `tests/consumption.test.ts`, 366 da interface e os builds. Nenhuma chamada real foi feita para medir consumo.
+
+**Pendente, entrada 9.1:** persistência do consumo, com captura das lacunas e gravação. Ainda não implementada.
+
+**Entradas seguintes,** na ordem do [plano de migração](contrato-consumo.md#plano-de-migração-sem-perda): importação do histórico com conferência e, por último, orçamentos, alertas e bloqueios.

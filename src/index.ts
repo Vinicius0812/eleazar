@@ -6,6 +6,7 @@ export { AcpAgentAdapter } from "./adapters/acp-agent-adapter.js";
 export { builtInProviders } from "./adapters/built-in-providers.js";
 export { customProvider, readCustomProviders, type CustomProviderSpec } from "./adapters/custom-providers.js";
 export * from "./core/contracts.js";
+export * from "./core/consumption.js";
 export { ProviderRegistry, type ProviderRegistration } from "./core/provider-registry.js";
 export * from "./core/cross-review.js";
 export * from "./core/control-room.js";

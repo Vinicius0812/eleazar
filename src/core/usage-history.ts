@@ -13,8 +13,8 @@ type Entry = Omit<UsageItem, "areaName">;
 const hourMs = 3_600_000;
 const periodMs: Record<Exclude<UsagePeriod, "all">, number> = { "24h": 24 * hourMs, "7d": 7 * 24 * hourMs, "30d": 30 * 24 * hourMs, "90d": 90 * 24 * hourMs };
 const tokenFields: readonly TokenField[] = ["total", "input", "output", "thinking", "cacheRead"];
-const executionState: Record<ExecutionStatus, UsageState> = { planned: "waiting", running: "running", completed: "completed", failed: "failed", cancelled: "cancelled" };
-const turnState: Record<CoordinationResultStatus | CoordinationReviewStatus, UsageState> = {
+export const executionState: Readonly<Record<ExecutionStatus, UsageState>> = { planned: "waiting", running: "running", completed: "completed", failed: "failed", cancelled: "cancelled" };
+export const turnState: Readonly<Record<CoordinationResultStatus | CoordinationReviewStatus, UsageState>> = {
   pending: "waiting", running: "running", done: "completed", failed: "failed", conflict: "failed", blocked: "failed", cancelled: "cancelled", interrupted: "interrupted"
 };
 
@@ -52,7 +52,7 @@ function turnEntry(row: UsagePlanningRow | UsageRunRow, id: string, role: Entry[
 }
 
 /** Runs recorded before the turn was stored only tell that it happened and how it ended, through their report. */
-function consolidationOf({ consolidation, plan, report, finishedAt }: UsageRunRow["run"]): CoordinationTurn | null {
+export function consolidationOf({consolidation, plan, report, finishedAt }: UsageRunRow["run"]): CoordinationTurn | null {
   if (consolidation) return consolidation;
   const error = report?.error ?? "";
   const status = report?.source === "model" ? "done" as const : error === "Consolidação cancelada." ? "cancelled" as const
