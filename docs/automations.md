@@ -61,6 +61,54 @@ Base: `/api/control-room/automations`. Os tipos estão em `src/core/automations.
 - A cota é lida antes de criar a tarefa e de novo antes do pedido, se a leitura tiver mais de 60 segundos.
 - Recusa por cota, sobreposição ou limite diário fica como `skipped`. Encerramento do host fica como `interrupted`. Nenhum dos dois conta como falha.
 
+## Validação operacional
+
+`scripts/smoke-automations.ts` sobe o host e a interface reais com SQLite novo e projeto vazio, em uma pasta temporária própria. Na raiz do Eleazar, no PowerShell:
+
+```powershell
+# Reserva, cota desconhecida, sobreposição e duplicidade, com agentes simulados
+npx vitest run tests/automations.test.ts tests/automation-schedule.test.ts
+
+# Roteiro completo sem chamar modelos
+node --import tsx scripts/smoke-automations.ts
+
+# O mesmo roteiro com uma única chamada ao Codex (usa cota)
+node --import tsx scripts/smoke-automations.ts --send-prompt --model gpt-6-luna
+```
+
+Opções: `--model <id>` aceita qualquer modelo anunciado pelo Codex, com o id exato. Sem ele, só um modelo reconhecido como econômico é usado; se não houver, o roteiro para em `no_economical_model` antes do prompt. A opção `--observe-minutes <0 a 60>` muda a observação final (padrão 10) e `--json` imprime só o relatório na saída padrão.
+
+1. Abra o endereço `#/automations` impresso e confira lista, formulário e histórico nos temas claro e escuro. A inspeção visual é manual.
+2. O script cria uma automação única para um minuto entre 60 e 120 segundos à frente, reinicia o host e confere que ela voltou igual.
+3. No horário real, confere o resultado. Depois reinicia de novo, espera mais de um ciclo do agendador e confere que nada se repetiu.
+4. Pressione Enter para encerrar. O script fecha os processos que abriu e remove só a própria pasta.
+
+| Modo | Aprovado quando |
+| --- | --- |
+| Sem `--send-prompt` | O disparo do Claude fica `skipped` com `quota_unverified`, sem tarefa nem execução |
+| Com `--send-prompt` | Há uma execução `completed` no modelo escolhido, com cota confirmada, modo restrito, evento final `completed`, resposta `OK` e nenhuma ferramenta registrada |
+| Ambos | `persistedAcrossRestart`, `noDuplicateAfterRestart`, `projectUntouched`, `processesEnded` e `temporaryFolderRemoved` são `true`, e o código de saída é 0 |
+
+- **Cota:** a reserva de 15% e a recusa de cota desconhecida ficam no padrão. Com pouca cota, o resultado é `quota_blocked`, sem envio e sem nova tentativa. A recusa por reserva é comprovada pelos testes simulados.
+- **Prazos:** 8 minutos até o fim das conferências e 2 minutos para o turno. O tempo de observação é separado.
+- **Interface:** usa a porta 4173 ou, se ocupada, a 5173, as únicas origens aceitas pela API. Para apontar outra cópia ao host sintético, defina `VITE_CONTROL_ROOM_API` com o endereço `Host sintético` impresso antes de iniciar o Vite.
+- **Isolamento:** banco, preferências e provedores personalizados do Eleazar não são lidos. O login do CLI é o da máquina, e `ELEAZAR_CODEX_PATH` é respeitado. Ações feitas na interface durante o smoke são reais, inclusive **Executar agora** e o chat.
+
+### Resultados em 28/12/2026
+
+Informados pelo mantenedor, no Windows:
+
+| Verificação | Resultado |
+| --- | --- |
+| Rodadas `no_prompt` das 18:22 e 18:27 | Aprovadas: `quota_unverified`, zero execuções, persistência antes do horário, nenhuma duplicidade após o reinício, processos encerrados e pasta temporária removida |
+| Lista nos temas claro e escuro | Aprovada |
+| Formulário aberto direto em `#/automations` | Mostrava só **Automático**. Após a correção, a conferência visual foi aprovada: Automático, Codex, Claude Code e Antigravity, com o seletor de modelos do Codex |
+| `--send-prompt` sem `--model` | Parou em `no_economical_model`, sem enviar prompt. O Codex anunciou `gpt-6-luna` |
+| Chamada real com `--send-prompt --model gpt-6-luna`, às 20:19 (America/Sao_Paulo) | Aprovada: uma execução em modo restrito, com cota verificada, resposta `OK` vista no detalhe e nenhum evento de ferramenta ou permissão registrado |
+| Consumo informado na chamada real | 20.006 tokens de entrada e 5 de saída, total de 20.011. A causa do volume de entrada não foi apurada |
+| Reinício e limpeza na chamada real | Aprovados: persistência antes do horário, nenhuma duplicidade após o reinício, projeto intacto, processos encerrados e pasta temporária removida |
+| `npm run check:all` | Aprovado: 679 testes do núcleo, 358 da interface e builds |
+
 ## Limites conhecidos
 
 - Só o Codex informa a cota da conta. Claude e Antigravity são pulados até que `allowUnverifiedQuota` seja ligado. O orçamento diário, quando existe, também precisa respeitar a reserva.

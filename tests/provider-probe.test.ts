@@ -8,7 +8,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ClaudeAcpClient } from "../src/adapters/claude-acp.js";
 import { providerCompatibility, versionNumber } from "../src/adapters/compatibility.js";
 import { taskKinds, type AgentAdapter, type AgentRunRequest, type AgentRunResult, type AgentVerification } from "../src/core/contracts.js";
-import { createProbeRepository, describeProbe, isEconomicalModel, probeProviders, type ProbeOptions } from "../src/provider-probe.js";
+import { chooseProbeModel, createProbeRepository, describeProbe, isEconomicalModel, probeProviders, type ProbeOptions } from "../src/provider-probe.js";
 import { preferences, registryOf } from "./helpers.js";
 
 const secret = "pessoa@example.invalid C:\\Users\\pessoa";
@@ -160,5 +160,14 @@ describe("compatibilidade", () => {
   it("só reconhece nomes econômicos como palavras inteiras", () => {
     for (const id of ["claude-haiku-5-5", "gpt-6-mini", "gemini-4-flash"]) expect(isEconomicalModel({ id, name: id })).toBe(true);
     for (const id of ["gemini-4-neon", "sonnet", "elite"]) expect(isEconomicalModel({ id, name: id })).toBe(false);
+  });
+
+  it("aceita um modelo explícito anunciado e mantém o filtro econômico sem escolha", () => {
+    const luna = { id: "gpt-6-luna", name: "GPT-6 Luna" };
+    const mini = { id: "gpt-6-mini", name: "GPT-6 Mini" };
+    expect(chooseProbeModel([luna], "gpt-6-luna")).toBe(luna);
+    expect(chooseProbeModel([luna], undefined)).toBeUndefined();
+    expect(chooseProbeModel([luna, mini], undefined)).toBe(mini);
+    expect(chooseProbeModel([luna, mini], "gpt-6")).toBeUndefined();
   });
 });

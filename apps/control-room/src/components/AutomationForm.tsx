@@ -20,8 +20,8 @@ const limitFields: ReadonlyArray<{ key: NumericLimit; label: string; min: number
   { key: "permissionTimeoutMinutes", label: "Prazo de permissão, em minutos", min: 1, max: 60 }
 ];
 
-export function AutomationForm({ client, projects, providers, automation, onSaved, onCancel }: {
-  client: ControlRoomClient; projects: Project[]; providers: ProviderStatus[];
+export function AutomationForm({ client, projects, providers, providersLoading, providersError, automation, onSaved, onCancel }: {
+  client: ControlRoomClient; projects: Project[]; providers: ProviderStatus[]; providersLoading: boolean; providersError: string;
   /** Null creates a new one. The revision edited is the one read when the form opened. */
   automation: AutomationView | null;
   onSaved(automation: AutomationView, created: boolean): void;
@@ -96,6 +96,8 @@ export function AutomationForm({ client, projects, providers, automation, onSave
     <label>Pedido<textarea value={prompt} required rows={6} maxLength={20_000} placeholder="O que analisar e como apresentar o resultado" onChange={(event) => setPrompt(event.target.value)} /></label>
     <PurposeFields client={client} directoryId={directoryId || undefined} providers={providers.filter((item) => item.transport !== "legacy")} purpose="research"
       value={choice} onChange={setChoice} disabled={saving} label="" placeholder="Selecione o provedor" />
+    {providersLoading && !providers.length && <p role="status" className="orchestration-meta">Consultando os provedores…</p>}
+    {providersError && <p role="alert">Não foi possível consultar os provedores: {providersError} Use Atualizar para tentar de novo.</p>}
 
     <fieldset>
       <legend>Horário</legend>

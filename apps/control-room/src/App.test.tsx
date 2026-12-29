@@ -96,6 +96,26 @@ describe("Automações", () => {
     expect(await screen.findByRole("button", { name: "Nova automação" })).toBeInTheDocument();
     expect(window.location.hash).toBe("#/automations");
   });
+
+  it("loads the providers when opened directly and retries a failed read on refresh", async () => {
+    window.location.hash = "#/automations";
+    const user = userEvent.setup();
+    const api: ControlRoomClient = { ...client(), listAutomations: async () => [] };
+    let fail!: (reason: Error) => void;
+    const statuses = vi.spyOn(api, "getProviderStatuses")
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }))
+      .mockResolvedValue([providerStatus("codex")]);
+    render(<App client={api} />);
+    await user.click(await screen.findByRole("button", { name: "Nova automação" }));
+    expect(screen.getByText("Consultando os provedores…")).toBeInTheDocument();
+    await act(async () => fail(new Error("Falha local")));
+    expect(screen.getByText(/Não foi possível consultar os provedores: Falha local/)).toBeInTheDocument();
+    expect(screen.queryByText("Consultando os provedores…")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Atualizar" }));
+    await waitFor(() => expect(screen.queryByText(/Não foi possível consultar os provedores/)).not.toBeInTheDocument());
+    expect(statuses).toHaveBeenCalledTimes(2);
+    expect((await openOptions(user, screen.getByRole("combobox", { name: "Provedor" }))).map((item) => item.dataset.value)).toEqual(["", "auto", "codex"]);
+  });
 });
 
 describe("Orquestração", () => {

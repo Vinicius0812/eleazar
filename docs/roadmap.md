@@ -600,9 +600,9 @@ Dívida restante:
 - `styles.css` e o armazenamento SQLite continuam grandes.
 - Isolamento no sistema operacional, Codex e Antigravity no grupo e nas Áreas e escrita real em Área continuam pendentes.
 
-## Etapa 8.0. Automações agendadas (escrita, verificação completa pendente)
+## Etapa 8.0. Automações agendadas (concluída)
 
-O lote 1 (núcleo, persistência, agendador e API) passou nos 26 testes de automações. O lote 2 (interface em `#/automations` e seus testes) foi escrito, mas **ainda não executado**. Falta rodar `npm run check:all`. Uso e contratos em [Automações agendadas](automations.md).
+Os lotes 1 (núcleo, persistência, agendador e API) e 2 (interface em `#/automations`) passaram em `npm run check:all`, com 678 testes no núcleo e 357 na interface, conforme informado pelo mantenedor. Uso e contratos em [Automações agendadas](automations.md).
 
 **Escopo da primeira entrega:**
 
@@ -619,3 +619,16 @@ O lote 1 (núcleo, persistência, agendador e API) passou nos 26 testes de autom
 2. Permissão pedida sem operador presente: recusar após 5 minutos.
 3. Modo de execução: somente análise, com modo restrito obrigatório. Escrita em Área fica para depois.
 4. Limites padrão, ajustáveis por automação: 5 execuções por dia, pausa após 3 falhas seguidas e reserva mínima de 15% em todas as janelas de cota.
+
+### Etapa 8.0.1. Validação operacional (concluída)
+
+`scripts/smoke-automations.ts` confere, com host, interface e horário reais, a persistência após reinício, o disparo único e a limpeza. Veja [comandos, critérios e resultados](automations.md#validação-operacional).
+
+- **Aprovado:** as duas rodadas `no_prompt` no Windows, em 28/12/2026 às 18:22 e 18:27, conforme informado pelo mantenedor. Ambas terminaram em `quota_unverified` com zero execuções, persistência antes do horário, nenhuma duplicidade após o reinício, processos encerrados e limpeza. A lista também passou na inspeção em claro e escuro.
+- **Corrigido e conferido:** aberto direto em `#/automations`, o formulário oferecia só o Automático. Após a correção, a inspeção visual confirmou Automático, Codex, Claude Code e Antigravity, além do seletor de modelos do Codex.
+- **Chamada real aprovada:** em 28/12/2026 às 20:19 (America/Sao_Paulo), no Windows, com `--send-prompt --model gpt-6-luna`, conforme informado pelo mantenedor. Houve uma execução restrita, com cota verificada, resposta `OK` e nenhum evento de ferramenta ou permissão registrado. O consumo informado foi de 20.011 tokens (20.006 de entrada e 5 de saída), sem causa apurada para o volume. Persistência, ausência de duplicidade após o reinício, projeto intacto, encerramento dos processos e limpeza também passaram.
+- A tentativa anterior, sem `--model`, parou em `no_economical_model`, antes de qualquer prompt.
+- **Verificação geral:** `npm run check:all` aprovou 679 testes do núcleo, 358 da interface e os builds, conforme informado pelo mantenedor.
+- Sem `--send-prompt`, nenhum modelo é chamado. Com ele, há uma única chamada restrita ao Codex, sem nova tentativa: no modelo anunciado indicado em `--model` ou, sem ele, em um modelo econômico.
+- A recusa por reserva mínima é coberta por testes simulados.
+- Suspensão do computador, aplicativo desktop, Claude e Antigravity executando automações ficam fora do roteiro.

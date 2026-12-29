@@ -76,6 +76,11 @@ export function isEconomicalModel({ id, name }: { id: string; name: string }): b
   return /(?:^|[^a-z])(?:haiku|mini|nano|flash|lite)(?:$|[^a-z])/i.test(`${id} ${name}`);
 }
 
+/** An explicit id only has to be announced. Without it, only a model recognized as economical is used. */
+export function chooseProbeModel<T extends { id: string; name: string }>(models: readonly T[], requested: string | undefined): T | undefined {
+  return requested ? models.find(({ id }) => id === requested) : models.find((model) => isEconomicalModel(model));
+}
+
 /** One provider at a time and at most one prompt each. Nothing is retried. */
 export async function probeProviders(registry: ProviderRegistry, options: ProbeOptions, deps: {
   createWorkspace: () => Promise<ProbeWorkspace>;
@@ -127,7 +132,7 @@ async function probeOne({ descriptor, adapter }: ProviderRegistration, enabled: 
     if (!options.sendPrompt) return end("ready");
 
     if (deps.quotaExhausted?.(descriptor.id)) return end("skipped", "quota_exhausted");
-    const model = options.model ? probe.models.find(({ id }) => id === options.model) : probe.models.find(({ economical }) => economical);
+    const model = chooseProbeModel(probe.models, options.model);
     if (!model) return end("skipped", options.model ? "model_not_announced" : "no_economical_model");
     if (options.signal?.aborted) return end("skipped", "cancelled");
 

@@ -392,12 +392,12 @@ export function App({ client }: { client: ControlRoomClient }) {
     window.localStorage.setItem("eleazar.theme", theme);
   }, [theme]);
   useEffect(() => {
-    if (active !== "overview" && active !== "chat" && projectView?.section !== "chat" && active !== "settings" && active !== "providers" && active !== "agents" && dialog?.kind !== "execute" && !taskRoute) return;
+    if (active !== "overview" && active !== "chat" && projectView?.section !== "chat" && active !== "settings" && active !== "providers" && active !== "agents" && active !== "automations" && dialog?.kind !== "execute" && !taskRoute) return;
     let alive = true;
     setProvidersLoading(true); setProvidersError("");
     client.getProviderStatuses(false, active === "providers").then((items) => { if (alive) setProviders(items); }).catch((reason) => { if (alive) setProvidersError(message(reason)); }).finally(() => { if (alive) setProvidersLoading(false); });
     return () => { alive = false; };
-  }, [active, client, dialog?.kind, Boolean(taskRoute), projectView?.section === "chat"]);
+  }, [active, client, dialog?.kind, Boolean(taskRoute), projectView?.section === "chat", active === "automations" ? gitRevision : 0]);
   const [templates, setTemplates] = useState<TaskTemplate[]>([]);
   const [skills, setSkills] = useState<Skill[]>([]);
   const [agentProfiles, setAgentProfiles] = useState<AgentProfile[]>([]);
@@ -1132,7 +1132,7 @@ export function App({ client }: { client: ControlRoomClient }) {
               {active === "overview" ? <HomePage client={client} snapshot={data} inbox={inbox} providers={providers} providersLoading={providersLoading} providersError={providersError} newChat={newConversationHash()} />
               : active === "git" ? <GitPage client={client} projects={projects} revision={gitRevision} />
               : active === "orchestration" ? <OrchestrationPage client={client} projects={projects} revision={gitRevision} />
-              : active === "automations" ? <AutomationsPage client={client} projects={projects} providers={providers} revision={gitRevision} />
+              : active === "automations" ? <AutomationsPage client={client} projects={projects} providers={providers} providersLoading={providersLoading} providersError={providersError} revision={gitRevision} />
               : inSettings ? <SettingsNavigation current={setting.id}>
               {active === "settings" ? <SettingsPage projects={projects} current={setting.id} client={client} providers={providers} notificationsOn={notificationsOn} theme={theme} onToggleNotifications={() => void toggleNotifications()} onShortcuts={() => setShortcutsOpen(true)}
                 diagnostics={setting.id === "diagnostics" || setting.id === "data" ? <HostDiagnostics host={host} detailed section={setting.id} /> : undefined}

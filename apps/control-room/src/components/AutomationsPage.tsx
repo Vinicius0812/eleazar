@@ -33,7 +33,9 @@ function scheduleLabel(schedule: AutomationSchedule): string {
   return `${when} (${schedule.timeZone})`;
 }
 
-export function AutomationsPage({ client, projects, providers, revision }: { client: ControlRoomClient; projects: Project[]; providers: ProviderStatus[]; revision: number }) {
+export function AutomationsPage({ client, projects, providers, providersLoading = false, providersError = "", revision }: {
+  client: ControlRoomClient; projects: Project[]; providers: ProviderStatus[]; providersLoading?: boolean; providersError?: string; revision: number;
+}) {
   const [items, setItems] = useState<AutomationView[] | null>(null);
   const [error, setError] = useState("");
   const [feedback, setFeedback] = useState<{ text: string; failed: boolean } | null>(null);
@@ -94,7 +96,7 @@ export function AutomationsPage({ client, projects, providers, revision }: { cli
     </div>
     <div ref={feedbackRef} tabIndex={-1} className="orchestration-feedback">{feedback && <p role={feedback.failed ? "alert" : "status"}>{feedback.text}</p>}</div>
     {error && <p role="alert">{error}{items && " A última leitura foi mantida e pode estar desatualizada."}</p>}
-    {editing && <AutomationForm key={editing === "new" ? "new" : editing.id} client={client} projects={projects} providers={providers}
+    {editing && <AutomationForm key={editing === "new" ? "new" : editing.id} client={client} projects={projects} providers={providers} providersLoading={providersLoading} providersError={providersError}
       automation={editing === "new" ? null : editing} onSaved={saved} onCancel={() => { setEditing(null); feedbackRef.current?.focus(); }} />}
     {!items ? !error && <p role="status">Consultando as automações…</p>
       : !items.length ? <div className="empty">{projects.length ? "Nenhuma automação ainda. Crie a primeira; ela nasce desativada." : "Cadastre um projeto antes de criar uma automação."}</div>
