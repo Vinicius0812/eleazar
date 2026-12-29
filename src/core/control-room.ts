@@ -278,6 +278,7 @@ export interface ProviderQuotaStatus {
   state: "ok" | "low" | "exhausted";
 }
 export interface ProviderStatus {
+  leanExecution?: true;
   supportsAutonomy?: true;
   areaExecution?: true;
   supportedTasks: TaskKind[];

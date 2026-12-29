@@ -238,6 +238,7 @@ export class AutomationService {
     };
     return {
       check,
+      ...(automation.lean ? { lean: true as const } : {}),
       permissionTimeoutMs: limits.permissionTimeoutMinutes * 60_000,
       admit: async (provider, stage) => {
         const refusal = await check(provider);
@@ -313,11 +314,15 @@ export class AutomationService {
     const project = this.#deps.service.getProject(definition.projectId);
     if (!project) throw statusError("Projeto não encontrado.", 404);
     if (!project.directories.some(({ id }) => id === definition.directoryId)) throw new Error("Selecione um diretório deste projeto.");
-    if (definition.provider === "auto") return;
+    if (definition.provider === "auto") {
+      if (definition.lean) throw new Error("O contexto reduzido exige escolher um provedor compatível, não o Automático.");
+      return;
+    }
     const { registry } = this.#deps.executor;
     const descriptor = registry.get(definition.provider)?.descriptor;
     if (!descriptor || !registry.preferences(definition.provider).enabled) throw new Error("Provedor não registrado ou desabilitado.");
     if (descriptor.transport !== "acp" || !descriptor.restrictedExecution) throw conflict(`${descriptor.label} não oferece um modo restrito, obrigatório em automações.`);
+    if (definition.lean && !descriptor.leanExecution) throw conflict(`${descriptor.label} não oferece contexto reduzido.`);
   }
 
   #nextOrRefuse({ schedule }: AutomationDefinition, now: Date): string {

@@ -19,7 +19,8 @@ import { chooseProbeModel } from "../src/provider-probe.js";
  * Manual smoke of the scheduled automations: the real host and the real interface over a disposable database and an empty
  * project. One automation waits for a real time, with a host restart before and another after it. Without --send-prompt it
  * targets Claude, whose account quota is never reported, so the host refuses the run before creating a task: no model is
- * called. With --send-prompt it is one restricted Codex turn, under the default quota reserve and without a retry.
+ * called. With --send-prompt it is one restricted Codex turn, under the default quota reserve and without a retry; --lean
+ * asks for the smaller context in that turn.
  */
 const totalTimeoutMs = 8 * 60_000;
 const runTimeoutMs = 4 * 60_000;
@@ -28,13 +29,17 @@ const leadMs = 60_000;
 /** Longer than one tick of the scheduler (15 s). */
 const afterTickMs = 20_000;
 
-const { values } = parseArgs({ options: { "send-prompt": { type: "boolean" }, model: { type: "string" }, "observe-minutes": { type: "string" }, json: { type: "boolean" } } });
+const { values } = parseArgs({ options: { "send-prompt": { type: "boolean" }, lean: { type: "boolean" }, model: { type: "string" }, "observe-minutes": { type: "string" }, json: { type: "boolean" } } });
 const sendPrompt = values["send-prompt"] === true;
+const lean = values.lean === true;
+if (lean && !sendPrompt) throw new Error("--lean exige --send-prompt: só a chamada ao Codex usa o contexto reduzido.");
 const observeMinutes = Number(values["observe-minutes"] ?? "10");
 if (!Number.isInteger(observeMinutes) || observeMinutes < 0 || observeMinutes > 60) throw new Error("--observe-minutes deve ser um inteiro entre 0 e 60.");
 
 const report = {
   schemaVersion: 1, ok: false, reason: null as string | null, detail: null as string | null, mode: sendPrompt ? "one_prompt" : "no_prompt",
+  /** `leanRecorded` is what the execution event says was asked for; the agent does not confirm it. */
+  lean, leanRecorded: null as boolean | null,
   uiUrl: null as string | null, scheduledAt: null as string | null, persistedAcrossRestart: false, noDuplicateAfterRestart: false,
   run: null as Pick<AutomationRun, "status" | "reasonCode" | "reason" | "provider" | "model" | "usage" | "quota"> | null,
   executions: null as number | null, projectUntouched: null as boolean | null, processesEnded: null as boolean | null, temporaryFolderRemoved: null as boolean | null
@@ -100,7 +105,7 @@ async function smoke(): Promise<void> {
     const pad = (value: number) => String(value).padStart(2, "0");
     const created = await call<AutomationView>("/automations", {
       name: "Smoke de automação", projectId: registered.id, directoryId: registered.directories[0]!.id,
-      prompt: "Responda somente com a palavra OK. Não use ferramentas nem leia arquivos.", provider: sendPrompt ? "codex" : "claude", model,
+      prompt: "Responda somente com a palavra OK. Não use ferramentas nem leia arquivos.", provider: sendPrompt ? "codex" : "claude", model, ...(lean ? { lean } : {}),
       schedule: { type: "once", date: `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`, time: `${pad(at.getHours())}:${pad(at.getMinutes())}`,
         timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone },
       // The reserve (15%) and the refusal of an unknown quota keep their defaults.
@@ -108,6 +113,7 @@ async function smoke(): Promise<void> {
     });
     expect(created.status === "disabled", "created_active", "A automação deveria nascer desativada.");
     expect(created.limits.minQuotaPercent === 15 && !created.limits.allowUnverifiedQuota, "limits_changed", "Os limites padrão de cota mudaram. Revise o smoke antes de continuar.");
+    expect(created.lean === lean, "wrong_context", "A automação não guardou a escolha de contexto pedida.");
     const path = `/automations/${created.id}`;
     const active = await call<AutomationView>(`${path}/activate`, {});
     expect(active.status === "active" && active.nextRunAt === report.scheduledAt, "wrong_schedule", "O próximo horário não é o agendado.");
@@ -142,7 +148,10 @@ async function smoke(): Promise<void> {
       expect(report.executions === 1, "wrong_execution_count", "Deveria existir exatamente uma execução.");
       expect(execution.id === run.executionId && execution.taskId === run.taskId && execution.status === "completed" && execution.finishedAt !== null
         && execution.model === model && events.at(-1)?.kind === "completed", "wrong_execution", "O detalhe da execução não confirma o mesmo turno, modelo e encerramento.");
-      expect(events.some(({ kind, payload }) => kind === "execution_settings" && payload.mode === "restricted"), "not_restricted", "A execução não registrou o modo restrito.");
+      const settings = events.find(({ kind }) => kind === "execution_settings")?.payload;
+      report.leanRecorded = settings?.lean === true;
+      expect(settings?.mode === "restricted", "not_restricted", "A execução não registrou o modo restrito.");
+      expect(report.leanRecorded === lean, "wrong_context", "O evento da execução não registra a escolha de contexto pedida.");
       // The host does not record `permission_denied`; a refused tool shows up by its own call.
       expect(permissions.length === 0 && !events.some(({ kind }) => kind === "tool_call" || kind === "tool_call_update"), "tool_activity", "O agente tentou usar uma ferramenta.");
       expect(/\bOK\b/i.test(execution.output ?? ""), "unexpected_answer", "A resposta não contém OK.");

@@ -733,7 +733,8 @@ function visibleAgentPayload(update: AgentUpdate): Record<string, unknown> | nul
   }
   if (update.kind === "execution_settings") {
     if (value.mode !== "standard" && value.mode !== "restricted") return null;
-    return { mode: value.mode, thoughtLevel: typeof value.thoughtLevel === "string" ? value.thoughtLevel.slice(0, 100) : null };
+    return { mode: value.mode, thoughtLevel: typeof value.thoughtLevel === "string" ? value.thoughtLevel.slice(0, 100) : null,
+      ...(value.lean === true ? { lean: true } : {}) };
   }
   if (update.kind === "edit_policy" || update.kind === "permission_auto_decision") {
     if (value.mode !== "scope" && value.mode !== "review") return null;

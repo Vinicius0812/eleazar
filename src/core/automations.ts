@@ -26,6 +26,8 @@ export interface AutomationDefinition {
   provider: ProviderName | "auto";
   /** Null uses the provider's default model. */
   model: string | null;
+  /** Asks for a smaller context, without the agent's optional features. Only for a provider that offers it, never `auto`. */
+  lean: boolean;
   schedule: AutomationSchedule;
   limits: AutomationLimits;
 }
@@ -119,7 +121,7 @@ export function assessQuota(label: string, { windows, budgetUsedPercent }: Provi
   return null;
 }
 
-const definitionKeys = ["name", "description", "projectId", "directoryId", "prompt", "provider", "model", "schedule", "limits"];
+const definitionKeys = ["name", "description", "projectId", "directoryId", "prompt", "provider", "model", "lean", "schedule", "limits"];
 const isRecord = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === "object" && !Array.isArray(value);
 
 /**
@@ -136,14 +138,17 @@ export function parseAutomation(input: unknown, current?: AutomationDefinition):
     if (typeof value !== "string" || value.trim().length > max || (!optional && !value.trim())) throw new Error(`Campo inválido: ${key} (até ${max} caracteres).`);
     return value.trim();
   };
-  // A model never follows a change of provider.
+  // The model and the smaller context never follow a change of provider.
   const provider = input.provider ?? current?.provider;
-  const model = Object.hasOwn(input, "model") ? input.model : input.provider === undefined || input.provider === current?.provider ? current?.model : null;
+  const sameProvider = input.provider === undefined || input.provider === current?.provider;
+  const model = Object.hasOwn(input, "model") ? input.model : sameProvider ? current?.model : null;
   const choice = purposeChoice(provider, model);
   if (!choice) throw new Error("Selecione um provedor ou o Automático.");
+  const lean = Object.hasOwn(input, "lean") ? input.lean : sameProvider && current?.lean === true;
+  if (typeof lean !== "boolean") throw new Error("Campo inválido: lean deve ser verdadeiro ou falso.");
   return {
     name: text("name", 100), description: text("description", 1_000, true), projectId: text("projectId", 200), directoryId: text("directoryId", 200),
-    prompt: text("prompt", 20_000), provider: choice.provider, model: choice.model,
+    prompt: text("prompt", 20_000), provider: choice.provider, model: choice.model, lean,
     schedule: input.schedule === undefined && current ? current.schedule : parseSchedule(input.schedule),
     limits: parseLimits(input.limits, current?.limits ?? defaultAutomationLimits)
   };

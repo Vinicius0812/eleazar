@@ -74,6 +74,8 @@ export class AcpClient {
     launch: (runtime: AcpRuntime) => AcpLaunch;
     resolveRuntime: () => Promise<AcpRuntime>;
     environment: (runtime: AcpRuntime) => NodeJS.ProcessEnv;
+    /** Replaces `environment` in `lean` turns. Absent: those turns are refused. */
+    leanEnvironment?: (runtime: AcpRuntime) => NodeJS.ProcessEnv;
     requiredMode: string;
     /** Tighter mode for `restricted` turns, for agents without a tool-free session. It must be announced and confirmed. */
     restrictedMode?: string;
@@ -109,6 +111,9 @@ export class AcpClient {
   }
 
   async run(request: AgentRunRequest): Promise<AgentRunResult> {
+    if (request.lean && (!this.deps.leanEnvironment || !request.restricted || request.sessionId !== undefined)) {
+      return { provider: this.provider, status: "error", response: "", durationMs: 0, error: "O contexto reduzido exige um provedor compatível, o modo restrito e uma sessão nova." };
+    }
     if (request.restricted && !request.tools) {
       if (this.deps.supportsToolDenial) request = { ...request, tools: "read" };
       else if (!this.deps.restrictedMode) {
@@ -283,9 +288,10 @@ export class AcpClient {
     const { command, args } = this.deps.launch(runtime);
     request.assertAreaScope?.();
     agentProcesses.assertOpen();
+    const environment = (request.lean && this.deps.leanEnvironment) || this.deps.environment;
     const child = spawn(command, args, {
       cwd: request.cwd, stdio: "pipe", shell: false, windowsHide: true,
-      detached: process.platform !== "win32", env: gitEnvironment(this.deps.environment(runtime))
+      detached: process.platform !== "win32", env: gitEnvironment(environment(runtime))
     });
     agentProcesses.track(child, process.platform !== "win32");
     child.stderr.on("data", touch);

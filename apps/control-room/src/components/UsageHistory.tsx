@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { providerLabel } from "./CoordinationReview.js";
 import { Select } from "./Select.js";
 import { maxUsageItems, unreportedFilter } from "../../../../src/core/usage-history-types.js";
-import type { ControlRoomClient, Project, TokenField, UsageGroup, UsageHistory as History, UsageItem, UsagePeriod, UsageRole, UsageState } from "../services/contracts.js";
+import type { ControlRoomClient, Project, TokenField, TokenUsage, UsageGroup, UsageHistory as History, UsageItem, UsagePeriod, UsageRole, UsageState } from "../services/contracts.js";
 
 const pageSize = 50;
 const periods: Array<{ value: UsagePeriod; label: string }> = [
@@ -27,6 +27,14 @@ export function formatDuration(ms: number): string {
   const seconds = Math.floor(ms / 1_000);
   const parts = [[Math.floor(seconds / 3_600), "h"], [Math.floor(seconds / 60) % 60, "min"], [seconds % 60, "s"]] as const;
   return parts.filter(([value]) => value > 0).slice(0, 2).map(([value, unit]) => `${value} ${unit}`).join(" ");
+}
+
+/** Only what the provider reported, field by field; empty when it reported nothing. */
+export function usageSummary(usage: TokenUsage | null | undefined): string {
+  return usageFields.flatMap(([field, label]) => {
+    const value = usage?.[field];
+    return value === undefined ? [] : [`${number(value)} tokens ${label}`];
+  }).join(", ");
 }
 
 /** An older host does not have the routes of this page. */
@@ -137,10 +145,7 @@ function Item({ item, projects }: { item: UsageItem; projects: Project[] }) {
     <p>{item.provider ? providerLabel(item.provider) : "Provedor não informado"} · {item.model ?? "modelo não informado"}</p>
     <p className="orchestration-meta">{project}{area} · {item.startedAt ? "Início em" : "Registro em"} {time} · {item.durationMs !== null ? `Duração: ${formatDuration(item.durationMs)}`
       : item.state === "running" || item.state === "waiting" ? "Sem duração final" : "Duração indisponível"}</p>
-    <p>{coverage === "reported" ? usageFields.flatMap(([field, label]) => {
-      const value = usage?.[field];
-      return value === undefined ? [] : [`${number(value)} tokens ${label}`];
-    }).join(", ") : coverageNote[coverage]}</p>
+    <p>{coverage === "reported" ? usageSummary(usage) : coverageNote[coverage]}</p>
     <div className="orchestration-actions">{source.kind === "execution"
       ? <a href={`#/executions/${encodeURIComponent(source.executionId)}`} aria-label={`Abrir rodada de ${name}, ${dateTime(item.at)}`}>Abrir rodada</a>
       : <a href={`#/chat/${encodeURIComponent(source.conversationId)}?coordination=${encodeURIComponent(source.coordinationId)}`} aria-label={`Abrir na conversa: ${name}, ${dateTime(item.at)}`}>Abrir na conversa</a>}</div>

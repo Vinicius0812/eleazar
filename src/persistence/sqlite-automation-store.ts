@@ -9,9 +9,9 @@ export class SqliteAutomationStore implements AutomationStore {
   constructor(db: Database.Database) { this.#db = db; }
 
   create(automation: Automation): void {
-    this.#db.prepare(`INSERT INTO automations (id, project_id, directory_id, name, description, prompt, provider, model, schedule_json, limits_json,
+    this.#db.prepare(`INSERT INTO automations (id, project_id, directory_id, name, description, prompt, provider, model, lean, schedule_json, limits_json,
         status, status_reason, next_run_at, consecutive_failures, revision, created_at, updated_at)
-      VALUES (@id, @projectId, @directoryId, @name, @description, @prompt, @provider, @model, @scheduleJson, @limitsJson,
+      VALUES (@id, @projectId, @directoryId, @name, @description, @prompt, @provider, @model, @lean, @scheduleJson, @limitsJson,
         @status, @statusReason, @nextRunAt, @consecutiveFailures, @revision, @createdAt, @updatedAt)`).run(automationValues(automation));
   }
   get(id: string): Automation | null {
@@ -25,7 +25,7 @@ export class SqliteAutomationStore implements AutomationStore {
   }
   save(automation: Automation, expectedRevision: number): boolean {
     return this.#db.prepare(`UPDATE automations SET directory_id = @directoryId, name = @name, description = @description, prompt = @prompt,
-        provider = @provider, model = @model, schedule_json = @scheduleJson, limits_json = @limitsJson, status = @status, status_reason = @statusReason,
+        provider = @provider, model = @model, lean = @lean, schedule_json = @scheduleJson, limits_json = @limitsJson, status = @status, status_reason = @statusReason,
         next_run_at = @nextRunAt, consecutive_failures = @consecutiveFailures, revision = @revision, updated_at = @updatedAt
       WHERE id = @id AND revision = @expectedRevision`).run({ ...automationValues(automation), expectedRevision }).changes === 1;
   }
@@ -78,15 +78,15 @@ export class SqliteAutomationStore implements AutomationStore {
   }
 }
 
-function automationValues({ schedule, limits, ...values }: Automation) {
-  return { ...values, scheduleJson: JSON.stringify(schedule), limitsJson: JSON.stringify(limits) };
+function automationValues({ schedule, limits, lean, ...values }: Automation) {
+  return { ...values, lean: lean ? 1 : 0, scheduleJson: JSON.stringify(schedule), limitsJson: JSON.stringify(limits) };
 }
 function runValues({ usage, quota, ...values }: AutomationRun) {
   return { ...values, usageJson: usage ? JSON.stringify(usage) : null, quotaJson: quota ? JSON.stringify(quota) : null };
 }
 function mapAutomation(row: Row): Automation {
   return { id: stringValue(row, "id"), projectId: stringValue(row, "project_id"), directoryId: stringValue(row, "directory_id"), name: stringValue(row, "name"),
-    description: stringValue(row, "description"), prompt: stringValue(row, "prompt"), provider: stringValue(row, "provider"), model: nullableString(row, "model"),
+    description: stringValue(row, "description"), prompt: stringValue(row, "prompt"), provider: stringValue(row, "provider"), model: nullableString(row, "model"), lean: row.lean === 1,
     schedule: JSON.parse(stringValue(row, "schedule_json")) as Automation["schedule"], limits: JSON.parse(stringValue(row, "limits_json")) as Automation["limits"],
     status: stringValue(row, "status") as Automation["status"], statusReason: nullableString(row, "status_reason"), nextRunAt: nullableString(row, "next_run_at"),
     consecutiveFailures: Number(row.consecutive_failures), revision: Number(row.revision), createdAt: stringValue(row, "created_at"), updatedAt: stringValue(row, "updated_at") };

@@ -47,6 +47,9 @@ export function AutomationForm({ client, projects, providers, providersLoading, 
       minQuotaPercent: String(source.minQuotaPercent), permissionTimeoutMinutes: String(source.permissionTimeoutMinutes) };
   });
   const [consent, setConsent] = useState(automation?.limits.allowUnverifiedQuota ?? false);
+  const [lean, setLean] = useState(automation?.lean ?? false);
+  // A saved choice stays visible while the providers are not known.
+  const offersLean = providers.some((item) => item.provider === choice?.provider && item.leanExecution) || (automation?.lean === true && automation.provider === choice?.provider);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const nameRef = useRef<HTMLInputElement>(null);
@@ -71,7 +74,7 @@ export function AutomationForm({ client, projects, providers, providersLoading, 
     setSaving(true);
     try {
       const fields = { name: name.trim(), description: description.trim(), directoryId, prompt: prompt.trim(), provider: choice.provider,
-        model: choice.provider === "auto" ? null : choice.model?.trim() || null, schedule: readSchedule(),
+        model: choice.provider === "auto" ? null : choice.model?.trim() || null, lean: offersLean && lean, schedule: readSchedule(),
         limits: { maxRunsPerDay: Number(limits.maxRunsPerDay), maxConsecutiveFailures: Number(limits.maxConsecutiveFailures),
           minQuotaPercent: Number(limits.minQuotaPercent), permissionTimeoutMinutes: Number(limits.permissionTimeoutMinutes), allowUnverifiedQuota: consent } };
       const result = automation ? await client.updateAutomation?.(automation.id, automation.revision, fields) : await client.createAutomation?.({ ...fields, projectId });
@@ -95,7 +98,12 @@ export function AutomationForm({ client, projects, providers, providersLoading, 
     {automation && <p className="orchestration-meta">O projeto não pode mudar. Para outro projeto, crie outra automação.</p>}
     <label>Pedido<textarea value={prompt} required rows={6} maxLength={20_000} placeholder="O que analisar e como apresentar o resultado" onChange={(event) => setPrompt(event.target.value)} /></label>
     <PurposeFields client={client} directoryId={directoryId || undefined} providers={providers.filter((item) => item.transport !== "legacy")} purpose="research"
-      value={choice} onChange={setChoice} disabled={saving} label="" placeholder="Selecione o provedor" />
+      value={choice} onChange={(next) => { if (next?.provider !== choice?.provider) setLean(false); setChoice(next); }} disabled={saving} label="" placeholder="Selecione o provedor" />
+    {offersLean && <div>
+      <label className="automation-check"><input type="checkbox" checked={lean} disabled={saving} aria-describedby="automation-lean" onChange={(event) => setLean(event.target.checked)} /> Pedir contexto reduzido</label>
+      <p id="automation-lean" className="orchestration-warning">Atenção: a análise fica sem apps e conectores, plugins, navegador, uso do computador, múltiplos agentes, memórias e o REPL de JavaScript do Codex.
+        Não use se o pedido depende deles. A redução de consumo varia e não é garantida. O modo restrito continua igual.</p>
+    </div>}
     {providersLoading && !providers.length && <p role="status" className="orchestration-meta">Consultando os provedores…</p>}
     {providersError && <p role="alert">Não foi possível consultar os provedores: {providersError} Use Atualizar para tentar de novo.</p>}
 

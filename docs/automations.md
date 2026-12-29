@@ -1,6 +1,6 @@
 # Automações agendadas
 
-Análises em horário marcado, executadas só enquanto o host do Control Room está aberto.
+Análises em horário marcado, executadas só enquanto o host do Control Room está aberto. No aplicativo desktop, fechar a janela encerra o host, salvo com a [opção de bandeja](INSTALACAO.md#bandeja-e-início-com-o-windows-opcional) ligada.
 
 ## Interface
 
@@ -8,6 +8,7 @@ Abra **Automações** no menu lateral ou em `#/automations`.
 
 - **Nova automação** e **Editar** cobrem todos os campos, com prévia do próximo horário. A automação nasce desativada, e o projeto não muda depois.
 - **Permitir execução com cota desconhecida** começa desligada e traz um aviso. Ligá-la grava `allowUnverifiedQuota`.
+- **Pedir contexto reduzido** aparece só com o Codex escolhido e começa desligada. O aviso lista os recursos que a análise perde. Trocar de provedor desliga a opção.
 - **Ativar**, **Pausar** e **Executar agora** ficam em cada automação. A execução manual pede confirmação e conta no limite diário.
 - **Histórico** mostra a situação, o motivo de execuções puladas ou perdidas, o consumo informado, a cota lida e o link da rodada.
 - A lista e o histórico aberto são relidos a cada 15 segundos. Uma edição sobre revisão antiga é recusada, e o formulário mantém o que foi digitado.
@@ -19,7 +20,7 @@ Base: `/api/control-room/automations`. Os tipos estão em `src/core/automations.
 | Rota | Corpo | Resposta |
 | --- | --- | --- |
 | `GET /?projectId=` | | `200 AutomationView[]` |
-| `POST /` | `name`, `projectId`, `directoryId`, `prompt`, `provider`, `schedule`; opcionais `description`, `model`, `limits` | `201 AutomationView`, desativada |
+| `POST /` | `name`, `projectId`, `directoryId`, `prompt`, `provider`, `schedule`; opcionais `description`, `model`, `lean`, `limits` | `201 AutomationView`, desativada |
 | `GET /:id` | | `200 AutomationView` |
 | `POST /:id` | `revision` e os campos alterados | `200 AutomationView` |
 | `POST /:id/activate`, `POST /:id/pause` | `{}` | `200 AutomationView` |
@@ -28,6 +29,7 @@ Base: `/api/control-room/automations`. Os tipos estão em `src/core/automations.
 
 - `400`: dado inválido ou campo desconhecido. `404`: projeto ou automação inexistente. `409`: revisão antiga, execução em andamento, limite diário, manutenção ou horário único já passado.
 - `provider` aceita `auto`, sem modelo fixo. `model` nulo usa o modelo padrão do provedor. Trocar só o provedor descarta o modelo anterior.
+- `lean` (padrão `false`) pede contexto reduzido. `auto` responde `400`, e um provedor que não o oferece, `409`. Veja [contexto reduzido](#contexto-reduzido).
 - `before` recebe o `id` da última execução já lida.
 - O host anuncia a capacidade `automations`.
 
@@ -54,6 +56,15 @@ Base: `/api/control-room/automations`. Os tipos estão em `src/core/automations.
 | `permissionTimeoutMinutes` | 5 | 1 a 60 |
 | `allowUnverifiedQuota` | `false` | consentimento para consumir sem cota confirmada |
 
+## Contexto reduzido
+
+Com `lean`, o Codex inicia a rodada com estes recursos desligados: apps e conectores, plugins, navegador, uso do computador, múltiplos agentes, memórias e `js_repl`. Não use em pedidos que dependam deles.
+
+- Vale para os disparos agendados e para **Executar agora**. Mensagens enviadas depois na mesma tarefa e os demais fluxos usam o contexto completo.
+- Modo restrito, sandbox, aprovações, rede, login e hooks não mudam. O Eleazar também não altera MCP, skills nem `AGENTS.md`, mas o que vier de um plugin pode deixar de carregar.
+- O evento `execution_settings` da rodada registra `lean: true`, e o detalhe mostra **Contexto reduzido pedido**. É o que o Eleazar pediu; o Codex não confirma o que desligou.
+- O ganho varia e não é garantido. Veja as [medições](consumo-tokens.md#medições-de-29122026).
+
 ## Proteções
 
 - Toda rodada da tarefa é restrita, inclusive mensagens enviadas depois pelo operador e mesmo com o projeto em modo padrão. Um perfil de autonomia no projeto impede a execução.
@@ -74,7 +85,12 @@ node --import tsx scripts/smoke-automations.ts
 
 # O mesmo roteiro com uma única chamada ao Codex (usa cota)
 node --import tsx scripts/smoke-automations.ts --send-prompt --model gpt-6-luna
+
+# A mesma chamada com contexto reduzido (usa cota)
+node --import tsx scripts/smoke-automations.ts --send-prompt --lean --model gpt-6-luna
 ```
+
+Com `--lean`, o roteiro confere que a automação guardou a opção e que o evento da rodada a registrou (`leanRecorded: true`). O consumo fica em `run.usage`. A opção exige `--send-prompt`.
 
 Opções: `--model <id>` aceita qualquer modelo anunciado pelo Codex, com o id exato. Sem ele, só um modelo reconhecido como econômico é usado; se não houver, o roteiro para em `no_economical_model` antes do prompt. A opção `--observe-minutes <0 a 60>` muda a observação final (padrão 10) e `--json` imprime só o relatório na saída padrão.
 

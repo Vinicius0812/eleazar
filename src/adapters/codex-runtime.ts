@@ -80,4 +80,15 @@ export function acpEnvironment(runtimePath: string): NodeJS.ProcessEnv {
   return env;
 }
 
+/** Optional Codex features a text analysis can do without. Hooks are not here: they may be part of the operator's protections. */
+export const leanCodexFeatures = ["apps", "plugins", "browser_use", "browser_use_external", "in_app_browser", "computer_use", "multi_agent", "multi_agent_v2", "memories", "js_repl"] as const;
+
+/** Same environment with the optional features turned off. Sandbox, approval, network and any other setting keep their values. */
+export function leanAcpEnvironment(runtimePath: string): NodeJS.ProcessEnv {
+  const env = acpEnvironment(runtimePath);
+  const config = JSON.parse(env.CODEX_CONFIG ?? "{}") as { features?: Record<string, unknown> };
+  const features = { ...config.features, ...Object.fromEntries(leanCodexFeatures.map((name) => [name, false])) };
+  return { ...env, CODEX_CONFIG: JSON.stringify({ ...config, features }) };
+}
+
 export const codexAcpEntry = acpEntry;

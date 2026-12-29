@@ -5,6 +5,7 @@ import { AgentConversation } from "./AgentConversation.js";
 import { AutomaticEditHistory } from "./AutomaticEditHistory.js";
 import { AgentMarkdown } from "./AgentMarkdown.js";
 import { LoadingOverlay } from "./LoadingOverlay.js";
+import { usageSummary } from "./UsageHistory.js";
 import { useExecutionSession, type ConnectionState } from "./useExecutionSession.js";
 import { type ControlRoomClient, type ExecutionDetail, type ExecutionEvent, type ExecutionPermission } from "../services/contracts.js";
 import { readableSummary } from "../services/run-messages.js";
@@ -43,6 +44,7 @@ export function ExecutionSession({ client, executionId, showRequest = true, show
     </div>;
   }
   const { execution, task } = detail;
+  const usage = usageSummary(execution.usage);
   const outcome = failedOutcome(execution, session.view.failure);
   const active = (execution.status === "running" || execution.status === "planned") && !settled;
   const pending = permissions.filter((permission) => permission.status === "pending");
@@ -76,6 +78,7 @@ export function ExecutionSession({ client, executionId, showRequest = true, show
         <span className={`connection-pill ${connection}`}>{queued ? "Na fila" : preparing && (connection === "connecting" || connection === "live") ? "Preparando…" : connectionCopy[connection]}</span>
         {execution.model && <span className="provider-tag">{execution.model}</span>}
         {settings?.mode === "restricted" && <span className="provider-tag">Modo restrito</span>}
+        {settings?.lean === true && <span className="provider-tag">Contexto reduzido pedido</span>}
         {typeof settings?.thoughtLevel === "string" && <span className="provider-tag">Raciocínio: {settings.thoughtLevel}</span>}
         {execution.transport === "legacy" && <span className="provider-tag">Legado</span>}
         {active && (
@@ -84,6 +87,7 @@ export function ExecutionSession({ client, executionId, showRequest = true, show
           </button>
         )}
       </div>
+      {usage && <p>Consumo informado: {usage}.</p>}
       {autonomy && <AutonomySummary policy={autonomy} review={editPolicy?.mode === "review"} />}
       {editPolicy && <details className="edit-policy-summary">
         <summary>{autonomy ? editPolicy.mode === "review" ? "Revisão adicional nesta rodada" : "Regras do perfil nesta rodada"

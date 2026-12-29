@@ -67,6 +67,15 @@ describe("definição e cota", () => {
     expect(() => parseAutomation({ projectId: "outro" }, created)).toThrow("não pode mudar");
   });
 
+  it("deixa o contexto reduzido desligado, mantém a escolha em edições parciais e não a leva para outro provedor", () => {
+    expect(parseAutomation(base).lean).toBe(false);
+    const lean = parseAutomation({ ...base, lean: true });
+    expect(parseAutomation({ name: "Outra" }, lean).lean).toBe(true);
+    expect(parseAutomation({ lean: false }, lean).lean).toBe(false);
+    expect(parseAutomation({ provider: "claude" }, lean).lean).toBe(false);
+    for (const value of ["sim", 1, null]) expect(() => parseAutomation({ ...base, lean: value })).toThrow("lean");
+  });
+
   it("recusa campos que ampliariam a execução e limites fora da faixa", () => {
     for (const extra of [{ areaId: "a" }, { editPolicy: "scope" }, { mode: "standard" }, { skillIds: [] }, { status: "active" }]) expect(() => parseAutomation({ ...base, ...extra })).toThrow("Campo não aceito");
     for (const limits of [{ maxRunsPerDay: 0 }, { maxRunsPerDay: 1.5 }, { minQuotaPercent: 100 }, { permissionTimeoutMinutes: 0 }, { allowUnverifiedQuota: "sim" }, { outro: 1 }]) {

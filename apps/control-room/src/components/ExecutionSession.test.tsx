@@ -83,6 +83,16 @@ describe("configurações registradas na rodada", () => {
     expect(await screen.findByText("Sessão encerrada")).toBeInTheDocument();
     expect(screen.queryByText("Modo restrito")).not.toBeInTheDocument();
     expect(screen.queryByText(/Raciocínio:/)).not.toBeInTheDocument();
+    expect(screen.queryByText("Contexto reduzido pedido")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Consumo informado/)).not.toBeInTheDocument();
+  });
+
+  it("mostra o contexto reduzido pedido e cada campo de consumo informado", async () => {
+    const done = detail({ status: "completed", events: [event(1, "execution_settings", { mode: "restricted", thoughtLevel: null, lean: true }), event(2, "completed", {})] });
+    done.execution = { ...done.execution, usage: { input: 700, output: 5, cacheRead: 0, total: 705 } };
+    render(<ExecutionSession executionId="run-1" client={fakeClient({ getExecutionDetail: async () => done })} />);
+    expect(await screen.findByText("Contexto reduzido pedido")).toBeInTheDocument();
+    expect(screen.getByText("Consumo informado: 705 tokens no total, 700 tokens de entrada, 5 tokens de saída, 0 tokens lidos do cache.")).toBeInTheDocument();
   });
 });
 

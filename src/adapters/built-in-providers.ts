@@ -27,7 +27,7 @@ function codex(executablePath: () => string | null): ProviderRegistration {
   return {
     descriptor: {
       id: "codex", label: "Codex", transport: "acp", roles: { implementer: true, reviewer: true }, automaticByDefault: true,
-      restrictedExecution: { kind: "agent_mode", mode: codexRestrictedMode }, groupChat: { unavailable: groupUnavailable.codex },
+      restrictedExecution: { kind: "agent_mode", mode: codexRestrictedMode }, leanExecution: true, groupChat: { unavailable: groupUnavailable.codex },
       affinity: { implementation: 90, review: 86, planning: 78, research: 65, testing: 92, documentation: 78, unknown: 75 },
       loginCommand: "codex login", loginHint: "Entre com a sua conta ChatGPT no Codex.",
       executableNames: ["codex.exe", "codex"]

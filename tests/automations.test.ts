@@ -116,6 +116,42 @@ describe("disparo", () => {
     expect(f.calls[1]!.request.restricted).toBe(true);
   });
 
+  it("pede contexto reduzido só na automação que o escolheu, registra no evento e não o leva para outros turnos", async () => {
+    const f = await fixture();
+    f.automations.start(0);
+    const settings = (executionId: string) => f.store.listExecutionEvents(executionId).find(({ kind }) => kind === "execution_settings")?.payload;
+    const full = f.automations.create(f.input());
+    expect(full.lean).toBe(false);
+    f.automations.runNow(full.id);
+    await f.tickAt("2026-03-10T08:00:05.000Z");
+    expect(f.calls[0]!.request).not.toHaveProperty("lean");
+    expect(settings(f.runs(full.id)[0]!.executionId!)).toEqual({ mode: "restricted", thoughtLevel: null });
+
+    const { id } = f.active({ lean: true });
+    expect(f.store.automations.get(id)).toMatchObject({ lean: true });
+    await f.tickAt("2026-03-10T09:00:00.000Z");
+    expect(f.calls[1]!.request).toMatchObject({ lean: true, restricted: true });
+    const [run] = f.runs(id);
+    expect(settings(run!.executionId!)).toEqual({ mode: "restricted", thoughtLevel: null, lean: true });
+    await f.executor.continueTask(run!.taskId!, "Detalhe");
+    await vi.waitFor(() => expect(f.executor.hasActiveRuns()).toBe(false), { timeout: 5_000 });
+    expect(f.calls[2]!.request.restricted).toBe(true);
+    expect(f.calls[2]!.request).not.toHaveProperty("lean");
+
+    expect(f.automations.update(id, { lean: false }, 1).lean).toBe(false);
+    expect(f.store.automations.get(id)).toMatchObject({ lean: false });
+  });
+
+  it("recusa contexto reduzido no Automático e em provedor que não o oferece", async () => {
+    const f = await fixture();
+    expect(() => f.automations.create(f.input({ provider: "auto", lean: true }))).toThrow("não o Automático");
+    for (const provider of ["claude", "antigravity"]) expect(() => f.automations.create(f.input({ provider, lean: true }))).toThrow("não oferece contexto reduzido");
+    const task = f.service.createTask({ projectId: f.project.id, title: "Teste", prompt: "Analise", kind: "research" });
+    await expect(f.executor.startUnattended(task.id, "claude", undefined, { admit: async () => null, permissionTimeoutMs: 20, permissionExpired: () => {}, lean: true }))
+      .rejects.toThrow("não oferece contexto reduzido");
+    expect(f.run).not.toHaveBeenCalled();
+  });
+
   it("não repete um horário já registrado, nem com o relógio de volta", async () => {
     const f = await fixture();
     f.automations.start(0);
@@ -333,6 +369,8 @@ describe("API local", () => {
     const response = await post("", f.input());
     expect(response.status).toBe(201);
     const { id } = await response.json() as AutomationView;
+    expect((await post("", f.input({ provider: "claude", lean: true }))).status).toBe(409);
+    expect((await post("", f.input({ lean: "sim" }))).status).toBe(400);
     expect((await post("", f.input({ areaId: "a" }))).status).toBe(400);
     expect((await post("", f.input({ projectId: "outro" }))).status).toBe(404);
     expect((await post(`/${id}`, { name: "Sem revisão" })).status).toBe(400);
@@ -348,5 +386,6 @@ describe("API local", () => {
     expect(await (await fetch(`${root}?projectId=${f.project.id}`)).json()).toMatchObject([{ id, lastRun: { status: "completed" } }]);
     expect((await fetch(`${root}?projectId=outro`)).status).toBe(404);
     expect((await fetch(`${root}/inexistente`)).status).toBe(404);
+    expect(await (await post("", f.input({ lean: true }))).json()).toMatchObject({ lean: true });
   });
 });

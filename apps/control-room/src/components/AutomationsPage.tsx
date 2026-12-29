@@ -3,7 +3,7 @@ import { Plus } from "lucide-react";
 
 import { AutomationForm, weekdayNames } from "./AutomationForm.js";
 import { providerLabel } from "./CoordinationReview.js";
-import { hostReadError, usageFields } from "./UsageHistory.js";
+import { hostReadError, usageSummary } from "./UsageHistory.js";
 import type { AutomationReasonCode, AutomationRun, AutomationRunStatus, AutomationSchedule, AutomationStatus, AutomationView, ControlRoomClient, Project, ProviderStatus } from "../services/contracts.js";
 import "./orchestration.css";
 import "./automations.css";
@@ -116,6 +116,7 @@ export function AutomationsPage({ client, projects, providers, providersLoading 
             <p><strong>Próxima execução:</strong> {item.nextRunAt ? <time dateTime={item.nextRunAt}>{dateTime(item.nextRunAt, schedule.timeZone)}</time> : "nenhuma agendada"}
               {lastRun && <> · <strong>Última:</strong> {runLabel[lastRun.status]}, <time dateTime={lastRun.createdAt}>{dateTime(lastRun.createdAt)}</time></>}</p>
             {item.statusReason && <p className="orchestration-warning">{item.statusReason}</p>}
+            {item.lean && <p className="orchestration-meta">Pede contexto reduzido, sem os recursos opcionais do agente.</p>}
             {limits.allowUnverifiedQuota && <p className="orchestration-warning">Pode consumir sem cota confirmada.</p>}
             <div className="orchestration-actions">
               {status === "active"
@@ -178,11 +179,8 @@ function RunList({ client, automation, stamp }: { client: ControlRoomClient; aut
 function usageText(run: AutomationRun): string {
   if (run.status === "skipped" || run.status === "missed") return "Sem consumo: a análise não foi iniciada.";
   if (isOpen(run)) return "Consumo ainda não informado.";
-  const parts = usageFields.flatMap(([field, label]) => {
-    const value = run.usage?.[field];
-    return value === undefined ? [] : [`${value.toLocaleString("pt-BR")} tokens ${label}`];
-  });
-  if (parts.length) return `Consumo: ${parts.join(", ")}.`;
+  const usage = usageSummary(run.usage);
+  if (usage) return `Consumo: ${usage}.`;
   return run.executionId ? "Consumo indisponível: o provedor não informou." : "Encerrada sem rodada registrada.";
 }
 

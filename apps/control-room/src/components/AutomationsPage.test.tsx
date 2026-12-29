@@ -4,12 +4,12 @@ import { afterEach, expect, it, vi } from "vitest";
 
 import { AutomationsPage } from "./AutomationsPage.js";
 import { chooseOption } from "../test-utils/chooseOption.js";
-import type { AutomationRun, AutomationView, ControlRoomClient, Project } from "../services/contracts.js";
+import type { AutomationRun, AutomationView, ControlRoomClient, Project, ProviderStatus } from "../services/contracts.js";
 
 const at = "2026-12-28T12:00:00.000Z";
 const project: Project = { id: "p1", name: "Eleazar", path: "C:/dev/eleazar", isolation: "worktree", createdAt: at, directories: [{ id: "d1", name: "raiz", path: "C:/dev/eleazar", createdAt: at, isGitRepository: true }] };
 const automation: AutomationView = {
-  id: "a1", name: "Revisão diária", description: "", projectId: "p1", directoryId: "d1", prompt: "Analise os riscos", provider: "auto", model: null,
+  id: "a1", name: "Revisão diária", description: "", projectId: "p1", directoryId: "d1", prompt: "Analise os riscos", provider: "auto", model: null, lean: false,
   schedule: { type: "daily", time: "09:00", timeZone: "America/Sao_Paulo" },
   limits: { maxRunsPerDay: 5, maxConsecutiveFailures: 3, minQuotaPercent: 15, permissionTimeoutMinutes: 5, allowUnverifiedQuota: false },
   status: "disabled", statusReason: null, nextRunAt: null, consecutiveFailures: 0, revision: 4, createdAt: at, updatedAt: at, lastRun: null
@@ -17,7 +17,7 @@ const automation: AutomationView = {
 const run = (id: string, extra: Partial<AutomationRun>): AutomationRun => ({ id, automationId: "a1", trigger: "schedule", scheduledAt: at, missedCount: 0, status: "completed", reasonCode: null, reason: null,
   taskId: null, executionId: null, provider: null, model: null, usage: null, quota: null, createdAt: at, finishedAt: at, ...extra });
 
-function setup(items: AutomationView[] = [automation], extra: Partial<ControlRoomClient> = {}) {
+function setup(items: AutomationView[] = [automation], extra: Partial<ControlRoomClient> = {}, providers: ProviderStatus[] = []) {
   const api = {
     listAutomations: vi.fn(async () => items),
     createAutomation: vi.fn(async () => automation),
@@ -28,7 +28,7 @@ function setup(items: AutomationView[] = [automation], extra: Partial<ControlRoo
     listAutomationRuns: vi.fn(async (): Promise<AutomationRun[]> => []),
     ...extra
   };
-  render(<AutomationsPage client={api as unknown as ControlRoomClient} projects={[project]} providers={[]} revision={0} />);
+  render(<AutomationsPage client={api as unknown as ControlRoomClient} projects={[project]} providers={providers} revision={0} />);
   return { api, user: userEvent.setup() };
 }
 afterEach(() => { vi.restoreAllMocks(); });
@@ -57,7 +57,7 @@ it("creates a disabled automation with every limit and no quota consent by defau
   await user.type(daily, "2");
   await user.click(form.getByRole("button", { name: "Criar desativada" }));
   await waitFor(() => expect(api.createAutomation).toHaveBeenCalledExactlyOnceWith({
-    name: "Riscos", description: "", projectId: "p1", directoryId: "d1", prompt: "Liste os riscos", provider: "auto", model: null,
+    name: "Riscos", description: "", projectId: "p1", directoryId: "d1", prompt: "Liste os riscos", provider: "auto", model: null, lean: false,
     schedule: { type: "custom", weekdays: [1, 2, 3, 4], times: ["09:00", "14:30"], timeZone: "UTC" },
     limits: { maxRunsPerDay: 2, maxConsecutiveFailures: 3, minQuotaPercent: 15, permissionTimeoutMinutes: 5, allowUnverifiedQuota: false }
   }));
@@ -75,6 +75,26 @@ it("edits over the revision read, sends the consent only when checked and keeps 
   expect(await form.findByRole("alert")).toHaveTextContent("alterada em outro lugar");
   expect(updateAutomation).toHaveBeenCalledExactlyOnceWith("a1", 4, expect.objectContaining({ limits: { ...automation.limits, allowUnverifiedQuota: true } }));
   expect(form.getByLabelText("Nome")).toHaveValue("Revisão diária");
+});
+
+it("offers the smaller context only for a provider that has it, off by default and with what is lost", async () => {
+  const provider = (id: string, extra: Partial<ProviderStatus> = {}) => ({ provider: id, label: id, transport: "acp", available: true, authenticated: true,
+    roles: { implementer: true, reviewer: true }, preferences: { enabled: true, automatic: true, defaultModel: null }, ...extra }) as unknown as ProviderStatus;
+  const { api, user } = setup([{ ...automation, provider: "codex" }], { getProviderConfig: vi.fn(async () => { throw new Error("sem catálogo"); }) },
+    [provider("codex", { leanExecution: true }), provider("claude")]);
+  await user.click(await screen.findByRole("button", { name: "Editar Revisão diária" }));
+  const form = within(screen.getByRole("form", { name: "Editar Revisão diária" }));
+  const option = () => form.queryByRole("checkbox", { name: "Pedir contexto reduzido" });
+  expect(option()).not.toBeChecked();
+  expect(option()).toHaveAccessibleDescription(/sem apps e conectores, plugins.*não é garantida/);
+  await user.click(option()!);
+  await chooseOption(user, "Provedor", "claude");
+  expect(option()).toBeNull();
+  await chooseOption(user, "Provedor", "codex");
+  expect(option()).not.toBeChecked();
+  await user.click(option()!);
+  await user.click(form.getByRole("button", { name: "Salvar automação" }));
+  await waitFor(() => expect(api.updateAutomation).toHaveBeenCalledExactlyOnceWith("a1", 4, expect.objectContaining({ provider: "codex", lean: true })));
 });
 
 it("activates, pauses and shows the next run in the time zone of the automation", async () => {

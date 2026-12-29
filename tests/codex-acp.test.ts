@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 
-import { turnLimits } from "../src/adapters/acp-client.js";
+import { AcpClient, nodeAcpLaunch, turnLimits } from "../src/adapters/acp-client.js";
 import { CodexAcpClient } from "../src/adapters/codex-acp.js";
 import { resolveCodexRuntime } from "../src/adapters/codex-runtime.js";
 
@@ -54,6 +54,24 @@ describe("Codex ACP stdio", () => {
   it("recusa um turno restrito quando a sessão não anuncia o modo de leitura", async () => {
     expect(await client().run({ cwd: process.cwd(), prompt: "Fazer", restricted: true }))
       .toMatchObject({ status: "error", response: "", error: "codex ACP nao anuncia modo read-only." });
+  });
+
+  it("usa o ambiente reduzido só no turno que o pede, e recusa quando não pode aplicá-lo", async () => {
+    const environment = vi.fn(() => ({ ...process.env }));
+    const leanEnvironment = vi.fn(() => ({ ...process.env }));
+    const deps = { resolveRuntime: async () => ({ path: process.execPath, version: "1", source: "test" }), launch: () => nodeAcpLaunch(entryPath),
+      requiredMode: "workspace-write", restrictedMode: "workspace-write", environment };
+    const turn = { cwd: process.cwd(), prompt: "Fazer", restricted: true as const };
+    const compatible = new AcpClient("codex", { ...deps, leanEnvironment });
+    expect(await compatible.run({ ...turn, lean: true })).toMatchObject({ status: "success" });
+    expect([environment.mock.calls.length, leanEnvironment.mock.calls.length]).toEqual([0, 1]);
+    expect(await compatible.run(turn)).toMatchObject({ status: "success" });
+    expect([environment.mock.calls.length, leanEnvironment.mock.calls.length]).toEqual([1, 1]);
+    const refused = { status: "error", error: expect.stringContaining("contexto reduzido") };
+    expect(await new AcpClient("outro", deps).run({ ...turn, lean: true })).toMatchObject(refused);
+    expect(await compatible.run({ cwd: turn.cwd, prompt: turn.prompt, lean: true })).toMatchObject(refused);
+    expect(await compatible.run({ ...turn, lean: true, sessionId: "anterior" })).toMatchObject(refused);
+    expect([environment.mock.calls.length, leanEnvironment.mock.calls.length]).toEqual([1, 1]);
   });
 
   it("aceita ELEAZAR_CODEX_PATH entre aspas", async () => {

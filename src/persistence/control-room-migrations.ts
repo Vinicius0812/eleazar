@@ -72,6 +72,15 @@ export const automationTables: Migration = {
   }
 };
 
+/** Smaller context by automation. The ones that already exist keep the full context. */
+export const automationLeanContext: Migration = {
+  version: 5,
+  up: (db) => {
+    const columns = db.pragma("table_info(automations)") as Array<{ name: string }>;
+    if (!columns.some(({ name }) => name === "lean")) db.exec("ALTER TABLE automations ADD COLUMN lean INTEGER NOT NULL DEFAULT 0");
+  }
+};
+
 /** Restricted mode and reasoning levels by scope. `execution_settings` already holds the execution limits. */
 export const executionPreferences: Migration = {
   version: 3,

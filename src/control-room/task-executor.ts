@@ -84,6 +84,8 @@ export interface UnattendedTurn {
   admit(provider: ProviderName, stage: "route" | "run"): Promise<string | null>;
   permissionTimeoutMs: number;
   permissionExpired(title: string): void;
+  /** Smaller context, for this turn only. A provider that does not offer it is refused. */
+  lean?: true;
 }
 /** No provider was admitted by the unattended turn; nothing was reserved or sent. */
 export class AdmissionRefused extends Error { readonly statusCode = 409; }
@@ -618,9 +620,10 @@ export class ControlRoomTaskExecutor {
     if (area && !supportsArea(provider)) throw conflict("Nenhum provedor ACP compatível pode executar esta Área.");
     const isAcp = this.usesAcp(provider);
     if (restricted) this.requireRestrictedPolicy(provider);
+    if (unattended?.lean && !this.registry.get(provider)?.descriptor.leanExecution) throw conflict(`${this.registry.label(provider)} não oferece contexto reduzido.`);
     const thoughtLevel = thoughtLevelFor(execution, provider);
     if (thoughtLevel && !isAcp) throw conflict(`${this.registry.label(provider)} não usa ACP e não aceita o nível de raciocínio configurado.`);
-    const request: AgentRunRequest = { ...baseRequest, ...(restricted ? { restricted: true as const } : {}), ...(thoughtLevel ? { thoughtLevel } : {}) };
+    const request: AgentRunRequest = { ...baseRequest, ...(restricted ? { restricted: true as const } : {}), ...(unattended?.lean ? { lean: true as const } : {}), ...(thoughtLevel ? { thoughtLevel } : {}) };
     if ((model || sessionId) && !isAcp) throw new Error("Modelo e sessao requerem um provedor ACP.");
     if (sessionId && !this.authorizedSession(task, provider, sessionId)) throw new Error("Sessao ACP nao pertence ao provedor e escopo desta tarefa, ou nao possui registro das raizes atuais. Inicie uma sessao nova.");
     if (imageInput) await this.requireImageSupport(provider, directory.id);
@@ -747,7 +750,8 @@ export class ControlRoomTaskExecutor {
     }
     // What was requested for this turn; turns without a choice keep the history they always had.
     if (request.restricted || request.thoughtLevel) this.service.recordAgentUpdate(execution.id, dispatched.dispatchLease, {
-      sessionId: sessionId ?? "", kind: "execution_settings", payload: { mode: request.restricted ? "restricted" : "standard", thoughtLevel: request.thoughtLevel ?? null }
+      sessionId: sessionId ?? "", kind: "execution_settings", payload: { mode: request.restricted ? "restricted" : "standard", thoughtLevel: request.thoughtLevel ?? null,
+        ...(request.lean ? { lean: true } : {}) }
     });
     // Nothing below can throw: from here on the turn always ends through `runAndPersist`.
     this.active.set(execution.id, controller);

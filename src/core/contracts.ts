@@ -44,6 +44,8 @@ export interface ProviderDescriptor {
    * agent's own mode, which must be announced and confirmed by the session. Absent: it refuses restricted turns.
    */
   restrictedExecution?: { kind: "read_tools" } | { kind: "agent_mode"; mode: string };
+  /** The adapter can start a restricted turn without the agent's optional features, for a smaller context. */
+  leanExecution?: true;
   /** Place in the group chat. Absent: there is no reviewed text-only session for it. */
   groupChat?: "checked_on_open" | { unavailable: string };
   id: ProviderName;
@@ -159,6 +161,11 @@ export interface AgentRunRequest {
    * and refuses every permission. An agent mode is not proof that the agent has no tools: never use it as `tools`.
    */
   restricted?: true;
+  /**
+   * Asks for a smaller context, without the agent's optional features. Only with `restricted` and a new session. It is a
+   * request, not a protection: the agent does not confirm what it left out.
+   */
+  lean?: true;
   /** Reasoning level announced by the session. An unknown one fails before the prompt, unless marked optional. */
   thoughtLevel?: string;
   /** Keeps the agent's own level when the session does not announce `thoughtLevel`. */

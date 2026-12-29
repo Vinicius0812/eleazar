@@ -86,6 +86,7 @@ export class ProviderStatusService {
         installations: installations.get(item.provider) ?? [],
         transport: descriptor.transport, roles: descriptor.roles, supportedTasks: [...adapter.supportedTasks],
         ...(descriptor.supportsToolDenial ? { supportsToolDenial: true as const } : {}),
+        ...(descriptor.leanExecution ? { leanExecution: true as const } : {}),
         ...(descriptor.supportsAutonomy ? { supportsAutonomy: true as const } : {}),
         ...(descriptor.areaExecution ? { areaExecution: true as const } : {}),
         ...(descriptor.editPolicies ? { editPolicies: descriptor.editPolicies } : {}),

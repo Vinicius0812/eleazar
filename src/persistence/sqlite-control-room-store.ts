@@ -44,7 +44,7 @@ import type { ExecutionFeedback, RoutingDecision, RoutingDecisionFilter, Routing
 import type { UsageExecutionRow, UsagePlanningRow, UsageRunRow, UsageScope } from "../core/usage-history-types.js";
 import { scopesOverlap, type WriteScope } from "../core/write-scope.js";
 import { SqliteAutomationStore } from "./sqlite-automation-store.js";
-import { assertSupportedSchema, automationTables, executionPreferences, lookupIndexes, migrateSchema, type Migration } from "./control-room-migrations.js";
+import { assertSupportedSchema, automationLeanContext, automationTables, executionPreferences, lookupIndexes, migrateSchema, type Migration } from "./control-room-migrations.js";
 import {
   groupRows, isPresent, mapAgentProfile, mapConversation, mapConversationMessage, mapDelegation, mapDirectory, mapEvent, mapExecution, mapExecutionFileChange, mapExecutionSummary,
   mapFeedback, mapLog, mapOutboundAction, mapPermission, mapPreferences, mapProject, mapSkill, mapTask, mapTransition, nullableString, parseUsage, stringValue, type Row
@@ -72,7 +72,7 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
     this.#db = new Database(databasePath);
     this.automations = new SqliteAutomationStore(this.#db);
     try {
-      const migrations: Migration[] = [{ version: 1, up: () => this.#createBaseSchema() }, lookupIndexes, executionPreferences, automationTables];
+      const migrations: Migration[] = [{ version: 1, up: () => this.#createBaseSchema() }, lookupIndexes, executionPreferences, automationTables, automationLeanContext];
       assertSupportedSchema(this.#db, migrations);
       this.#db.pragma("journal_mode = WAL");
       this.#db.pragma("foreign_keys = ON");

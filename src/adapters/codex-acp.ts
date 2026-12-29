@@ -1,5 +1,5 @@
 import { AcpClient, nodeAcpLaunch, type AcpSessionInfo } from "./acp-client.js";
-import { acpEnvironment, codexAcpEntry, resolveCodexRuntime, type CodexRuntime } from "./codex-runtime.js";
+import { acpEnvironment, codexAcpEntry, leanAcpEnvironment, resolveCodexRuntime, type CodexRuntime } from "./codex-runtime.js";
 
 export type CodexAcpSessionInfo = AcpSessionInfo & { runtime: CodexRuntime };
 
@@ -16,7 +16,8 @@ export class CodexAcpClient extends AcpClient {
       requiredMode: "workspace-write",
       // The bridge sends this mode's sandbox with every turn. Commands and skills stay available, so it is not `tools`.
       restrictedMode: codexRestrictedMode,
-      environment: (runtime) => acpEnvironment(runtime.path)
+      environment: (runtime) => acpEnvironment(runtime.path),
+      leanEnvironment: (runtime) => leanAcpEnvironment(runtime.path)
     });
   }
 }

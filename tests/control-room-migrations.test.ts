@@ -79,7 +79,7 @@ describe("banco do Control Room", () => {
       expect(store.getExecution("sem-provedor")).toMatchObject({ transport: null });
     } finally { store.close(); }
     const migrated = withDatabase((db) => ({ schema: schema(db), version: version(db) }));
-    expect(migrated.version).toBe(4);
+    expect(migrated.version).toBe(5);
     new SqliteControlRoomStore(path).close();
     expect(withDatabase((db) => ({ schema: schema(db), version: version(db) }))).toEqual(migrated);
   });
@@ -99,7 +99,7 @@ describe("banco do Control Room", () => {
       store.saveExecutionSettings("p", { mode: "restricted" });
     } finally { store.close(); }
     withDatabase((db) => {
-      expect(version(db)).toBe(4);
+      expect(version(db)).toBe(5);
       // An unreadable record must stop the task, never run it without the restriction.
       db.prepare("UPDATE execution_preferences SET settings_json = ?").run('{"mode":"futuro"}');
     });
@@ -125,7 +125,21 @@ describe("banco do Control Room", () => {
       expect(store.isAutomationTask("t")).toBe(false);
       expect(store.getExecution("com-provedor")).toMatchObject({ summary: "ok" });
     } finally { store.close(); }
-    expect(withDatabase(version)).toBe(4);
+    expect(withDatabase(version)).toBe(5);
+  });
+
+  it("mantém com contexto completo as automações de um banco da versão 4", () => {
+    oldestDatabase();
+    new SqliteControlRoomStore(path).close();
+    withDatabase((db) => {
+      db.exec("ALTER TABLE automations DROP COLUMN lean");
+      db.prepare(`INSERT INTO automations VALUES ('a', 'p', 'legacy-p', 'Antiga', '', 'Analise', 'codex', NULL, ?, '{}', 'disabled', NULL, NULL, 0, 1, ?, ?)`)
+        .run('{"type":"daily","time":"09:00","timeZone":"UTC"}', at, at);
+      db.pragma("user_version = 4");
+    });
+    const store = new SqliteControlRoomStore(path);
+    try { expect(store.automations.get("a")).toMatchObject({ name: "Antiga", lean: false }); } finally { store.close(); }
+    expect(withDatabase(version)).toBe(5);
   });
 
   it("não rotula de novo execuções interrompidas antes de ter transporte", () => {
