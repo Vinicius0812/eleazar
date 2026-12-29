@@ -555,7 +555,7 @@ A próxima entrega sugerida na análise é a Central Git independente das tarefa
 - A tela mostra, por provedor, o que está disponível, indisponível ou desconhecido, com o motivo, inclusive para Áreas e chat em grupo. Os níveis são só os anunciados pela última sessão.
 - Uma opção incompatível é recusada antes do prompt. O modo restrito não roda em Áreas nem com perfil de autonomia, e nenhuma das restrições é afrouxada para a tarefa seguir.
 - Nenhuma capacidade foi liberada: chat em grupo e Áreas continuam restritos ao Claude. O chat, os turnos de texto das coordenações e as sugestões de edição e commit não usam estas configurações. Veja [regras e limites](control-room.md#modo-restrito-e-nível-de-raciocínio).
-- Os testes usam agentes simulados. Falta uma rodada com provedores reais a partir do Control Room.
+- Os testes usam agentes simulados. O modo restrito rodou depois com o Codex real, por uma automação do Control Room ([etapa 8.0.1](#etapa-801-validação-operacional-concluída)). Claude e Antigravity não tiveram uma rodada real por esse caminho.
 
 ## Etapa 7.4.2.1. Diagnóstico do isolamento dos agentes
 
@@ -591,7 +591,7 @@ A próxima entrega sugerida na análise é a Central Git independente das tarefa
 | `apps/control-room/src/components/ChatPage.tsx` | 945 linhas | 917 | Menções e seleção de participantes de CLI foram para `services/group-cli.ts` (49). O filtro de provedores utilizáveis passou a ser o mesmo da coordenação |
 
 - O total de linhas de produção cresceu. O ganho está em separar responsabilidades e testá-las sem o executor nem a tela.
-- `tests/area-turn.test.ts` e `services/group-cli.test.ts` foram escritos, mas **ainda não executados**. Falta rodar `npm run check:all` com este lote.
+- `tests/area-turn.test.ts` e `services/group-cli.test.ts` cobrem as extrações e fazem parte do `npm run check:all`, aprovado nas etapas seguintes.
 
 Dívida restante:
 
@@ -632,3 +632,73 @@ Os lotes 1 (núcleo, persistência, agendador e API) e 2 (interface em `#/automa
 - Sem `--send-prompt`, nenhum modelo é chamado. Com ele, há uma única chamada restrita ao Codex, sem nova tentativa: no modelo anunciado indicado em `--model` ou, sem ele, em um modelo econômico.
 - A recusa por reserva mínima é coberta por testes simulados.
 - Suspensão do computador, aplicativo desktop, Claude e Antigravity executando automações ficam fora do roteiro.
+
+### Etapa 8.0.2. Consumo de tokens (concluída)
+
+- **Primeiro lote:** diagnóstico do consumo da 8.0.1 e benchmark opcional entre CLI, ACP e tarefa do Eleazar. Veja [comandos e limites](consumo-tokens.md).
+- **Medição de 29/12/2026,** informada pelo mantenedor: no caminho do Eleazar, a entrada foi de 20.356 tokens no contexto atual e 17.686 com a variante `lean`. É uma amostra por caminho, sem conclusão de causa ou ganho geral. Veja os [dados completos](consumo-tokens.md#medições-de-29122026).
+- **Lote final:** a variante virou a opção [contexto reduzido](automations.md#contexto-reduzido), desligada por padrão e só para automações do Codex. O detalhe da execução mostra a opção pedida e o consumo por campo.
+- **Validação,** informada pelo mantenedor: `npm run check:all` aprovou 692 testes do núcleo e 360 da interface. O smoke integrado com `gpt-6-luna` e `--lean`, em 29/12/2026 às 12:59, respondeu `OK` com uma única execução persistida, sem duplicidade, `leanRecorded: true` e 17.688 tokens (17.683 de entrada, 5 de saída, cache lido 0). O projeto ficou intacto e a limpeza terminou.
+- **Cache e reutilização:** nenhuma mudança. Retomar sessões entre disparos foi descartado por misturar execuções. Pular a análise quando nada mudou é candidato a um lote futuro. Veja a [análise](consumo-tokens.md#cache-e-reutilização).
+
+## Etapa 8.5. Aplicativo desktop em segundo plano (validação automatizada concluída)
+
+Os lotes 8.5.1 a 8.5.6 estão implementados e passaram na [validação de 29/12/2026](#etapa-856-validação-do-pacote-e-do-instalador-validação-automatizada-concluída). Falta só a conferência manual listada nela.
+
+### Etapas 8.5.1, 8.5.2 e 8.5.5. Bandeja, início com o Windows e preferências (testes e smoke aprovados)
+
+- **Bandeja:** ícone com abrir, estado e saída real. Um único consentimento cobre fechar para a bandeja e manter as automações em segundo plano. Sem ícone confirmado pelo Windows, a janela não é escondida.
+- **Início com o Windows:** opcional, por usuário, com início na bandeja como escolha separada. O próprio Windows guarda esse estado.
+- **Configurações → Aplicativo:** só no desktop, com tudo desligado por padrão. Veja o [guia](INSTALACAO.md#bandeja-e-início-com-o-windows-opcional).
+- **Saída:** com trabalho em andamento, sempre pede confirmação. Não há opção para desligar essa pergunta.
+- **Código:** `apps/desktop/shell.cjs` decide, com o Electron injetado; `preferences.cjs` grava; `preload.cjs` expõe só ler e mudar estas opções, e o processo principal confere a origem e os valores.
+
+### Etapas 8.5.3 e 8.5.4. Notificações e supervisão (testes e smoke aprovados)
+
+- **Notificações:** opcionais, com consentimento próprio, textos fixos e clique que abre a tela do assunto. `notices.cjs` compara leituras da API local no processo principal, sem depender da página. Com elas ligadas, a página não repete os avisos.
+- **Bandeja:** o menu também mostra a contagem de tarefas e, com o servidor parado, uma nova tentativa.
+- **Supervisão:** `supervisor.cjs` verifica o servidor a cada 15 segundos e recupera uma queda do próprio filho até três vezes em 10 minutos. A janela não é recarregada e se reconecta à nova instância. Uma falha antes de a janela existir ainda encerra o aplicativo com a mensagem.
+- **Diagnóstico:** estado, reinícios e memória aproximada, sem nomes nem caminhos. Não há detecção automática de vazamento de memória, só a linha horária no registro.
+- **Limites conhecidos:** um servidor travado é avisado, não reiniciado. Depois de uma queda, o fim dos processos de agentes que o servidor antigo iniciou não é verificado. Tarefas de Áreas não geram avisos.
+
+### Etapa 8.5.6. Validação do pacote e do instalador (validação automatizada concluída)
+
+- **Instalador:** `npm --prefix apps/desktop run verify` confere integridade, versão, conteúdo e SHA256 sem instalar. Um instalador anterior ao código atual é recusado.
+- **Smoke:** confere o rascunho do chat durante a queda, a reconexão da página e a confirmação de saída com trabalho simulado. Com `-- --real-tray`, também cria e remove um ícone real, esconde a janela e a traz de volta. Veja [comandos e limites](INSTALACAO.md#comandos).
+- **Estabilidade:** nenhum defeito do aplicativo foi comprovado neste lote, então o comportamento em uso normal não mudou. A única correção foi no lançador do smoke: com `--real-tray`, `windowsHide` escondia a janela que o teste precisava mostrar.
+
+**Validação de 29/12/2026 no Windows,** informada pelo mantenedor:
+
+| Verificação | Resultado |
+| --- | --- |
+| `npm run check:all` | 724 testes do núcleo, 366 da interface e builds aprovados |
+| Pacote NSIS x64 0.1.0, sem assinatura | Gerado na repetição, após um erro transitório do `icon-tool` |
+| `verify` | Aprovado, com 4.829 arquivos conferidos. O SHA256 muda a cada build e não é registrado aqui |
+| `smoke` | Aprovado |
+| `smoke -- --real-tray` | Aprovado após a correção do lançador |
+
+- **Exercitado de verdade:** criação e remoção do ícone na bandeja, esconder e restaurar a janela com clique enviado por código, queda do servidor temporário com rascunho preservado e reconexão, e notificação da página exibida pelo Windows.
+- **Simulado:** aviso nativo do aplicativo, preferências, abertura com o Windows e trabalho em andamento.
+
+**Conferência manual pendente,** em um usuário de teste do Windows:
+
+1. Instalar e conferir atalho, ícone, SmartScreen, clique físico na bandeja, notificação real do aplicativo, clique nela com a janela escondida e **Não incomodar**.
+2. Com uma tarefa em andamento, encerrar o `node.exe` do aplicativo e conferir a recuperação e se restou algum processo de agente órfão.
+3. Conferir login real com abertura na bandeja, logoff, suspensão e retomada.
+4. Fazer um ensaio longo, de algumas horas, acompanhando memória, reinícios e automações.
+5. [Criar um backup](INSTALACAO.md#backup-antes-de-atualizar), atualizar sobre uma versão anterior e desinstalar, conferindo os dados, as preferências e a entrada de inicialização.
+6. Decidir sobre a assinatura digital do instalador.
+
+**Migração 5 do banco:** acrescenta às automações a opção de contexto reduzido, desligada nas existentes. Ela roda na primeira abertura e não tem caminho de volta: um Eleazar anterior não deve usar o banco migrado. Faça o [backup](INSTALACAO.md#backup-antes-de-atualizar) antes.
+
+## Etapa 9. Gestão de orçamento e consumo (planejada, nada implementado)
+
+Já existem o orçamento diário por provedor, a cota da conta do Codex, a reserva das automações e o consumo por execução. O orçamento diário considera só as rodadas de tarefas.
+
+### Entrada 9.0. Diagnóstico e contrato
+
+1. **Inventário:** listar onde o consumo é gravado (tarefas, chat, grupos, coordenação, automações e sugestões), o que cada provedor informa e o que fica de fora.
+2. **Contrato:** definir em `src/core` um registro único de consumo, com origem, provedor, modelo, projeto e campos de tokens. Valor não informado continua desconhecido, nunca zero.
+3. **Decisões do mantenedor:** se o chat entra no orçamento diário; escopos (provedor, projeto, automação) e períodos; avisar ou bloquear ao atingir o limite; e se haverá custo estimado, com preços informados pelo operador.
+4. **Regras a preservar:** cota da conta e orçamento local são medidas separadas; nenhuma troca silenciosa de provedor; nenhuma chamada a modelo só para medir.
+5. **Aceite:** inventário e decisões documentados, contrato com testes simulados e plano de migração sem perda do histórico. Telas e bloqueios novos ficam para as entradas seguintes.

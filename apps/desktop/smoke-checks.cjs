@@ -7,6 +7,7 @@ const { BrowserWindow } = require("electron");
 const pullRequest = "https://github.com/exemplo/projeto/pull/1";
 const documentation = "https://docs.github.com/pt/pull-requests";
 const blocked = ["http://example.com/", "ms-settings:privacy", "data:text/html,teste", "javascript:void 0", "file:///C:/Windows/win.ini"];
+const draft = "Rascunho do teste, nunca enviado.";
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 /** `record` is filled by the handlers of main.cjs: links opened or refused, and permission requests refused. */
@@ -34,9 +35,89 @@ async function runSmokeChecks(window, ui, record) {
 
   await run(inspectEditor);
   await run(inspectImage);
+
+  // Tray and start with Windows are simulated by main.cjs, and the preferences are in the temporary folder.
+  const off = { closeToTray: false, openAtLogin: false, startHidden: false, notifications: false };
+  assert.deepEqual(await run(openAppSettings), off, "As opções do aplicativo deveriam começar desligadas.");
+  assert.deepEqual(await run(toggleSetting, "closeToTray"), off, "Sem consentimento, a bandeja não deveria ligar.");
+  record.consent = true;
+  assert.deepEqual(await run(toggleSetting, "closeToTray"), { ...off, closeToTray: true }, "A bandeja não ligou após o consentimento.");
+  const tray = record.tray;
+  assert.ok(tray && !tray.isDestroyed(), "O ícone da bandeja não foi criado.");
+  if (record.realTray) await checkRealTray(window, record);
+  await run(toggleSetting, "openAtLogin");
+  assert.deepEqual(await run(toggleSetting, "startHidden"), { closeToTray: true, openAtLogin: true, startHidden: true, notifications: false }, "O início na bandeja não ligou.");
+  await run(toggleSetting, "openAtLogin");
+  assert.deepEqual(await run(toggleSetting, "closeToTray"), off, "As opções do aplicativo não desligaram.");
+  assert.ok(tray.isDestroyed(), "O ícone da bandeja continuou depois de desligar a opção.");
+  assert.deepEqual(await run(toggleSetting, "notifications"), { ...off, notifications: true }, "As notificações não ligaram após o consentimento.");
+  assert.equal(record.asked.length, 4, "Cada ativação deveria pedir consentimento uma vez.");
+  assert.deepEqual(record.login, [true, false], "A inicialização simulada não recebeu as duas mudanças.");
+
+  // Only the server started by this test is ended. The page must survive it, and the (simulated) notice must lead to its screen.
+  const before = await record.readStatus();
+  assert.ok(before?.instanceId, "O servidor local não informou a instância.");
+  await run(() => { window.eleazarSmokeMark = true; });
+  await run(writeDraft, draft);
+  await run(inspectImage); // the settings screen discarded the first one
+  const seen = record.requests.length;
+  record.endServer();
+  const recovered = () => record.notices.find(item => item.title === "O servidor local foi reiniciado");
+  for (let i = 0; i < 300 && !recovered(); i++) await wait(100);
+  assert.ok(recovered(), "O servidor local não foi recuperado.");
+  assert.equal(record.restarts(), 1, "A recuperação deveria iniciar um único servidor.");
+  const after = await record.readStatus();
+  assert.ok(after?.instanceId && after.instanceId !== before.instanceId, "O servidor recuperado não é uma instância nova.");
+  assert.deepEqual(await run(readDraft), { text: draft, image: true }, "O rascunho do chat não sobreviveu à recuperação.");
+  // The page itself has to reach the new server, and not only the main process.
+  const reconnected = () => record.requests.slice(seen).includes("GET /api/control-room/host/status");
+  for (let i = 0; i < 100 && !reconnected(); i++) await wait(100);
+  assert.ok(reconnected(), "A página não consultou o servidor recuperado.");
+  assert.equal(await run(readInstance), after.instanceId, "A página não alcança a API do servidor recuperado.");
+  // Leaving the chat first: with a draft on the screen, the click of a notice asks before leaving it.
+  await run(openAppSettings);
+  recovered().click();
+  await wait(500);
+  assert.deepEqual(await run(() => [window.eleazarSmokeMark, location.hash]), [true, "#/settings/diagnostics"], "A página foi recarregada ou o aviso não abriu a tela certa.");
   assert.equal(BrowserWindow.getAllWindows().length, 1, "Uma janela extra foi criada.");
+
+  // Work in progress and the answers are simulated; the question, the refusal and the exit follow the code of the app.
+  const questions = () => record.asked.filter(message => message.startsWith("Fechar o Eleazar e interromper")).length;
+  record.status = { busy: ["execução simulada"] };
+  record.answer = 0;
+  window.hide();
+  await record.requestExit();
+  await wait(300);
+  assert.equal(window.isVisible(), record.realTray, "A pergunta de saída não trouxe a janela, ou o teste comum a mostrou.");
+  assert.equal(questions(), 1, "A saída com trabalho em andamento não pediu confirmação.");
+  assert.ok(!window.isDestroyed(), "O aplicativo saiu sem confirmação.");
+  assert.equal((await record.readStatus())?.instanceId, after.instanceId, "Recusar a saída não deveria encerrar o servidor.");
+
   // Whether Windows shows it depends on the machine (focus assist, policies), so it is reported, not required.
-  console.log("Desktop OK: permissões, links externos, bloqueio de esquemas, cópia simulada e imagem. Notificação: " + notice + ".");
+  console.log("Desktop OK: permissões, links externos, bloqueio de esquemas, cópia simulada, imagem, preferências com bandeja " +
+    (record.realTray ? "real" : "simulada") + ", recuperação do servidor com rascunho, saída com trabalho simulado e aviso simulado. Notificação da página: " + notice + ".");
+  record.answer = 1;
+  await record.requestExit();
+  for (let i = 0; i < 50 && !window.isDestroyed(); i++) await wait(100);
+  assert.ok(window.isDestroyed(), "A saída confirmada não fechou a janela.");
+}
+
+/** Hides by closing the window and returns by the icon. The click is sent to the handler: the mouse is never moved. */
+async function checkRealTray(window, record) {
+  const until = async (visible, message) => {
+    for (let i = 0; i < 50 && window.isVisible() !== visible; i++) await wait(100);
+    assert.equal(window.isVisible(), visible, message);
+  };
+  const { width, height } = record.tray.getBounds();
+  assert.ok(width > 0 && height > 0, "O Windows não informou a posição do ícone.");
+  record.show();
+  await until(true, "A janela não apareceu.");
+  window.close();
+  await until(false, "Fechar a janela não a escondeu na bandeja.");
+  assert.ok(!window.isDestroyed() && !record.tray.isDestroyed(), "A janela ou o ícone foi encerrado ao esconder.");
+  record.tray.emit("click");
+  await until(true, "O ícone não trouxe a janela de volta.");
+  window.hide(); // the other checks go on without occupying the screen
 }
 
 // The functions below run in the isolated test renderer. No user code is interpolated.
@@ -118,6 +199,49 @@ async function inspectImage() {
   await until(() => document.querySelector(".chat-image-open img")?.naturalWidth === 8, "A prévia da imagem não carregou.");
   document.querySelector(".chat-image-open").click();
   await until(() => document.querySelector(".chat-image-dialog")?.open, "A imagem não foi ampliada dentro do aplicativo.");
+}
+
+async function writeDraft(text) {
+  location.hash = "#/chat?space=chat";
+  const field = () => document.querySelector('textarea[aria-label="Mensagem"]');
+  for (let i = 0; i < 100 && !field(); i++) await new Promise(resolve => setTimeout(resolve, 100));
+  if (!field()) throw Error("O chat não abriu para o rascunho.");
+  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(field(), text);
+  field().dispatchEvent(new Event("input", { bubbles: true }));
+  await new Promise(resolve => setTimeout(resolve, 300));
+  if (field()?.value !== text) throw Error("O rascunho não foi aceito.");
+}
+
+// The pasted image is kept only in the memory of the page, so it also shows that nothing was reloaded.
+function readDraft() {
+  return { text: document.querySelector('textarea[aria-label="Mensagem"]')?.value, image: Boolean(document.querySelector(".chat-image-open img")) };
+}
+
+async function readInstance() {
+  const response = await fetch("http://127.0.0.1:4317/api/control-room/host/status");
+  return (await response.json()).instanceId;
+}
+
+async function openAppSettings() {
+  location.hash = "#/settings/app";
+  for (let i = 0; i < 100; i++) {
+    const inputs = [...document.querySelectorAll(".desktop-settings input[name]")];
+    if (inputs.length === 4) return Object.fromEntries(inputs.map(input => [input.name, input.checked]));
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  throw Error("Configurações → Aplicativo não abriu.");
+}
+
+async function toggleSetting(name) {
+  const section = document.querySelector(".desktop-settings");
+  section.querySelector('input[name="' + name + '"]').click();
+  for (let i = 0; i < 100; i++) {
+    await new Promise(resolve => setTimeout(resolve, 100));
+    if (section.getAttribute("aria-busy") === "false") {
+      return Object.fromEntries([...section.querySelectorAll("input[name]")].map(input => [input.name, input.checked]));
+    }
+  }
+  throw Error("A mudança de " + name + " não terminou.");
 }
 
 module.exports = { runSmokeChecks };

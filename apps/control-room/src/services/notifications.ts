@@ -1,4 +1,5 @@
 import type { ControlRoomSnapshot } from "./contracts.js";
+import type { DesktopBridge } from "./desktop.js";
 import { needsYou, type InboxReason } from "./inbox.js";
 
 export interface PendingNotification { tag: string; title: string; body: string; href: string; }
@@ -34,6 +35,13 @@ export type NotificationSupport = "unsupported" | NotificationPermission;
 
 export function notificationSupport(): NotificationSupport {
   return typeof window !== "undefined" && "Notification" in window ? window.Notification.permission : "unsupported";
+}
+
+/** In the desktop app, native notices that are on already tell the same facts: the page then stays quiet. */
+export async function announce(items: readonly PendingNotification[], bridge?: Pick<DesktopBridge, "getSettings">): Promise<void> {
+  if (!items.length) return;
+  const native = await bridge?.getSettings().then((settings) => settings.notifications, () => false);
+  if (!native) showNotifications(items);
 }
 
 /** Shows the notices with the browser's own API; clicking one brings the tab forward on the right screen. */

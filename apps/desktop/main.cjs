@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, session, shell } = require("electron");
+const { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, powerMonitor, session, shell: system, Tray } = require("electron");
 const { spawn } = require("node:child_process");
 const { createServer } = require("node:http");
 const { readFileSync, readdirSync, mkdtempSync, writeFileSync } = require("node:fs");
@@ -6,27 +6,153 @@ const { join, extname } = require("node:path");
 const { homedir } = require("node:os");
 const { createInterface } = require("node:readline");
 const { pathToFileURL } = require("node:url");
-const { activeWork, externalUrl, permissionAllowed, safeOutput } = require("./security.cjs");
+const { activeWork, externalUrl, permissionAllowed, safeOutput, trustedSender } = require("./security.cjs");
+const { openPreferences } = require("./preferences.cjs");
+const { createShell, loginArg, registerSettings, stateLabel } = require("./shell.cjs");
 const { createLog, failureMessage, wholeLines } = require("./desktop-log.cjs");
+const { countsLabel, createNotices } = require("./notices.cjs");
+const { createSupervisor, describeResources, stateText } = require("./supervisor.cjs");
 
 const runtime = join(process.resourcesPath, "runtime");
 const ui = "http://127.0.0.1:4173";
 const api = "http://127.0.0.1:4317";
 const smoke = process.argv.includes("--eleazar-smoke");
+// Explicit choice of whoever runs the smoke: a real, temporary tray icon and a window that appears for a moment.
+const realTray = smoke && process.argv.includes("--eleazar-smoke-tray");
 if (smoke) app.setPath("userData", mkdtempSync(join(process.env.ELEAZAR_SMOKE_ROOT || app.getPath("temp"), "eleazar-test-")));
 const data = app.getPath("userData");
 let child, window, server, stopping = false, ready = false, closeAllowed = false, asking = false;
 // For the report of a failure: what was being done, how the server ended and the end of its error output.
-let step = "início", failed = false, backendExit = "", backendErrors = "";
+let step = "início", failed = false, backendExit = "", backendErrors = "", serverBytes = null, resourceLog;
 // The user's folder in every form it takes in an error: plain, inside JSON, with slashes and as an address.
 const homes = [homedir(), homedir().replaceAll("\\", "\\\\"), homedir().replaceAll("\\", "/"), pathToFileURL(homedir()).href];
 const safe = text => safeOutput(text, process.env, homes);
 const log = createLog({ path: join(data, "logs", "desktop.log"), clean: safe });
 // What the handlers decided, for the smoke checks. In the smoke, links are only recorded, never opened.
-const record = { opened: [], refused: [], deniedPermissions: [] };
-const openExternal = smoke ? async url => { record.opened.push(url); } : url => shell.openExternal(url);
+// `status` replaces what the server says is in progress, and `answer` is the button chosen in the questions of the exit.
+const record = { opened: [], refused: [], deniedPermissions: [], asked: [], consent: false, login: [], notices: [], requests: [],
+  realTray, tray: null, status: null, answer: 0, show: () => shell.show(), requestExit: () => requestExit(),
+  endServer: () => child?.kill(), restarts: () => supervisor.restarts(), readStatus: () => readApi("host/status", 1500) };
+const openExternal = smoke ? async url => { record.opened.push(url); } : url => system.openExternal(url);
 // Windows only shows notices of an app it can identify; this is the installer's appId.
+// It also names the entry of the app in the start with Windows.
 app.setAppUserModelId("dev.eleazar.desktop");
+
+const preferences = openPreferences(join(data, "desktop-preferences.json"));
+const supervisor = createSupervisor({ start: startBackend, onState: serverChanged, probe: async () => {
+  if (child?.connected) child.send("eleazar:resources", () => undefined); // the answer is kept for the diagnostics
+  return Boolean(await readApi("host/status", 5000));
+} });
+const notices = createNotices({
+  enabled: () => !stopping && preferences.get().notifications,
+  supported: () => smoke || Notification.isSupported(),
+  // The state of the providers runs the installed CLIs, which the smoke must never touch.
+  read: (path, timeout) => smoke && path.startsWith("providers/") ? null : readApi(path, timeout),
+  create: createNotice,
+  focused: () => Boolean(window?.isVisible() && window.isFocused()),
+  open: hash => { showWindow(); sendToPage("eleazar:open", hash); },
+  log: text => log.write("app", text)
+});
+const shell = createShell({ preferences, createTray, buildMenu: items => Menu.buildFromTemplate(items), login: loginItem(), ask,
+  notices, diagnostics: resources, retry: () => supervisor.state() === "down" ? supervisor.retry : null,
+  getWindow: () => window, readState, exit: () => { requestExit().catch(() => undefined); },
+  emit: (kind, detail) => log.write("app", "Bandeja: " + kind + (detail ? ". " + detail : "")) });
+registerSettings(ipcMain, shell, event => !stopping && trustedSender(event, window?.webContents, ui));
+
+/** In the smoke the icon file is read, but nothing is added to the real taskbar unless the real tray was asked for. */
+function createTray() {
+  const icon = nativeImage.createFromPath(join(runtime, "icon.png"));
+  if (icon.isEmpty()) throw Error("O ícone da bandeja não pôde ser carregado.");
+  if (!smoke || realTray) return record.tray = new Tray(icon.resize({ width: 32, height: 32 }));
+  let destroyed = false;
+  return record.tray = { on() {}, setToolTip() {}, popUpContextMenu() {}, destroy() { destroyed = true; }, isDestroyed: () => destroyed,
+    getBounds: () => ({ width: 16, height: 16 }) };
+}
+
+/** The window of the ordinary smoke stays hidden, so it never takes the focus of whoever is using the computer. */
+function showWindow() {
+  if (!smoke || realTray) shell.show();
+}
+
+/** Question of the exit. The smoke records it and gives the answer it was told to. */
+async function choose(options) {
+  if (smoke) { record.asked.push(options.message); return record.answer; }
+  return (await dialog.showMessageBox(window, options)).response;
+}
+
+/** In the smoke the notice is only recorded, with a way to simulate the click. */
+function createNotice(options) {
+  if (!smoke) return new Notification(options);
+  const listeners = {};
+  return { on: (name, listener) => { listeners[name] = listener; }, close() {}, show() { record.notices.push({ ...options, click: () => listeners.click() }); } };
+}
+
+/** The page is told, never reloaded: what the operator is writing stays where it is. */
+function sendToPage(channel, value) {
+  if (!stopping && window && !window.webContents.isDestroyed()) window.webContents.send(channel, value);
+}
+
+function resources() {
+  const metrics = app.getAppMetrics();
+  return describeResources({ state: supervisor.state(), restarts: supervisor.restarts(), processes: metrics.length, serverBytes,
+    appBytes: metrics.reduce((total, { memory }) => total + memory.workingSetSize * 1024, 0) });
+}
+
+function serverChanged(state, { restarted }) {
+  log.write("app", "Servidor local " + stateText[state] + (restarted ? " após reinício automático." : "."));
+  if (restarted) {
+    sendToPage("eleazar:recovered");
+    notices.server("serverRecovered");
+  } else if (state === "slow") notices.server("serverDown");
+  else if (state === "down") offerRetry().catch(() => undefined);
+}
+
+/** The window stays open whatever the answer, so a draft can still be copied. */
+async function offerRetry() {
+  if (smoke) return fail(Error("O servidor local não voltou após as tentativas de recuperação."));
+  if (stopping || !window) return;
+  shell.show();
+  const { response } = await dialog.showMessageBox(window, {
+    type: "error", message: "O servidor local parou e não voltou após algumas tentativas.",
+    detail: "Os textos abertos na janela continuam nela, mas nada pode ser salvo ou executado até o servidor voltar.\n\nRegistro completo: " + log.path,
+    buttons: ["Manter a janela aberta", "Tentar de novo", "Sair do Eleazar"], defaultId: 1, cancelId: 0, noLink: true
+  });
+  if (response === 1) supervisor.retry();
+  if (response === 2) await requestExit();
+}
+
+/** Start with Windows, for the current user only. The smoke keeps it in memory and never reaches the system. */
+function loginItem() {
+  if (smoke) return { read: () => ({ openAtLogin: record.login.at(-1) === true, blocked: false }), write: value => { record.login.push(value); } };
+  if (process.platform !== "win32" || !app.isPackaged) return null;
+  const args = [loginArg];
+  return {
+    read() {
+      const { openAtLogin, executableWillLaunchAtLogin } = app.getLoginItemSettings({ args });
+      return { openAtLogin, blocked: openAtLogin && !executableWillLaunchAtLogin };
+    },
+    write: openAtLogin => app.setLoginItemSettings({ openAtLogin, args })
+  };
+}
+
+async function ask({ message, detail, accept }) {
+  if (smoke) { record.asked.push(message); return record.consent; }
+  if (!window) return false;
+  const { response } = await dialog.showMessageBox(window, { type: "question", message, detail, buttons: ["Cancelar", accept], defaultId: 0, cancelId: 0, noLink: true });
+  return response === 1;
+}
+
+/** Null without an answer of our own server: while it is not ready, whoever holds the port is not asked anything. */
+async function readApi(path, timeout) {
+  if (!ready) return null;
+  return fetch(api + "/api/control-room/" + path, { signal: AbortSignal.timeout(timeout) })
+    .then(response => response.ok ? response.json() : null).catch(() => null);
+}
+
+async function readState() {
+  const [status, automations, snapshot] = await Promise.all([readApi("host/status", 1500), readApi("automations", 1500), readApi("snapshot", 1500)]);
+  return [stateLabel(status, automations), countsLabel(snapshot)];
+}
 
 function serveUi() {
   const files = new Map();
@@ -39,7 +165,8 @@ function serveUi() {
   }
   server = createServer((req, res) => {
     const file = files.get(req.url === "/" ? "/index.html" : req.url.split("?")[0]);
-    if (!ready || req.headers.host !== "127.0.0.1:4173" || req.method !== "GET" || !file) {
+    // An open window keeps its files while the server recovers: the editor, for one, is loaded on demand.
+    if (!(ready || window) || req.headers.host !== "127.0.0.1:4173" || req.method !== "GET" || !file) {
       res.writeHead(404).end();
       return;
     }
@@ -55,31 +182,52 @@ function serveUi() {
   });
 }
 
-function shutdown(code = 0) {
+function shutdown(code = 0, destroyWindow = true) {
   if (stopping) return;
   if (failed) code = 1; // a failure already seen is never reported as success
   stopping = true;
   ready = false;
+  clearInterval(resourceLog);
+  supervisor.stop();
+  notices.stop();
+  shell.stop();
   server?.close();
   server?.closeAllConnections();
-  window?.destroy();
+  if (destroyWindow) window?.destroy();
   if (!child || child.exitCode !== null) return app.exit(code);
-  const timer = setTimeout(() => child?.kill(), 10000);
-  child.once("exit", () => { clearTimeout(timer); app.exit(code); });
-  if (child.connected) child.disconnect();
+  child.once("exit", () => app.exit(code));
+  endServer(child);
 }
 
-// Closing the window ends the local server and its agents, so work in progress needs an explicit choice.
-async function confirmClose() {
-  if (asking) return;
+/** Asks our own server for an orderly end, and only insists after 10 s. */
+function endServer(own) {
+  const timer = setTimeout(() => own.kill(), 10000);
+  own.once("exit", () => clearTimeout(timer));
+  if (own.connected) own.disconnect();
+}
+
+// The real exit ends the local server and its agents, so work in progress needs an explicit choice.
+// `trayMissing`: the operator expected the app to stay in the tray, but the icon is not there.
+async function requestExit(trayMissing = false) {
+  if (stopping) return;
+  if (!window) return shutdown();
+  if (asking) return showWindow();
   asking = true;
   try {
-    const status = await fetch(api + "/api/control-room/host/status", { signal: AbortSignal.timeout(3000) })
-      .then(response => response.ok ? response.json() : null).catch(() => null);
+    const status = record.status ?? await readApi("host/status", 3000); // only the smoke sets it
     if (stopping || !window) return;
     const work = ready ? activeWork(status) : [];
+    if (work.length || trayMissing) showWindow(); // a question over a hidden window would not be seen
+    if (trayMissing && !work.length) {
+      const response = await choose({
+        type: "warning", message: "O ícone da bandeja não está disponível. Sair do Eleazar?",
+        detail: "Sem o ícone, a janela não pode ser escondida. Ao sair, as automações ativas param até o Eleazar ser aberto de novo.",
+        buttons: ["Manter a janela aberta", "Sair do Eleazar"], defaultId: 0, cancelId: 0
+      });
+      if (response !== 1 || stopping || !window) return;
+    }
     if (work.length) {
-      const { response } = await dialog.showMessageBox(window, {
+      const response = await choose({
         type: "warning", message: "Fechar o Eleazar e interromper o trabalho em andamento?",
         detail: "Em andamento: " + work.join(", ") + ".\n\nOs agentes serão encerrados. As alterações já gravadas ficam nas pastas, e as tarefas interrompidas podem ser retomadas depois.",
         buttons: ["Continuar trabalhando", "Interromper e fechar"], defaultId: 0, cancelId: 0
@@ -108,24 +256,33 @@ function fail(error) {
   }, 500);
 }
 
+/** Rejects only when the failed server is already gone, so a new attempt never runs beside it. */
 function startBackend() {
+  if (child) return Promise.reject(Error("O servidor local anterior ainda não encerrou."));
   return new Promise((resolve, reject) => {
     const env = { ...process.env, ELEAZAR_CONTROL_ROOM_PORT: "4317", ELEAZAR_MANAGED_CONTROL_ROOM: "1",
       ELEAZAR_CONTROL_ROOM_DATA_DIR: join(data, ".eleazar") };
     delete env.NODE_OPTIONS;
     delete env.NODE_PATH;
-    child = spawn(join(runtime, "node.exe"), [join(runtime, "backend.mjs")], {
+    const own = child = spawn(join(runtime, "node.exe"), [join(runtime, "backend.mjs")], {
       cwd: data, env, windowsHide: true, stdio: ["ignore", "pipe", "pipe", "ipc"]
     });
+    serverBytes = null;
+    own.on("message", message => { if (Number.isFinite(message?.rss)) serverBytes = message.rss; });
     backendExit = backendErrors = ""; // a restarted server does not answer for the previous one
     const lines = wholeLines(line => {
       backendErrors = (backendErrors + line + "\n").slice(-20000);
       log.write("servidor", line);
     });
     child.stderr.setEncoding("utf8").on("data", lines.push).on("end", lines.end);
-    let started = false; // `ready` is also cleared by a failure elsewhere
-    const timer = setTimeout(() => reject(Error("O servidor local não ficou pronto em 30 s.")), 30000);
-    child.once("error", error => { clearTimeout(timer); child = undefined; reject(error); });
+    let started = false, late = false; // `ready` is also cleared by a failure elsewhere
+    const timer = setTimeout(() => { late = true; endServer(own); }, 30000);
+    child.on("error", error => {
+      if (own.pid !== undefined) return log.write("app", "Servidor local: " + error.message); // it is running; its exit tells the rest
+      clearTimeout(timer);
+      child = undefined;
+      reject(error);
+    });
     child.once("exit", (code, signal) => {
       backendExit = "O servidor local encerrou com " + (signal ? "o sinal " + signal : "o código " + code) + (started ? ", depois de ficar pronto." : ", antes de ficar pronto.");
       log.write("app", backendExit);
@@ -133,13 +290,15 @@ function startBackend() {
       child = undefined;
       ready = false;
       if (stopping) return;
-      if (code === 75 && window) startBackend().catch(fail);
-      else fail(Error("O servidor local encerrou sem ser solicitado."));
+      if (started && window) return supervisor.exited(code === 75);
+      const error = Error(late ? "O servidor local não ficou pronto em 30 s." : "O servidor local encerrou sem ser solicitado.");
+      if (started) fail(error);
+      else reject(error);
     });
     // A successful bind by our child is essential. A responding port alone
     // could belong to a different Eleazar instance or an unrelated process.
     createInterface({ input: child.stdout }).on("line", line => {
-      if (line !== "Eleazar Control Room API: " + api || stopping) return;
+      if (line !== "Eleazar Control Room API: " + api || stopping || late || child !== own) return;
       clearTimeout(timer);
       started = true;
       ready = true;
@@ -154,6 +313,9 @@ async function openPanel() {
   await serveUi();
   step = "iniciar o servidor local";
   await startBackend();
+  step = "preparar a bandeja";
+  const hidden = await shell.start(process.argv);
+  if (stopping || failed) return;
   step = "criar a janela";
   const browser = session.defaultSession;
   browser.setPermissionRequestHandler((_contents, permission, answer, details) => {
@@ -168,11 +330,12 @@ async function openPanel() {
     const allowed = url.origin === ui || (localApi && (!smoke ||
       (["GET", "OPTIONS"].includes(details.method) && /^\/api\/control-room\/(host\/status|snapshot|projects\/)/.test(url.pathname)))) ||
       ["blob:", "data:"].includes(url.protocol);
+    if (smoke && allowed && localApi) record.requests.push(details.method + " " + url.pathname);
     answer({ cancel: !allowed });
   });
-  window = new BrowserWindow({ width: 1440, height: 920, show: !smoke, autoHideMenuBar: true,
+  window = new BrowserWindow({ width: 1440, height: 920, show: !smoke && !hidden, autoHideMenuBar: true,
     icon: join(runtime, "icon.png"),
-    webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true } });
+    webPreferences: { preload: join(__dirname, "preload.cjs"), nodeIntegration: false, contextIsolation: true, sandbox: true } });
   window.webContents.on("will-navigate", event => event.preventDefault());
   window.webContents.on("will-redirect", event => event.preventDefault());
   // No window is ever created here: a verified HTTPS link goes to the system browser, the rest is ignored.
@@ -182,12 +345,18 @@ async function openPanel() {
     else if (smoke) record.refused.push(url);
     return { action: "deny" };
   });
-  if (!smoke) window.on("close", event => {
+  window.on("close", event => {
     if (closeAllowed || stopping) return;
     event.preventDefault();
-    confirmClose().catch(() => undefined);
+    if (shell.hideToTray()) return;
+    requestExit(preferences.get().closeToTray).catch(() => undefined);
   });
+  if (hidden) shell.watchTray();
+  // Windows is signing out or shutting down and does not wait for questions: only the orderly end of the server is asked for.
+  window.on("session-end", () => shutdown(0, false));
   window.webContents.on("will-prevent-unload", event => {
+    if (smoke) return event.preventDefault(); // a real question would wait for an answer until the time limit
+    shell.show();
     const discard = dialog.showMessageBoxSync(window, {
       type: "warning", message: "Descartar alterações não salvas e sair do Eleazar?",
       buttons: ["Continuar editando", "Descartar e sair"], defaultId: 0, cancelId: 0
@@ -200,6 +369,13 @@ async function openPanel() {
   const route = smoke ? await createSmokeProject() : "";
   step = "carregar a interface";
   await window.loadURL(ui + "/" + route);
+  if (stopping || failed) return;
+  supervisor.watch();
+  notices.sync();
+  // The computer is never kept awake. Unlocking also counts as a return, in case Windows does not report one.
+  powerMonitor.on("suspend", () => { log.write("app", "O computador foi suspenso."); supervisor.suspend(); notices.suspend(); });
+  for (const event of ["resume", "unlock-screen"]) powerMonitor.on(event, () => { supervisor.resume(); notices.resume(); });
+  resourceLog = setInterval(() => log.write("app", resources()), 3600000);
   if (smoke) {
     step = "verificar o aplicativo";
     await require("./smoke-checks.cjs").runSmokeChecks(window, ui, record);
@@ -221,11 +397,12 @@ async function createSmokeProject() {
 
 if (!app.requestSingleInstanceLock()) app.exit(smoke ? 1 : 0);
 else {
-  app.on("second-instance", () => { window?.restore(); window?.focus(); });
+  // Only the operator brings the window forward: a second start made by Windows at login changes nothing.
+  app.on("second-instance", (_event, argv) => { if (!argv.includes(loginArg)) shell.show(); });
   app.on("before-quit", event => {
     event.preventDefault();
-    if (window) window.close();
-    else shutdown();
+    if (smoke) shutdown();
+    else requestExit().catch(() => undefined);
   });
   app.whenReady().then(openPanel).catch(fail);
 }

@@ -9,7 +9,8 @@
   "scripts": {
     "build": "npm --prefix ../.. run build && npm --prefix ../control-room run build && npm run package",
     "package": "node stage.mjs && electron-builder --win nsis --x64 --publish never",
-    "smoke": "node smoke.mjs"
+    "smoke": "node smoke.mjs",
+    "verify": "node verify-installer.cjs"
   },
   "devDependencies": {
     "@resvg/resvg-js": "2.6.2",
@@ -23,7 +24,12 @@
     },
     "files": [
       "main.cjs",
+      "preload.cjs",
+      "preferences.cjs",
+      "notices.cjs",
       "security.cjs",
+      "shell.cjs",
+      "supervisor.cjs",
       "desktop-log.cjs",
       "smoke-checks.cjs"
     ],

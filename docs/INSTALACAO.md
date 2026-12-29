@@ -35,11 +35,17 @@ npm ci
 npm ci --prefix apps/control-room
 npm ci --prefix apps/desktop
 npm --prefix apps/desktop run build
+npm --prefix apps/desktop run verify  # confere o instalador, sem instalar
 npm --prefix apps/desktop run smoke   # opcional
+npm --prefix apps/desktop run smoke -- --real-tray   # opcional, com ícone real
 ```
 
 - O `build` compila o núcleo e a interface, prepara o runtime (Node.js, SQLite e interface) e gera o instalador NSIS. O empacotamento usa `--publish never`: nada é enviado para fora da máquina.
-- O `smoke` é opcional. Ele abre uma cópia temporária do aplicativo em janela oculta, cria um projeto de exemplo e verifica o editor, sem chamar modelos e sem executar o instalador. Depois, ele abre o aplicativo outra vez com a porta `4317` ocupada de propósito e confere se a falha mostra a causa e o caminho do registro. As portas `4173` e `4317` precisam estar livres no início. Se der certo, a última linha é `Eleazar OK: interface isolada, API, SQLite temporário, editor Monaco e registro de falhas.` O CI roda o mesmo teste a cada push e pull request.
+- O `smoke` é opcional. Ele abre uma cópia temporária do aplicativo em janela oculta, cria um projeto de exemplo e verifica o editor, sem chamar modelos e sem executar o instalador. Por isso, instalar, atualizar e desinstalar precisam de [conferência manual](roadmap.md#etapa-856-validação-do-pacote-e-do-instalador-validação-automatizada-concluída). Depois, ele abre o aplicativo outra vez com a porta `4317` ocupada de propósito e confere se a falha mostra a causa e o caminho do registro. As portas `4173` e `4317` precisam estar livres no início. Se der certo, a última linha é `Eleazar OK: interface isolada, API, SQLite temporário, editor Monaco e registro de falhas.` O CI roda o mesmo teste a cada push e pull request.
+
+- O `verify` lê o instalador como dados, com o 7-Zip que já vem nas dependências do empacotador ou o de `Program Files`. Ele confere a integridade, a versão, os arquivos contra `release\win-unpacked` e os módulos do aplicativo contra o código atual, e mostra o SHA256. Para comparar com um hash já divulgado, use `npm --prefix apps/desktop run verify -- --sha256 <hash>`. Ele não testa a instalação, a desinstalação nem a validade de uma assinatura. Sem um 7-Zip, falha em vez de aprovar.
+- O `smoke` também derruba o servidor temporário e confere o rascunho do chat, a reconexão da página e a pergunta ao sair com trabalho em andamento. O trabalho e as respostas são simulados.
+- Com `--real-tray`, o `smoke` cria um ícone real e temporário na bandeja. A janela aparece por instantes e pode tomar o foco: não use o computador durante o teste. O clique no ícone é enviado por código. A abertura com o Windows continua simulada.
 
 ### Arquivo gerado
 
@@ -59,6 +65,8 @@ O número no nome vem do campo `version` de `apps/desktop/package.json`.
   ```powershell
   Get-FileHash .\apps\desktop\release\Eleazar-Setup-0.1.0-x64.exe -Algorithm SHA256
   ```
+
+  O hash muda a cada build, mesmo sem mudar a versão. Calcule-o de novo sobre o arquivo que será distribuído.
 
 - Informe aos analistas a versão disponibilizada e o link para este guia.
 
@@ -127,7 +135,7 @@ Abra o **menu Iniciar** e procure **Eleazar**.
 - O aplicativo inclui Node.js, SQLite e a interface do Control Room. Você não precisa instalar o Node.js.
 - Ele usa as portas locais `4173` e `4317`, acessíveis apenas na sua máquina. Feche outros servidores do Eleazar antes de abrir o aplicativo.
 - Só uma janela do Eleazar fica aberta por vez. Abrir de novo traz a janela existente para a frente.
-- Ao fechar a janela, o servidor local e os agentes em execução também são encerrados. Se houver trabalho em andamento, o aplicativo pergunta antes: **Continuar trabalhando** ou **Interromper e fechar**. Uma tarefa interrompida pode ser retomada depois.
+- Por padrão, ao fechar a janela, o servidor local e os agentes em execução também são encerrados. Para mudar isso, veja [Bandeja e início com o Windows](#bandeja-e-início-com-o-windows-opcional). Se houver trabalho em andamento, o aplicativo pergunta antes: **Continuar trabalhando** ou **Interromper e fechar**. Uma tarefa interrompida pode ser retomada depois.
 - Links externos abrem no navegador padrão, somente endereços `https`. O aplicativo permite notificações e copiar texto; câmera, microfone, localização e leitura da área de transferência ficam bloqueados.
 
 ### Passo 5: confira os provedores e cadastre seus projetos
@@ -146,17 +154,72 @@ Na primeira abertura essa pasta começa vazia. O instalador não importa dados d
 
 > **Local não significa offline:** executar uma tarefa envia o pedido e o contexto necessário ao provedor escolhido. Não inclua senhas nem conteúdo que você não pode compartilhar.
 
+### Bandeja e início com o Windows (opcional)
+
+Em **Configurações → Sistema → Aplicativo**. A seção só existe no aplicativo desktop, e tudo começa desligado.
+
+| Opção | O que faz |
+| --- | --- |
+| **Fechar para a bandeja e continuar em segundo plano** | Fechar a janela passa a escondê-la. O servidor local, as tarefas e as **automações ativas continuam** e podem consumir cota. É um único consentimento para a bandeja e o segundo plano |
+| **Abrir com o Windows** | Inclui o Eleazar na inicialização do seu usuário |
+| **Iniciar na bandeja ao entrar no Windows** | Não abre a janela no login. Exige as duas opções anteriores |
+| **Notificações do Windows** | Avisa sobre tarefas, decisões, automações, limites de uso e indisponibilidade quando a janela não está em uso |
+
+- A bandeja, a abertura com o Windows e as notificações pedem confirmação em uma janela do próprio aplicativo. Cancelar não muda nada.
+- Clique no ícone para abrir a janela. O botão direito mostra **Abrir o Eleazar**, o estado atual, a contagem de tarefas (sem as de Áreas) e **Sair do Eleazar**, que encerra de verdade. Com trabalho em andamento, a saída sempre pede confirmação.
+- Sem um ícone confirmado pelo Windows, a janela não é escondida. Se ele sumir com a janela escondida, ela volta em cerca de um minuto.
+- Abrir o Eleazar pelo menu Iniciar com ele na bandeja traz a mesma janela de volta.
+- Ao sair do Windows ou desligar, o aplicativo não pergunta: pede o encerramento do servidor local, mas o Windows pode não esperar o fim.
+- As escolhas de bandeja e de notificações ficam em `%APPDATA%\Eleazar\desktop-preferences.json`. A abertura com o Windows fica na inicialização do próprio Windows, e também aparece no Gerenciador de Tarefas.
+
+#### Notificações do Windows
+
+- **Conteúdo:** textos fixos e contagens. Títulos, pedidos, respostas e nomes de projetos ou automações não aparecem.
+- **Clique:** abre a tela do assunto. Se houver texto digitado na tela atual, o aplicativo pergunta antes de sair dela.
+- **Sem repetição:** vários eventos do mesmo tipo viram um aviso. Com esta opção ligada, os avisos da página (**Configurações → Notificações**) não são mostrados no aplicativo; a sua escolha lá continua guardada e volta a valer se você desligar esta.
+- **Leituras:** o servidor local a cada 15 segundos e o estado dos provedores a cada 10 minutos. A segunda executa os CLIs instalados, sem enviar pedidos a modelos.
+- **Limites:** tarefas de Áreas não geram avisos. O que começa e termina entre duas leituras pode não aparecer, e o que muda com a janela em uso não é avisado depois. O consumo só é observável em provedores que informam a cota ou têm orçamento diário. O Windows pode ocultar avisos, por exemplo com **Não incomodar**.
+
+#### Se o servidor local parar
+
+- **Queda:** o aplicativo inicia outro servidor após 1, 5 e 15 segundos, no máximo três vezes em 10 minutos. A janela não é recarregada. Depois disso ele pergunta se você quer tentar de novo, manter a janela aberta ou sair.
+- **Trabalho em andamento:** é interrompido e não recomeça sozinho. Use **Retomar** na tarefa. Horários de automação já registrados não se repetem.
+- **Sem resposta:** um servidor que continua aberto, mas não responde, é apenas avisado. O aplicativo não o encerra, porque pode haver trabalho em andamento.
+- **Outros programas:** o aplicativo só controla o servidor que ele mesmo iniciou. Se outro programa ocupar a porta, a recuperação falha e avisa.
+- **Suspensão:** as verificações param e voltam com o computador. O Eleazar não impede a suspensão, e horários de automação perdidos ficam no histórico como perdidos.
+- **Diagnóstico:** **Configurações → Aplicativo** mostra o estado, os reinícios e a memória aproximada ao abrir a tela. O registro guarda a mesma linha a cada hora.
+
 ### Como atualizar
 
-1. Feche o Eleazar.
-2. Baixe o novo `Eleazar-Setup-<versão>-x64.exe` disponibilizado internamente.
-3. Execute-o como na primeira instalação, passando pelo aviso do SmartScreen se ele aparecer.
+1. Ainda na versão instalada, [crie um backup](#backup-antes-de-atualizar).
+2. Feche o Eleazar. Se a bandeja estiver ligada, use **Sair do Eleazar** no ícone.
+3. Baixe o novo `Eleazar-Setup-<versão>-x64.exe` disponibilizado internamente.
+4. Execute-o como na primeira instalação, passando pelo aviso do SmartScreen se ele aparecer.
+5. Abra o Eleazar e confira projetos, histórico e automações.
 
-O aplicativo não se atualiza sozinho. Seus dados em `%APPDATA%\Eleazar\.eleazar` ficam fora da pasta do programa. Antes de atualizar, você pode criar uma cópia em **Configurações → Sistema → Dados e backup → Criar backup local**.
+O aplicativo não se atualiza sozinho. Seus dados em `%APPDATA%\Eleazar\.eleazar` ficam fora da pasta do programa.
+
+#### Backup antes de atualizar
+
+Na primeira abertura, uma versão nova atualiza o formato do banco SQLite. A **migração 5**, por exemplo, acrescenta a opção de contexto reduzido às automações, desligada nas que já existem. Se a migração falhar, o banco fica como estava. Se der certo, não há como desfazê-la: não use uma versão anterior com os mesmos dados. Para voltar, é preciso um backup feito **antes** da primeira abertura da versão nova.
+
+1. Com o Eleazar ocioso, use **Configurações → Sistema → Dados e backup → Criar backup local**.
+2. Copie a pasta inteira do backup, criada em `%APPDATA%\Eleazar\.eleazar\backups`, para outro local privado. Ela pode conter conversas e anexos com dados sensíveis.
+
+Não copie só o `control-room.sqlite` com o aplicativo aberto: a cópia pode ficar incompleta.
+
+Quem usa o Eleazar pelo repositório pode rodar, na raiz e antes de iniciar o código novo, o comando abaixo. Ele lê o banco sem migrá-lo.
+
+```powershell
+npm run data -- backup
+npm run data -- verify "<pasta do backup>"
+```
+
+A restauração é feita pelo repositório, em uma pasta nova, sem substituir os dados atuais. O aplicativo desktop não tem um botão para isso. Veja [Dados e armazenamento](control-room.md#dados-e-armazenamento).
 
 ### Como desinstalar
 
-1. Feche o Eleazar.
+1. Desligue **Abrir com o Windows**, se estiver ligado, para não deixar uma entrada sem uso na inicialização. Depois feche o Eleazar; com a bandeja ligada, use **Sair do Eleazar** no ícone.
 2. Abra **Configurações do Windows → Aplicativos → Aplicativos instalados**.
 3. Localize **Eleazar**, clique em **⋯** e escolha **Desinstalar**.
 
@@ -189,6 +252,10 @@ A mensagem mostra a etapa, a causa, a última saída de erro do servidor local e
 O registro guarda a abertura do aplicativo, os erros do servidor local e as falhas. Ele fica só na sua máquina, em até três arquivos de cerca de 1 MB (`desktop.log`, `desktop.log.1` e `desktop.log.2`). Valores de variáveis de ambiente com nome de credencial, formatos comuns de token e o caminho da sua pasta de usuário são removidos antes da gravação. Essa limpeza não reconhece todo dado sensível: um erro pode citar nomes de projetos ou arquivos, então leia o registro antes de enviá-lo a alguém.
 
 Se a causa for uma versão mais nova do banco, instale a versão atual do Eleazar. Nos outros casos, o mais comum é que as portas `4173` e `4317` estejam ocupadas, geralmente por um `npm run control-room` ou outra instância do Eleazar, que outro Eleazar já use os mesmos dados ou que não haja permissão para gravar em `%APPDATA%\Eleazar`. Feche o outro processo e abra o Eleazar de novo. A segunda instância é recusada antes de alterar os dados, então o trabalho da primeira continua. Não é preciso apagar o arquivo `host.lock`.
+
+### Falha do icon-tool durante o build (pessoa responsável)
+
+O empacotador pode falhar de forma transitória na etapa do ícone. Rode de novo `npm --prefix apps/desktop run build` e, depois, o `verify`. Se o erro se repetir, investigue a mensagem antes de distribuir qualquer arquivo de `release`.
 
 ### Falha do better-sqlite3 durante o build (pessoa responsável)
 

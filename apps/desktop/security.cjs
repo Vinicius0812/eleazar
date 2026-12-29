@@ -16,6 +16,13 @@ function permissionAllowed(permission, requester, ui) {
   try { return new URL(requester).origin === ui; } catch { return false; }
 }
 
+/** A message of the app's own window, from its top frame, while it shows the local interface. */
+function trustedSender(event, contents, ui) {
+  const frame = event?.senderFrame;
+  if (!contents || event.sender !== contents || !frame || frame.parent) return false;
+  try { return new URL(frame.url).origin === ui; } catch { return false; }
+}
+
 /**
  * What closing the app would interrupt, from GET /host/status. A request in progress is only the interface reading
  * its own data. An answer that cannot be understood is reported as unknown, never as idle.
@@ -43,4 +50,4 @@ function safeOutput(text, env = {}, homes = []) {
     .trim().slice(-4000);
 }
 
-module.exports = { activeWork, externalUrl, permissionAllowed, safeOutput };
+module.exports = { activeWork, externalUrl, permissionAllowed, safeOutput, trustedSender };

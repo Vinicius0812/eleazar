@@ -126,6 +126,10 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, shutdown
 // Windows delivers no SIGTERM: the launcher asks by closing the IPC channel, which also closes if the launcher dies.
 process.on("disconnect", shutdown);
 if (process.connected === false) shutdown(); // it closed while this module was loading
+// The desktop app shows how much memory its server uses. The answer is only that number.
+process.on("message", (message) => {
+  if (message === "eleazar:resources" && process.connected) process.send?.({ rss: process.memoryUsage().rss }, undefined, undefined, () => undefined);
+});
 server.once("error", (error) => {
   store.close();
   lock.release();

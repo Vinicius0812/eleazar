@@ -3,7 +3,9 @@ import { AutonomySettings } from "./AutonomySettings.js";
 import { ExecutionSettings } from "./ExecutionSettings.js";
 import { PurposeSettings } from "./PurposeSettings.js";
 import type { ControlRoomClient, ExecutionLimits, Project, ProviderStatus } from "../services/contracts.js";
-import { Activity, ShieldCheck, Bell, BellOff, BookOpen, Bot, Database, Gauge, Keyboard, Monitor, Moon, PlugZap, SlidersHorizontal, Sun } from "lucide-react";
+import { DesktopSettings } from "./DesktopSettings.js";
+import { desktopBridge } from "../services/desktop.js";
+import { Activity, AppWindow, ShieldCheck, Bell, BellOff, BookOpen, Bot, Database, Gauge, Keyboard, Monitor, Moon, PlugZap, SlidersHorizontal, Sun } from "lucide-react";
 import { InterfaceQuestionnaire, type InterfacePreference } from "./InterfaceProfile.js";
 import { Select } from "./Select.js";
 import { startupOptions, type StartupPage } from "../services/startup.js";
@@ -25,14 +27,17 @@ const settingsGroups = [
     { id: "execution", label: "Modo e raciocínio", href: "#/settings/execution", icon: SlidersHorizontal },
     { id: "limits", label: "Limites de execução", href: "#/settings/limits", icon: Gauge }] },
   { label: "Sistema", entries: [
+    { id: "app", label: "Aplicativo", href: "#/settings/app", icon: AppWindow },
     { id: "diagnostics", label: "Diagnóstico", href: "#/settings/diagnostics", icon: Activity },
     { id: "data", label: "Dados e backup", href: "#/settings/data", icon: Database },
   ] },
 ] as const;
 const settingsEntries = settingsGroups.flatMap(({ entries }) => [...entries]);
 export type SettingsSection = (typeof settingsEntries)[number]["id"];
+/** "Aplicativo" belongs to the desktop shell and does not exist in the browser. */
+const offered = (id: SettingsSection) => id !== "app" || desktopBridge() !== undefined;
 export function settingsSection(hash: string) {
-  return settingsEntries.find(({ href }) => href === hash) ?? settingsGroups[0].entries[0];
+  return settingsEntries.find(({ id, href }) => href === hash && offered(id)) ?? settingsGroups[0].entries[0];
 }
 
 export function SettingsNavigation({ current, children }: { current: SettingsSection; children: ReactNode }) {
@@ -40,7 +45,7 @@ export function SettingsNavigation({ current, children }: { current: SettingsSec
     <nav className="settings-nav" aria-label="Seções de configurações">
       {settingsGroups.map(({ label, entries }) => <div className="settings-group" role="group" aria-label={label} key={label}>
         <strong>{label}</strong>
-        {entries.map(({ id, href, label, icon: Icon }) => <a key={id} href={href} aria-current={id === current ? "page" : undefined}>
+        {entries.map(({ id, href, label, icon: Icon }) => offered(id) && <a key={id} href={href} aria-current={id === current ? "page" : undefined}>
           <Icon size={17} aria-hidden="true" /> <span>{label}</span>
         </a>)}
       </div>)}
@@ -65,7 +70,9 @@ export function SettingsPage({ current, client, projects, providers, notificatio
   onInterfacePreference(value: InterfacePreference): void;
   diagnostics?: ReactNode;
 }) {
+  const desktop = desktopBridge();
   switch (current) {
+    case "app": return desktop ? <DesktopSettings bridge={desktop} /> : null;
     case "autonomy": return <AutonomySettings client={client} projects={projects} providers={providers} />;
     case "execution": return <ExecutionSettings client={client} projects={projects} />;
     case "ai": return <PurposeSettings client={client} projects={projects} providers={providers} />;
@@ -75,6 +82,7 @@ export function SettingsPage({ current, client, projects, providers, notificatio
     case "notifications": return <section className="settings-interface" aria-label="Notificações">
           <h2>Notificações</h2>
           <p>Receba avisos quando uma rodada terminar ou houver uma decisão pendente.</p>
+          {desktop && <p>As notificações do Windows ficam em <a href="#/settings/app">Aplicativo</a>. Com elas ligadas, os avisos desta página não são repetidos.</p>}
           <button type="button" className="theme-toggle" aria-pressed={notificationsOn} onClick={onToggleNotifications} aria-label={notificationsOn ? "Desativar notificações" : "Ativar notificações"}>
             {notificationsOn ? <Bell size={17} aria-hidden="true" /> : <BellOff size={17} aria-hidden="true" />}
             <span>{notificationsOn ? "Notificações ativas" : "Notificações do navegador"}</span>

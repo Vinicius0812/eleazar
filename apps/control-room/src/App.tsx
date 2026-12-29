@@ -97,7 +97,8 @@ import { pinnedFirst, placeTask } from "./services/board.js";
 import { needsYou } from "./services/inbox.js";
 import { NeedsYouInbox } from "./components/NeedsYouInbox.js";
 import { resolveShortcut, shortcutList, type ShortcutAction } from "./services/shortcuts.js";
-import { notificationSupport, notificationsBetween, showNotifications } from "./services/notifications.js";
+import { announce, notificationSupport, notificationsBetween } from "./services/notifications.js";
+import { desktopBridge, followDesktop } from "./services/desktop.js";
 import { isStartupPage, lastChatHash, lastChatKey, startupPageKey, type StartupPage } from "./services/startup.js";
 import markUrl from "./assets/icons/eleazar-mark.svg";
 import maestroUrl from "./assets/icons/eleazar-maestro.svg";
@@ -449,8 +450,12 @@ export function App({ client }: { client: ControlRoomClient }) {
     previousFacts.current = data;
     // Only while the operator is elsewhere: on screen, the page itself already shows the change.
     if (!notificationsOn || (document.visibilityState === "visible" && document.hasFocus())) return;
-    showNotifications(notificationsBetween(previous, data));
+    void announce(notificationsBetween(previous, data), desktopBridge());
   }, [data, notificationsOn]);
+  // After a recovery the page reconnects to the new server in place, so nothing being written is lost.
+  const reconnect = useRef(host.recheck);
+  reconnect.current = host.recheck;
+  useEffect(() => followDesktop(desktopBridge(), () => reconnect.current?.()), []);
   function open(next: DialogState) {
     focusTrigger.current = document.activeElement as HTMLElement | null;
     setFormError("");
