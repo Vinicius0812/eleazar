@@ -1,9 +1,11 @@
 /**
- * Visual validation of `#/consumption` on Windows, in Edge or Chrome (headless) and in the local Electron: light and dark,
- * wide and narrow. Everything is synthetic and temporary: database, browser profiles and build of the interface. The
- * local server only answers GET, and names other than 127.0.0.1 do not resolve. Captures go to a folder ignored by Git.
+ * Visual validation of `#/consumption`, or of the routing simulator, on Windows, in Edge or Chrome (headless) and in the
+ * local Electron: light and dark, wide and narrow. Everything is synthetic and temporary: database, browser profiles and
+ * build of the interface. The local server only answers GET and the simulation, which changes nothing, and names other than
+ * 127.0.0.1 do not resolve. Captures go to a folder ignored by Git.
  *
  *   npm run validate:consumption-ui -- [--browser auto|edge|chrome] [--skip-browser] [--skip-electron] [--json]
+ *   npm run validate:routing-ui -- [the same options]
  */
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
@@ -26,10 +28,12 @@ import { SqliteControlRoomStore } from "../src/persistence/sqlite-control-room-s
 import { checkCenter } from "./consumption-center-check.js";
 import { configureConsumptionCenter, seedConsumptionCenter } from "./consumption-center-data.js";
 import { findBrowser, openBrowser, openElectron, type BrowserChoice, type Engine } from "./consumption-ui-engines.js";
+import { prepareRouting, routingReady, runSimulator, simulatorProblems, type SimulatorReading } from "./routing-ui-check.js";
 
-const { values } = parseArgs({ options: { browser: { type: "string", default: "auto" }, "skip-browser": { type: "boolean", default: false }, "skip-electron": { type: "boolean", default: false },
+const { values } = parseArgs({ options: { page: { type: "string", default: "consumption" }, browser: { type: "string", default: "auto" }, "skip-browser": { type: "boolean", default: false }, "skip-electron": { type: "boolean", default: false },
   json: { type: "boolean", default: false } } });
 if (process.platform !== "win32") throw new Error("Esta validação foi feita para o Windows.");
+if (!["consumption", "routing"].includes(values.page)) throw new Error("--page aceita consumption ou routing.");
 if (!["auto", "edge", "chrome"].includes(values.browser)) throw new Error("--browser aceita auto, edge ou chrome.");
 if (values["skip-browser"] && values["skip-electron"]) throw new Error("Não sobrou nada para validar.");
 
@@ -59,7 +63,7 @@ async function serve(directory: string, api: Server): Promise<{ server: Server; 
   }
   const server = createServer((request, response) => {
     const path = (request.url ?? "/").split("?")[0]!;
-    if (request.method !== "GET") { response.writeHead(405).end(); return; }
+    if (request.method !== "GET" && !(request.method === "POST" && path === "/api/control-room/routing/simulation")) { response.writeHead(405).end(); return; }
     if (path.startsWith("/api/")) { api.emit("request", request, response); return; }
     const file = files.get(path === "/" ? "/index.html" : path);
     if (!file) { response.writeHead(404).end(); return; }
@@ -92,9 +96,16 @@ interface PageReading {
   tables: Array<{ name: string; contained: boolean }>;
   contrast: Array<{ name: string; ratio: number }>;
 }
+/** Where each page keeps its sections, and one element of each kind of text for the contrast. */
+interface PageView { root: string; sections: string; contrast: ReadonlyArray<readonly [name: string, selector: string]> }
+const consumptionView: PageView = { root: ".consumption-page", sections: ".consumption-page", contrast: [["total", ".consumption-figure"], ["texto auxiliar", ".orchestration-meta"], ["cartão", ".usage-total small"],
+  ["tabela", '[aria-label="Consumo por projeto"] tbody td'], ["exportar", '[aria-label="Exportação do consumo"] button']] };
+const routingView: PageView = { root: ".orchestration-page", sections: ".orchestration-page > .usage-history", contrast: [["escolha", '[aria-label="Resultado da simulação"] p strong'], ["texto auxiliar", ".orchestration-meta"],
+  ["provedor", ".routing-assumption legend"], ["campo", '[aria-label="Cota usada de Codex, em %"]'], ["tabela", ".routing-comparison tbody td"], ["motivo", ".routing-comparison tbody small"],
+  ["simular", 'form[aria-label="Simulador de roteamento"] button.primary']] };
 // Plain text, because functions compiled by tsx carry helpers that do not exist in the page.
-const readPage = String.raw`(() => {
-  const page = document.querySelector(".consumption-page");
+const readPage = ({ root, sections, contrast }: PageView) => String.raw`(() => {
+  const page = document.querySelector(${JSON.stringify(root)});
   const text = (element) => element ? element.textContent.trim() : "";
   const all = (selector) => [...page.querySelectorAll(selector)];
   const canvas = document.createElement("canvas");
@@ -110,10 +121,9 @@ const readPage = String.raw`(() => {
     alerts: all('[role="alert"]').map(text), figure: text(page.querySelector(".consumption-figure")),
     composition: all('[aria-labelledby="consumption-composition"] li strong').map(text), bars: all(".consumption-bars button").length,
     rows: all('[aria-label="Consumo por projeto"] tbody tr').map((row) => [...row.children].map(text)),
-    sections: [...page.children].filter((item) => item.getBoundingClientRect().height > 0).map((item) => ({ name: item.getAttribute("aria-labelledby") || item.getAttribute("aria-label") || item.className || item.tagName, ...box(item) })),
-    tables: all(".consumption-table").map((item) => ({ name: item.getAttribute("aria-label") || "tabela", contained: item.scrollWidth <= item.clientWidth + 1 || ["auto", "scroll"].includes(getComputedStyle(item).overflowX) })),
-    contrast: [contrast("total", page.querySelector(".consumption-figure")), contrast("texto auxiliar", page.querySelector(".orchestration-meta")), contrast("cartão", page.querySelector(".usage-total small")),
-      contrast("tabela", page.querySelector('[aria-label="Consumo por projeto"] tbody td')), contrast("exportar", page.querySelector('[aria-label="Exportação do consumo"] button'))]
+    sections: [...document.querySelector(${JSON.stringify(sections)}).children].filter((item) => item.getBoundingClientRect().height > 0).map((item) => ({ name: item.getAttribute("aria-labelledby") || item.getAttribute("aria-label") || item.className || item.tagName, ...box(item) })),
+    tables: all(".consumption-table, .routing-table").map((item) => ({ name: item.getAttribute("aria-label") || "tabela", contained: item.scrollWidth <= item.clientWidth + 1 || ["auto", "scroll"].includes(getComputedStyle(item).overflowX) })),
+    contrast: ${JSON.stringify(contrast)}.map(([name, selector]) => contrast(name, page.querySelector(selector)))
   };
 })()`;
 /** Uses the real buttons, but keeps the file in memory instead of downloading it. */
@@ -145,7 +155,7 @@ function expectedRows({ group }: ConsumptionCenter): string[][] {
     ...(group.rest ? [[`Demais (${number(group.count - group.items.length)})`, ...cells(group.rest), "—"]] : [])];
 }
 
-interface Expected { hash: string; center: ConsumptionCenter; exported: ConsumptionExport }
+interface Expected { hash: string; consumption?: { center: ConsumptionCenter; exported: ConsumptionExport }; routing?: Awaited<ReturnType<typeof prepareRouting>> }
 async function capture(engine: Engine, path: string, width: number): Promise<string> {
   const { data } = await engine.send<{ data: string }>("Page.captureScreenshot", { format: "png" });
   const image = Buffer.from(data, "base64");
@@ -154,7 +164,7 @@ async function capture(engine: Engine, path: string, width: number): Promise<str
   return image.readUInt32BE(16) !== width ? `largura ${image.readUInt32BE(16)}` : image.byteLength < 10_000 ? `só ${image.byteLength} bytes` : "";
 }
 
-async function validate(engine: Engine, origin: string, output: string, { hash, center, exported }: Expected): Promise<void> {
+async function validate(engine: Engine, origin: string, output: string, { hash, consumption, routing }: Expected): Promise<void> {
   const [exceptions, external]: [string[], string[]] = [[], []];
   engine.on((method, params) => {
     if (method === "Runtime.exceptionThrown") {
@@ -183,9 +193,16 @@ async function validate(engine: Engine, origin: string, output: string, { hash, 
       // Another address each time: with only another hash, the page would not load again.
       await engine.send("Page.navigate", { url: `${origin}/?v=${variant}${hash}` });
       await waitFor(engine, `(async () => { await document.fonts.ready; const page = document.querySelector(".consumption-page");
-        return location.search === "?v=${variant}" && Boolean(page?.querySelector("#consumption-groups") && page.querySelector("table")) && !page.textContent.includes("Consultando"); })()`, variant);
+        return location.search === "?v=${variant}" && ${routing ? routingReady : `Boolean(page?.querySelector("#consumption-groups") && page.querySelector("table")) && !page.textContent.includes("Consultando")`}; })()`, variant);
+      if (routing) {
+        const problems = simulatorProblems(await evaluate<SimulatorReading>(engine, runSimulator), routing.expected);
+        check("escolha simulada", problems.choice);
+        check("comparativo", problems.rows);
+        check("motivos", problems.reasons);
+        check("sem gravação nem execução", routing.traces());
+      }
       await delay(300);
-      const page = await evaluate<PageReading>(engine, readPage);
+      const page = await evaluate<PageReading>(engine, readPage(routing ? routingView : consumptionView));
 
       check("tema", page.theme === theme ? "" : `tema ${page.theme}`);
       check("sem alerta na página", page.alerts);
@@ -195,16 +212,20 @@ async function validate(engine: Engine, origin: string, output: string, { hash, 
       check("tabelas com rolagem própria", page.tables.filter(({ contained }) => !contained).map(({ name }) => name));
       check("contraste de 4,5", page.contrast.filter(({ ratio }) => ratio < 4.5).map(({ name, ratio }) => `${name} ${ratio.toFixed(2)}`));
 
-      const { totals, timeline } = center;
-      const figure = `${totals.withoutTotal ? "Mínimo de " : ""}${number(totals.tokens.total.total ?? 0)} tokens`;
-      check("total do período", page.figure === figure ? "" : `"${page.figure}" em vez de "${figure}"`);
-      check("composição", isDeepStrictEqual(page.composition, consumptionTokenFields.map((field) => tokens(totals.tokens[field].total))) ? "" : page.composition.join(" | "));
-      check("barras do gráfico", page.bars === timeline.buckets.length ? "" : `${page.bars} em vez de ${timeline.buckets.length}`);
-      const rows = expectedRows(center);
-      check("tabela de grupos", page.rows.length === rows.length ? rows.flatMap((row, index) => isDeepStrictEqual(page.rows[index], row) ? [] : [`linha ${index + 1}: ${page.rows[index]!.join(" | ")}`])
-        : `${page.rows.length} linhas em vez de ${rows.length}`);
+      if (consumption) {
+        const { center } = consumption;
+        const { totals, timeline } = center;
+        const figure = `${totals.withoutTotal ? "Mínimo de " : ""}${number(totals.tokens.total.total ?? 0)} tokens`;
+        check("total do período", page.figure === figure ? "" : `"${page.figure}" em vez de "${figure}"`);
+        check("composição", isDeepStrictEqual(page.composition, consumptionTokenFields.map((field) => tokens(totals.tokens[field].total))) ? "" : page.composition.join(" | "));
+        check("barras do gráfico", page.bars === timeline.buckets.length ? "" : `${page.bars} em vez de ${timeline.buckets.length}`);
+        const rows = expectedRows(center);
+        check("tabela de grupos", page.rows.length === rows.length ? rows.flatMap((row, index) => isDeepStrictEqual(page.rows[index], row) ? [] : [`linha ${index + 1}: ${page.rows[index]!.join(" | ")}`])
+          : `${page.rows.length} linhas em vez de ${rows.length}`);
+      }
 
-      if (first) {
+      if (consumption && first) {
+        const { exported } = consumption;
         const [csv, json] = await evaluate<Array<{ name: string; text: string }>>(engine, readExports);
         check("CSV pelo botão", [/^eleazar-consumo-[\d-]{10}\.csv$/.test(csv!.name) ? "" : csv!.name, csv!.text === consumptionCsv(exported) ? "" : "conteúdo diferente"]);
         const { exportedAt: _own, ...data } = JSON.parse(json!.text) as ConsumptionExport;
@@ -228,10 +249,11 @@ async function validate(engine: Engine, origin: string, output: string, { hash, 
 
 const day = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 const temp = await mkdtemp(join(await realpath(tmpdir()), "eleazar-consumo-ui-"));
-const output = join(root, "docs/telas/auditoria", `consumo-${new Date().toISOString().replace(/[:.]/g, "-")}`);
+const output = join(root, "docs/telas/auditoria", `${values.page === "routing" ? "roteamento" : "consumo"}-${new Date().toISOString().replace(/[:.]/g, "-")}`);
 const engines: Record<string, string> = {};
 let store: SqliteControlRoomStore | undefined;
 let server: Server | undefined;
+let db: Database.Database | undefined;
 try {
   await mkdir(output, { recursive: true });
   await mkdir(join(temp, "env"));
@@ -244,18 +266,22 @@ try {
   const ago = (days: number) => day(new Date(now.getFullYear(), now.getMonth(), now.getDate() - days));
   // Closed days, so that the numbers do not change while the validation runs.
   const filter: CenterFilter = { period: "custom", from: ago(29), to: ago(1), groupBy: "projectId" };
-  const db = new Database(path);
+  db = new Database(path);
   let expected: Expected;
-  try {
+  if (values.page === "routing") {
+    const routing = await prepareRouting(db, store, now);
+    expected = { hash: routing.hash, routing };
+  } else {
     seedConsumptionCenter(db, { calls: 6_000, days: 90 }, now);
     configureConsumptionCenter(store, now);
     const [center, exported] = [consumptionCenter(store, filter, now), consumptionExport(store, filter, now)];
     const wrong = checkCenter(db, filter, center, exported);
     checks.push({ engine: "sqlite", variant: "dados", name: "indicadores conferidos com SQL", ok: !wrong.length, ...(wrong.length ? { detail: wrong.join(", ") } : {}) });
-    expected = { hash: `#/consumption?${new URLSearchParams(filter as Record<string, string>)}`, center, exported };
-  } finally { db.close(); }
+    expected = { hash: `#/consumption?${new URLSearchParams(filter as Record<string, string>)}`, consumption: { center, exported } };
+  }
 
-  const running = await serve(join(temp, "ui"), createControlRoomApi({ service: createLocalControlRoomService(store) }));
+  const running = await serve(join(temp, "ui"), createControlRoomApi(expected.routing ? { service: expected.routing.service, executor: expected.routing.executor }
+    : { service: createLocalControlRoomService(store) }));
   server = running.server;
   const targets: Array<[string, (profile: string) => Promise<Engine>]> = [
     ...(values["skip-browser"] ? [] : [["navegador", (profile: string) => openBrowser(findBrowser(values.browser as BrowserChoice), profile)] as [string, (profile: string) => Promise<Engine>]]),
@@ -278,6 +304,7 @@ try {
 } finally {
   server?.close();
   server?.closeAllConnections();
+  db?.close();
   store?.close();
   // The browser may take a moment to release its profile.
   await rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }).catch(() => console.error(`Apague a pasta temporária: ${temp}`));

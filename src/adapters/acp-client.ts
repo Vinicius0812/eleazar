@@ -212,6 +212,8 @@ export class AcpClient {
         try {
           const blocks: acp.ContentBlock[] = [{ type: "text", text: request.prompt }];
           for (const item of request.images ?? []) blocks.push({ type: "image", mimeType: item.mimeType, data: item.data });
+          // Before the call: from here on the agent may have the prompt, even if sending it fails.
+          turn.prompted = true;
           const sent = agent.request(acp.methods.agent.session.prompt, {
             sessionId, prompt: blocks
           });
@@ -266,6 +268,8 @@ export class AcpClient {
         ...(result.stopReason === "end_turn" ? {} : { error: `Turno ACP encerrado: ${result.stopReason}` }) };
     } catch (error) {
       return { provider: this.provider, status: "error", response: response.text, durationMs: Date.now() - startedAt,
+        // A warning here means that the process may still be alive.
+        ...(!turn.prompted && !warnings.length && !request.signal?.aborted ? { notStarted: true as const } : {}),
         ...(sessionId ? { sessionId } : {}), ...(turn.usage ? { usage: turn.usage } : {}), ...(warnings.length ? { warnings } : {}), error: error instanceof Error ? error.message : String(error) };
     }
   }
@@ -556,6 +560,8 @@ export class ResponseText {
  */
 interface TurnState {
   active: boolean;
+  /** The prompt was handed to the connection. It never goes back. */
+  prompted?: true;
   /** Tool of each call the host granted, by call id. */
   approved: Map<string, string | null>;
   /** Settles, without failing, when the agent answers the prompt or can no longer do it. Absent before the prompt. */

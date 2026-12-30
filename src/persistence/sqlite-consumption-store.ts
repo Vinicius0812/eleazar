@@ -1,6 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
 
 import type Database from "better-sqlite3";
+import { BudgetReservations, type BudgetTurn } from "../core/budget-admission.js";
+import { estimateFigure, minEstimateSamples } from "../core/routing-estimate.js";
 
 import {
   consumptionTokens, hasTokens, mergeConsumption, type ConsumptionLinks, type ConsumptionRecord, type ConsumptionSink, type ConsumptionTokenField
@@ -37,6 +39,12 @@ const tokenColumns: Readonly<Record<ConsumptionTokenField, string>> = {
 const tokenEntries = Object.entries(tokenColumns) as Array<[ConsumptionTokenField, string]>;
 const columns = ["id", "origin", "source", "provider", "channel", "model", "project_id", "area_id", ...linkEntries.map(([, column]) => column),
   "state", "at", "started_at", "finished_at", "duration_ms", ...tokenEntries.map(([, column]) => column), "coverage"];
+
+interface BudgetReading {
+  revision: string;
+  rows?: BudgetUsageRow[];
+  estimates: Map<string, number | null>;
+}
 const upsert = `INSERT INTO consumption_records (${columns.join(", ")}) VALUES (${columns.map((column) => `@${column}`).join(", ")})
   ON CONFLICT(id) DO UPDATE SET ${columns.slice(1).map((column) => `${column} = excluded.${column}`).join(", ")}`;
 
@@ -45,6 +53,8 @@ const upsert = `INSERT INTO consumption_records (${columns.join(", ")}) VALUES (
  * so the record and the result it describes are stored together or not at all.
  */
 export class SqliteConsumptionStore implements ConsumptionSink {
+  #reading?: BudgetReading;
+  readonly #reservations = new BudgetReservations();
   readonly #db: Database.Database;
   constructor(db: Database.Database) { this.#db = db; }
 
@@ -88,6 +98,11 @@ export class SqliteConsumptionStore implements ConsumptionSink {
       }
       return result;
     }).immediate();
+  }
+
+  /** Drops the record of a call that changed provider before being sent. One with any figure stays. */
+  forgetUnused(id: string): void {
+    this.#db.prepare(`DELETE FROM consumption_records WHERE id = ? AND ${tokenEntries.map(([, column]) => `${column} IS NULL`).join(" AND ")}`).run(id);
   }
 
   /** Figures that arrived after the call was closed. False when there is no such call or it already has figures. */
@@ -189,17 +204,51 @@ export class SqliteConsumptionStore implements ConsumptionSink {
     }));
   }
 
+  // Never reuse an uncommitted snapshot (including one that may roll back). total_changes tracks this
+  // connection, data_version tracks other connections such as the CLI. Leases and decisions are always live.
+  #budgetReading(now: Date): BudgetReading {
+    if (this.#db.inTransaction) return { revision: "", estimates: new Map() };
+    const stamp = this.#db.prepare("SELECT total_changes(), data_version FROM pragma_data_version").raw().get();
+    const revision = JSON.stringify([stamp, ...budgetPeriods.map((period) => budgetPeriodBounds(period, now).since)]);
+    if (this.#reading?.revision !== revision) this.#reading = { revision, estimates: new Map() };
+    return this.#reading;
+  }
+
   /** Current state of every budget, whatever the stage. */
   budgetStatuses(now = new Date(), { budget } = this.settings()): BudgetStatus[] {
     // The daily budget of the provider card keeps its place and its value.
     const cards = (this.#db.prepare("SELECT provider_id, daily_token_budget FROM provider_settings WHERE daily_token_budget > 0 ORDER BY provider_id").all() as Row[])
       .map((row) => ({ provider: stringValue(row, "provider_id"), limit: Number(row.daily_token_budget) }));
-    return budget.rules.length || cards.length ? evaluateBudgets(budget, cards, this.usageRows(now, true), now) : [];
+    if (!budget.rules.length && !cards.length) return [];
+    const reading = this.#budgetReading(now);
+    reading.rows ??= this.usageRows(now, true);
+    return evaluateBudgets(budget, cards, reading.rows, now);
   }
 
   view(now = new Date()): ConsumptionView {
     const settings = this.settings();
-    return { ...settings, budgets: settings.stage === "legacy" ? [] : this.budgetStatuses(now, settings) };
+    return this.#reservations.describe({ ...settings, budgets: settings.stage === "legacy" ? [] : this.budgetStatuses(now, settings) });
+  }
+
+  admit(turns: readonly BudgetTurn[], reserve: boolean) {
+    if (reserve && turns.length !== 1) throw new Error("Reserve um turno por vez.");
+    const now = new Date();
+    let cache: BudgetReading["estimates"] | undefined;
+    return this.#reservations.admit(this.view(now), turns, (turn) => {
+      if (!turn.model) return null;
+      cache ??= this.#budgetReading(now).estimates;
+      const args = [turn.origin, turn.provider, turn.model, turn.projectId, turn.automationId ?? null];
+      const key = JSON.stringify(args);
+      if (!cache.has(key)) {
+        const totals = this.#db.prepare(`SELECT total_tokens FROM consumption_records
+          WHERE origin = ? AND provider = ? AND model = ? AND project_id IS ? AND automation_id IS ?
+            AND state = 'completed' AND total_tokens IS NOT NULL AND source = 'primary'
+          ORDER BY COALESCE(finished_at, at) DESC, id DESC LIMIT 100`).pluck().all(...args) as number[];
+        if (cache.size >= 128) cache.clear();
+        cache.set(key, estimateFigure(totals, minEstimateSamples).range?.high ?? null);
+      }
+      return cache.get(key) ?? null;
+    }, reserve);
   }
 
   /** Why a local budget refuses the call, or null. Only the "budget" stage blocks. */

@@ -174,6 +174,15 @@ describe("Claude ACP stdio", () => {
     expect(await client().run({ cwd: process.cwd(), prompt: "Edit" })).toMatchObject({ status: "success", response: "Claude partial denied" });
     expect(await client().run({ cwd: process.cwd(), prompt: "Edit", model: "invented" })).toMatchObject({ status: "error", error: expect.stringContaining("nao anunciado") });
   });
+  it("proves that nothing was sent only when the turn failed before the prompt", async () => {
+    expect(await client().run({ cwd: process.cwd(), prompt: "Edit", model: "invented" })).toMatchObject({ status: "error", notStarted: true });
+    const missing = new ClaudeAcpClient({ entryPath: entryPath, resolveRuntime: async () => { throw new Error("CLI ausente"); } });
+    expect(await missing.run({ cwd: process.cwd(), prompt: "Edit" })).toMatchObject({ status: "error", notStarted: true });
+    const exited = await client().run({ cwd: process.cwd(), prompt: "EXIT" });
+    expect(exited.status).toBe("error");
+    expect(exited).not.toHaveProperty("notStarted");
+    expect(await client().run({ cwd: process.cwd(), prompt: "Edit", model: "invented", signal: AbortSignal.abort() })).not.toHaveProperty("notStarted");
+  });
   it("fails closed for an edit outside authorized roots", async () => {
     const onPermission = vi.fn(async () => "allow");
     expect(await client().run({ cwd: process.cwd(), prompt: "OUTSIDE", onPermission })).toMatchObject({ status: "success", response: "Claude partial denied" });

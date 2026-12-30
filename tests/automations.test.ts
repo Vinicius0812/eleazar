@@ -277,6 +277,19 @@ describe("proteções", () => {
     expect(f.runs(id)[0]).toMatchObject({ status: "completed", provider: "codex", quota: { provider: "codex", verified: true } });
   });
 
+  it("no Automático, passa a outro provedor admitido quando o primeiro não chegou a iniciar", async () => {
+    const f = await fixture();
+    f.automations.start(0);
+    const { id } = f.active({ provider: "auto" });
+    f.run.mockImplementationOnce(async (provider) => ({ provider, status: "error", response: "", durationMs: 1, error: "Falta autenticação.", notStarted: true }));
+    await f.tickAt("2026-03-10T09:00:00.000Z");
+    expect(f.run).toHaveBeenCalledTimes(2);
+    const [first, second] = f.run.mock.calls;
+    expect(second![0]).not.toBe(first![0]);
+    expect(second![1]).toMatchObject({ restricted: true, prompt: first![1].prompt });
+    expect(f.runs(id)[0]).toMatchObject({ status: "completed", provider: second![0], reasonCode: null });
+  });
+
   it("confere a cota de novo depois da fila", async () => {
     const f = await fixture();
     f.automations.start(0);

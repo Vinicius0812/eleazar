@@ -452,7 +452,14 @@ npm run control-room
 
 - `POST /providers/:id/settings` também aceita `dailyTokenBudget` (inteiro positivo ou `null`), salvo em `provider_settings.daily_token_budget`.
 - `usage.quota` em `GET /providers/status` traz `{ usedPercent, source, dailyTokenBudget, todayTokens, state }`: o limite da conta quando o provedor o informa (Codex), ou os tokens das execuções encerradas hoje contra o orçamento, valendo o mais apertado. Com as [leituras unificadas](contrato-consumo.md#leituras-unificadas-e-orçamentos) ativas, `usage` também traz `local` e `credits` e, no estágio `budget`, `budgets`; o orçamento passa a incluir o chat e a bloquear qualquer novo envio no percentual configurado, 90% por padrão.
-- O roteador lê a cota sem abrir processos: a partir de 80% o provedor perde 40 pontos e, com 100%, o Automático deixa de escolhê-lo. A escolha explícita também é bloqueada com a cota esgotada: o pedido é recusado com o motivo, sem trocar de provedor. A cota é conferida de novo ao sair da fila e antes de chamar o agente; se tiver acabado, a execução falha com a mesma mensagem. Aguarde a renovação ou revise o orçamento diário. Entre 80% e 99%, a escolha explícita continua valendo.
+- Só o Codex informa a conta. Vale a janela geral mais apertada, principal ou secundária; limites de um modelo específico não bloqueiam os outros. Antes de escolher, o host relê a conta, no máximo uma vez por minuto e sem prompt, se a leitura tiver 10 minutos, estiver esgotada ou passar da renovação.
+- Uma cota esgotada continua esgotada até a hora de renovar. Depois disso, o Automático só volta ao provedor quando uma nova leitura confirma o saldo; a escolha explícita pode tentar. Créditos extras nunca entram na conta.
+- Sem nenhum provedor apto por causa de cota ou orçamento, o Automático fica suspenso: a resposta explica cada bloqueio, nada é enviado e a tarefa permanece na fila, sem retomada automática. Uma automação nessa situação é ignorada (`skipped`) e não conta como falha.
+- O roteador consulta o sinal guardado: a partir de 80% o provedor perde 40 pontos e, com 100%, o Automático deixa de escolhê-lo. A escolha explícita também é bloqueada com a cota esgotada: o pedido é recusado com o motivo, sem trocar de provedor. A cota é conferida de novo ao sair da fila e antes de chamar o agente; se tiver acabado, a execução falha com a mesma mensagem, ou passa a outro provedor quando a escolha foi do [Automático](#inteligência-de-roteamento). Aguarde a renovação ou revise o orçamento diário. Entre 80% e 99%, a escolha explícita continua valendo.
+
+### Reservas de consumo
+
+Em **Orquestração → Orçamentos**, confira as chamadas em andamento e os tokens estimados em cada limite. Se faltar histórico, o painel indica quando novos envios simultâneos precisam aguardar. A aprovação de um plano confere o custo previsto em tokens, incluindo revisões e consolidação. Cada turno volta a conferir o saldo disponível. Uma automação sem margem registra o motivo no histórico. Veja [como funcionam as reservas](contrato-consumo.md#reservas-por-turno).
 
 ### Inteligência de roteamento
 
@@ -469,26 +476,62 @@ Como a nota é calculada, de 0 a 100:
 
 | Critério | Peso inicial | Medida |
 |---|---|---|
-| Sucesso | 30 | Execuções concluídas sobre concluídas e falhas |
-| Qualidade | 25 | Suas avaliações: excelente 100%, boa 75%, regular 50%, ruim 25%, retrabalho 0% |
-| Consumo | 20 | Mediana dos tokens informados nas concluídas; o menor recebe a maior nota |
-| Duração | 15 | Mediana das concluídas, sem as que pediram permissão a você |
-| Disponibilidade | 10 | O menor entre a folga da cota e as vagas livres do provedor |
+| Sucesso | 25 | Execuções concluídas sobre concluídas e falhas |
+| Qualidade | 15 | Suas avaliações: excelente 100%, boa 75%, regular 50%, ruim 25%, retrabalho 0% |
+| Consumo | 10 | Mediana dos tokens informados nas concluídas; o menor recebe a maior nota |
+| Duração | 10 | Mediana das concluídas, sem as que pediram permissão a você |
+| Disponibilidade | 10 | O menor entre a folga da cota e as vagas livres do provedor. Com cota desconhecida ao lado de uma conhecida, vale a metade das vagas livres |
+| Custo | 10 | Mediana das concluídas, pelos [preços informados](#custos-eficiência-e-previsões); o menor recebe a maior nota |
+| Renovação da cota | 5 | Tempo até renovar, ponderado pelo uso da cota; 7 dias ou mais é o pior caso |
+| Afinidade | 5 | A que o provedor declara para a finalidade, de 0 a 100 |
+| Retrabalho | 10 | Execuções repetidas depois na mesma tarefa, inclusive continuações, ou avaliadas como retrabalho |
 
-- Sucesso e qualidade são puxados para o meio quando a amostra é pequena. Um participante sem dado em um critério recebe 50 pontos nele; se ninguém tiver o dado, o critério sai e os outros assumem o peso.
-- O orçamento diário é projetado com os tokens de hoje, as execuções em andamento ou na fila e a próxima. A partir de 80% de cota, a nota perde 40 pontos.
+- Só entram custos completos. Moedas e formas de cobrança diferentes não são convertidas: nesse caso, o critério sai da conta.
+- Sucesso, qualidade e retrabalho são puxados para o meio quando a amostra é pequena. Um participante sem dado em um critério recebe 50 pontos nele; se ninguém tiver o dado, o critério sai e os outros assumem o peso.
+- Os orçamentos que valem para a tarefa são projetados com o que já foi gasto, as execuções em andamento ou na fila e a próxima; conta o mais apertado. A partir de 80% de cota, a nota perde 40 pontos.
+- Se as execuções em andamento ou na fila do provedor já devem levar um orçamento ao bloqueio, o Automático passa ao próximo provedor apto, inclusive quando a escolha é por afinidade. A projeção exige histórico de tokens e, sozinha, não suspende o único provedor restante. Na estratégia Manual ela não desvia a escolha.
 - Empates seguem afinidade, tamanho da amostra, provedor e modelo, nesta ordem.
-- **Econômica** triplica o peso do consumo, **Rapidez** triplica o da duração e **Desempenho** multiplica sucesso por 1,5 e qualidade por 2. **Manual** mantém a comparação na tela, mas o Automático volta a usar só a afinidade.
+- **Equilibrada** usa os pesos base. **Econômica** triplica consumo e custo, **Velocidade** triplica duração, **Qualidade máxima** multiplica sucesso por 1,5 e qualidade e retrabalho por 2, e **Preservação de cotas** quadruplica disponibilidade e renovação. **Personalizada** usa só os seus pesos. **Manual** mantém a comparação na tela, mas o Automático volta a usar só a afinidade.
 
-A configuração de um projeto substitui a global por inteiro. Avalie uma execução na página da rodada ou no histórico de escolhas. Cada escolha guarda a versão do algoritmo, a configuração, os pesos, os indicadores e as execuções usadas; mudanças posteriores não a alteram. Decisões anteriores a esta versão não têm esse registro e não aparecem no histórico.
+Vale a primeira configuração encontrada, sempre por inteiro: finalidade no projeto, projeto, finalidade global, global e valores iniciais. As salvas antes da versão 2 do algoritmo mantêm a estratégia e os pesos, com peso zero nos critérios novos; quem nunca salvou passa a usar os novos valores iniciais. Avalie uma execução na página da rodada ou no histórico de escolhas. Cada escolha guarda a versão do algoritmo, a configuração, os pesos, os indicadores e as execuções usadas; mudanças posteriores não a alteram. Decisões anteriores a esta versão não têm esse registro e não aparecem no histórico.
+
+**Estimativa antes de executar:** a comparação atual mostra o provedor e o modelo recomendados, uma alternativa, os motivos, as cotas e faixas de tokens e duração, do percentil 10 ao 90. Só entram execuções concluídas do mesmo escopo, provedor e modelo. É preciso a amostra mínima configurada, nunca menos de 3; sem ela, ou sem saber o modelo padrão do provedor, a faixa fica indisponível. A confiança é alta com 20 ou mais execuções e faixa de até 1× a mediana, média com 8 ou mais e até 2×, e baixa nos outros casos.
+
+**Simulador:** com um projeto selecionado, **Abrir simulador** compara a situação atual com uma tarefa hipotética.
+
+- Você pode mudar estratégia, pesos, amostra, período e, por provedor, indisponibilidade, cota usada, renovação e execuções em andamento. A descrição da tarefa só serve para reconhecer a finalidade.
+- O resultado traz a escolha, a posição e a nota antes e depois, os critérios que mais mudaram, os motivos e o ranking completo, calculados pelo mesmo roteador e pelo mesmo motor sobre o histórico real.
+- Nada é salvo ou enviado, e nenhum provedor é consultado, nem para reler cota. Por isso, os dois lados presumem login confirmado e modelos anunciados, e podem diferir da comparação atual.
+- A cota digitada substitui a da conta, mas não libera um orçamento local. Uma cota em 100% continua bloqueada mesmo com renovação próxima.
+- API: `POST /routing/simulation?projectId=&areaId=&kind=` com `{ prompt, settings, providers }`. É `POST` só por causa do corpo. Um provedor repetido é recusado.
+
+**Benchmark e validação visual do simulador:** usam banco e perfis temporários, dados sintéticos e adaptadores falsos.
+
+```powershell
+npm run benchmark:routing -- --executions 1000,10000 --iterations 10
+npm run validate:routing-ui
+```
+
+- O benchmark mede três hipóteses e falha se o resultado variar, divergir do ranking do painel ou das amostras em SQL, gravar no banco ou consultar um provedor. Não há limite de tempo que reprove.
+- A validação reutiliza a da [Central de Consumo](#benchmark-e-validação-visual), com as mesmas opções, temas e larguras. Ela preenche o simulador pelos campos reais e confere escolha, comparativo, motivos, layout e contraste. As capturas ficam em `docs/telas/auditoria/roteamento-<data>`.
+
+**Troca automática de provedor:** quando ninguém escolheu o provedor, uma falha antes do envio passa a tarefa ao próximo, com o mesmo roteador e a mesma comparação.
+
+- Acontece em três momentos: antes de reservar a tarefa, na fila e já reservada, antes de enviar o pedido. Os motivos são cota ou orçamento, modelo não anunciado, falta de login, provedor indisponível ou configuração que ele não aceita. A cada troca, o host relê cota, orçamento, saúde, login, vagas, permissões e, em automações, a admissão.
+- Só há troca com prova de que o pedido não saiu e de que o processo do agente terminou (`notStarted`). Resposta parcial, consumo informado, conexão perdida depois do envio ou qualquer erro sem essa prova encerra a execução, sem repetir.
+- Nunca troca escolha explícita, agente com provedor, padrão por finalidade, imagens, sessão retomada, comparação ou coordenação. Um orçamento global, do projeto ou da automação também não é contornado, nem uma mudança de política durante a preparação.
+- Tarefa, reserva, pastas, worktree, pedido e política continuam os mesmos, na mesma execução. Cada provedor tem uma chance por execução. Na fila, a tarefa mantém o lugar; já reservada, só vai para um provedor com vaga livre.
+- Cada passo fica em `fallbacks`, na escolha, e no evento `provider_fallback`, na execução: momento, origem, destino, motivo e descartados. Se ninguém assumir, `to` é `null` e a execução falha com os motivos. Antes da reserva, sem alternativa, a tarefa só volta à fila com o erro. A duração de uma execução com troca não entra na comparação.
+
+**Por que este agente?** aparece na comparação atual e em cada escolha do histórico, com pesos, nota por critério, provedores considerados (cota, vagas e motivo do descarte) e trocas automáticas. A página da rodada também mostra as trocas. Escolhas antigas não têm `candidates` nem `fallbacks`.
 
 Limites: combinações sem amostra não são testadas automaticamente; para incluí-las, execute-as por escolha explícita. Provedores podem contar tokens de formas diferentes. Excluir uma tarefa remove as execuções, avaliações e escolhas dela.
 
 Rotas em `/api/control-room`:
 
-- `GET /routing/settings?projectId=` devolve `{ global, project, effective, source }`. `POST` com `{ "settings": { strategy, weights, minSamples, periodDays } }` substitui o escopo; `null` remove.
-- `GET /routing/ranking?projectId=&kind=` aceita `areaId` e devolve a comparação atual, sem iniciar nem registrar nada.
-- `GET /routing/decisions` aceita `projectId`, `areaId`, `kind` e `limit` (1 a 200, padrão 20).
+- `GET /routing/settings?projectId=&kind=` devolve `{ global, project, effective, source }` e, com `kind`, também `purpose`. `POST` com `{ "settings": { strategy, weights, minSamples, periodDays } }` substitui o escopo; `null` remove. Os cinco pesos da versão 1 continuam aceitos.
+- `GET /routing/ranking?projectId=&kind=` aceita `areaId` e devolve a comparação atual e `estimate` (`{ suspended, recommended, alternative, quotas }`), sem iniciar, registrar nem enviar prompts. `estimate` não é guardado nas escolhas.
+- `GET /routing/decisions` aceita `projectId`, `areaId`, `kind` e `limit` (1 a 200, padrão 20). Em `record`, `selected` é o provedor da reserva e o último `to` de `fallbacks` é quem executou.
 - `POST /executions/:id/feedback` recebe `{ "rating": "excellent" | "good" | "regular" | "poor" | "rework" | null }`. A execução precisa ter começado e terminado.
 
 ### Tela do projeto e terminal

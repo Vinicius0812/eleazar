@@ -353,7 +353,7 @@ describe("Control Room task executor", () => {
       finish();
       await settle(store, waiting.id);
       expect(store.listExecutions(waiting.id)[0]).toMatchObject({ status: "failed", summary: expect.stringContaining("cota esgotada") });
-      expect(providers.quotaSignal("codex")).toEqual({ usedPercent: 100, source: "budget" });
+      expect(providers.quotaSignal("codex")).toMatchObject({ usedPercent: 100, source: "budget" });
       await expect(executor.start(next.id, "codex")).rejects.toThrow("cota esgotada");
       expect(store.listExecutions(next.id)).toEqual([]);
       expect(run).toHaveBeenCalledTimes(1);

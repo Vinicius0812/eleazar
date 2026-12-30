@@ -87,6 +87,16 @@ describe("configurações registradas na rodada", () => {
     expect(screen.queryByText(/Consumo informado/)).not.toBeInTheDocument();
   });
 
+  it("mostra a troca automática feita na fila sem dizer que o agente já trabalha", async () => {
+    const step = { at, stage: "queue", from: { provider: "codex", model: null }, to: { provider: "claude", model: "haiku" }, reason: "Codex: cota esgotada.", choice: "Vale a afinidade: Claude.", skipped: [] };
+    const waiting = detail({ task: { ...task, status: "planning", waitingForSlot: true }, events: [event(1, "provider_fallback", step), event(2, "provider_fallback", { stage: "outro" })] });
+    waiting.execution = { ...waiting.execution, provider: "claude", status: "planned", startedAt: null };
+    render(<ExecutionSession executionId="run-1" client={fakeClient({ getExecutionDetail: async () => waiting, streamExecutionEvents: async () => new Promise<boolean>(() => undefined) })} />);
+    expect(await screen.findByText("Codex · modelo padrão → Claude · haiku")).toBeInTheDocument();
+    expect(screen.getByText("Motivo: Codex: cota esgotada.")).toBeInTheDocument();
+    expect(screen.getByText("Aguardando uma vaga para executar.")).toBeInTheDocument();
+  });
+
   it("mostra o contexto reduzido pedido e cada campo de consumo informado", async () => {
     const done = detail({ status: "completed", events: [event(1, "execution_settings", { mode: "restricted", thoughtLevel: null, lean: true }), event(2, "completed", {})] });
     done.execution = { ...done.execution, usage: { input: 700, output: 5, cacheRead: 0, total: 705 } };

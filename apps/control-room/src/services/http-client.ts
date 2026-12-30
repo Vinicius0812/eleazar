@@ -64,6 +64,7 @@ export function createHttpControlRoomClient(baseUrl = apiBase): ControlRoomClien
   };
   const scopeQuery = (projectId?: string, areaId?: string) => projectId ? "?projectId=" + encodeURIComponent(projectId) + (areaId ? "&areaId=" + encodeURIComponent(areaId) : "") : "";
   const filterQuery = (filter: object) => new URLSearchParams(Object.entries(filter).map(([name, value]) => [name, String(value)]));
+  const routingScope = (projectId?: string, kind?: string) => projectId || kind ? `?${filterQuery({ ...(projectId ? { projectId } : {}), ...(kind ? { kind } : {}) })}` : "";
   const areaQuery = (areaId?: string) => areaId ? "?areaId=" + encodeURIComponent(areaId) : "";
   const inArea = (query: string, areaId?: string) => query + (areaId ? "&areaId=" + encodeURIComponent(areaId) : "");
   const purposeDefaults = (projectId?: string) => "/purpose-defaults" + scopeQuery(projectId);
@@ -155,9 +156,10 @@ export function createHttpControlRoomClient(baseUrl = apiBase): ControlRoomClien
     saveConsumptionPrice(price) { return request("/consumption/prices", { method: "POST", body: JSON.stringify({ price }) }); },
     saveConsumptionCharge(charge) { return request("/consumption/charges", { method: "POST", body: JSON.stringify({ charge }) }); },
     removeConsumptionCharge(id) { return request("/consumption/charges", { method: "POST", body: JSON.stringify({ remove: id }) }); },
-    getRoutingSettings(projectId) { return request("/routing/settings" + scopeQuery(projectId), { cache: "no-store" }); },
-    saveRoutingSettings(settings, projectId) { return request("/routing/settings" + scopeQuery(projectId), { method: "POST", body: JSON.stringify({ settings }) }); },
+    getRoutingSettings(projectId, kind) { return request("/routing/settings" + routingScope(projectId, kind), { cache: "no-store" }); },
+    saveRoutingSettings(settings, projectId, kind) { return request("/routing/settings" + routingScope(projectId, kind), { method: "POST", body: JSON.stringify({ settings }) }); },
     getRoutingRanking(filter) { return request(`/routing/ranking?${filterQuery(filter)}`, { cache: "no-store" }); },
+    simulateRouting(filter, input) { return request(`/routing/simulation?${filterQuery(filter)}`, { method: "POST", cache: "no-store", body: JSON.stringify(input) }); },
     listRoutingDecisions(filter) { return request(`/routing/decisions?${filterQuery(filter)}`, { cache: "no-store" }); },
     rateExecution(executionId, rating) { return request(`/executions/${encodeURIComponent(executionId)}/feedback`, { method: "POST", body: JSON.stringify({ rating }) }); },
     listCoordinations(id) { return request(`${conversation(id)}/coordinations`, { cache: "no-store" }); },

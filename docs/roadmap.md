@@ -691,7 +691,7 @@ Os lotes 8.5.1 a 8.5.6 estão implementados e passaram na [validação de 29/12/
 
 **Migração 5 do banco:** acrescenta às automações a opção de contexto reduzido, desligada nas existentes. Ela roda na primeira abertura e não tem caminho de volta: um Eleazar anterior não deve usar o banco migrado. Faça o [backup](INSTALACAO.md#backup-antes-de-atualizar) antes.
 
-## Etapa 9. Gestão de orçamento e consumo (entrada 9.0 concluída, 9.1 implementada com validação automatizada concluída, 9.2 validada em cópia isolada, sem importação em produção, 9.3.1 a 9.3.5 implementadas com validação pendente)
+## Etapa 9. Gestão de orçamento e consumo (entradas 9.0 a 9.7 implementadas)
 
 Antes desta etapa, já existiam o orçamento diário por provedor, a cota da conta do Codex, a reserva das automações e o consumo por execução. O orçamento diário considera só as rodadas de tarefas, até a ativação das leituras unificadas da 9.3.
 
@@ -716,7 +716,7 @@ O [contrato de consumo](contrato-consumo.md) reúne o inventário, as lacunas, a
 - **Validação automatizada,** informada pelo mantenedor: depois dessas correções, `npm run check:all` aprovou 770 testes do núcleo, incluindo 19 em `tests/consumption-recording.test.ts`, 366 da interface e os builds.
 - **Não validado:** primeira abertura sobre uma cópia de um banco real da versão 5 e conferência do uso em uma resposta real, paga, de cada API do grupo.
 
-### Entrada 9.2. Importação e reconciliação do histórico (validada em cópia isolada, sem importação em produção)
+### Entrada 9.2. Importação e reconciliação do histórico (validada em cópia isolada, com importação em produção na 9.3.6)
 
 Passos 4 e 5 do [plano de migração](contrato-consumo.md#plano-de-migração-sem-perda).
 
@@ -751,3 +751,26 @@ Passo 6 do [plano de migração](contrato-consumo.md#plano-de-migração-sem-per
 - **Validação visual do lote C,** informada pelo mantenedor: 125 de 125 verificações aprovadas no Edge 159 e no Electron local 45.8.2, nos temas claro e escuro, com 390 e 1440 px.
 - **Benchmark sintético do lote C,** informado pelo mantenedor: 10 mil e 100 mil chamadas, 5 iterações e seis cenários por volume, sem divergências nos indicadores conferidos por SQL. Com 100 mil, a central levou 192,25 ms em 7 dias e 1.431,35 ms em todo o período agrupado por execução, cenário em que o JSON exportado teve 60.225 KiB.
 - **Validação automatizada,** informada pelo mantenedor: depois da correção do teste de exportação em `http-client.test.ts`, `npm run check:all` aprovou 846 testes do núcleo, 393 da interface e os builds.
+
+### Entrada 9.5. Roteamento com dados de consumo (lotes A a D concluídos)
+
+- **Lote A, 9.5.1 e 9.5.2:** o motor da 6.3 passa a considerar custo, renovação da cota, afinidade e retrabalho, com novas estratégias, configuração por finalidade e a parte de cada critério na nota. Veja as [regras](control-room.md#inteligência-de-roteamento).
+- **Lote B, 9.5.3 e 9.5.4:** janelas e renovações reais sem presumir saldo, reservas de orçamento na escolha, suspensão explicada do Automático e estimativa antes de executar. Veja as regras de [cota](control-room.md#cota-e-automático) e de [roteamento](control-room.md#inteligência-de-roteamento).
+- **Lote C, 9.5.5 e 9.5.6:** troca automática de provedor antes do envio, inclusive na fila, só com prova de que nada foi enviado e com rastro gravado, e a explicação "Por que este agente?". Veja as [regras](control-room.md#inteligência-de-roteamento).
+- **Lote D, 9.5.7 e 9.5.8:** simulador no painel para uma tarefa hipotética, sem salvar, enviar ou consultar provedores, com comparativo e motivos; testes da troca antes de reservar, de determinismo, esgotamento, renovação, reservas e duplicidade; benchmark sintético e validação visual no navegador e no Electron local. Veja as [regras e os comandos](control-room.md#inteligência-de-roteamento).
+- **Validação confirmada:** passaram 878 testes do núcleo e 400 da interface, 120 verificações visuais de roteamento e 125 de consumo no Edge e no Electron. O benchmark sintético passou com 1.000 e 10.000 execuções.
+
+### Entrada 9.6. Gestão de consumo multiagente e de automações (concluída)
+
+- A aprovação confere a soma das estimativas das subtarefas, escritas, revisões e consolidação em cada orçamento aplicável. O planejador e cada envio voltam a conferir a margem.
+- Tarefas, coordenações e automações compartilham reservas temporárias no host. A tela de Orçamentos e a API separam essas reservas do consumo medido. Veja o [contrato de reservas](contrato-consumo.md#reservas-por-turno).
+- Os testes simulam disputa de saldo, histórico insuficiente, reserva mínima, cancelamento, falha, reabertura e recusa antes de enviar.
+- **Validação confirmada:** `npm run check:all` aprovou 885 testes do núcleo, 401 da interface e os builds.
+
+### Entrada 9.7. Validação operacional e desempenho (concluída em ambiente sintético)
+
+- A validação sintética passa pela importação, reconciliação, comparação de leituras, ranking, disputa de reservas, interrupção e recuperação. As 13 verificações passaram com 400 execuções locais simuladas.
+- O host reaproveita as somas dos orçamentos e as estimativas em leituras repetidas com o mesmo banco e período. As decisões e reservas continuam sendo avaliadas a cada envio.
+- A suíte final `npm run check:all` aprovou 887 testes do núcleo, 401 da interface e os builds. A repetição no Edge e no Electron aprovou as 120 verificações visuais de roteamento e as 125 de consumo.
+- O benchmark de orçamentos confirmou paridade nos dois volumes. Em cinco iterações com 100 mil chamadas, as medianas foram 745,821 ms sem cache, 323,09 ms na primeira leitura e 0,547 ms com reuso.
+- O [roteiro operacional](contrato-consumo.md#validação-operacional-sintética) descreve os comandos, a comparação de desempenho e os limites dos resultados.

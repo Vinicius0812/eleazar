@@ -1,7 +1,8 @@
 import { consumptionId } from "../core/consumption.js";
-import { supportsAreaExecution, type AgentRunRequest, type AgentRunResult, type AgentUpdate, type EditPolicy, type ProviderConfig, type ProviderName, type RouteDecision } from "../core/contracts.js";
-import { conflict } from "../core/errors.js";
-import { blockedBudgetReason } from "../core/router.js";
+import { supportsAreaExecution, type AgentRunRequest, type AgentRunResult, type AgentUpdate, type EditPolicy, type ProviderConfig, type ProviderName, type RouteCandidate, type RouteDecision, type RouteRequest } from "../core/contracts.js";
+import { budgetApplies, budgetRefusal } from "../core/consumption-budget.js";
+import { conflict, NotStartedError } from "../core/errors.js";
+import { blockedBudgetReason, classifyTask } from "../core/router.js";
 import { comparablePath } from "../core/paths.js";
 import { realpathSync } from "node:fs";
 import { prepareAreaTurn } from "./area-turn.js";
@@ -43,8 +44,9 @@ import { GitChangeCollector, type GitChangeSnapshot } from "./git-change-collect
 import { buildResumeMessage } from "../core/resume-context.js";
 import { SkillCatalog } from "../core/skill-catalog.js";
 import type { WriteScope } from "../core/write-scope.js";
-import type { RoutingRecord, RoutingScope } from "../core/routing-intelligence-types.js";
-import { RoutingSelector } from "./routing-selector.js";
+import type { RoutingFallback, RoutingFallbackStage, RoutingPreview, RoutingScope, RoutingSimulation, RoutingSimulationInput, RoutingTarget } from "../core/routing-intelligence-types.js";
+import { RoutingSelector, type RoutingHost } from "./routing-selector.js";
+import { simulateRouting } from "./routing-simulator.js";
 
 /** Host control over one approved write subtask. The executor calls it; the coordination owns the expected file state. */
 export interface CoordinatedTurn {
@@ -88,6 +90,8 @@ export interface UnattendedTurn {
   permissionExpired(title: string): void;
   /** The automation behind the turn, whose local budget also applies. */
   automationId?: string;
+  minQuotaPercent?: number;
+  budgetDenied?(reason: string): void;
   /** Smaller context, for this turn only. A provider that does not offer it is refused. */
   lean?: true;
 }
@@ -99,25 +103,43 @@ interface CoordinatedEntry {
   /** The agent process did not confirm its end; settles when it exits. */
   lingering?: Promise<void>;
 }
+/** A provider already checked for this turn, with what it will receive. */
+interface PreparedTurn { provider: ProviderName; model: string | undefined; request: AgentRunRequest; isAcp: boolean }
+/** How to choose another provider. It only exists when nobody chose one: explicit choices, agents, defaults, images and sessions have none. */
+interface FallbackPlan {
+  scope: RoutingScope;
+  directoryId: string;
+  unattended: UnattendedTurn | undefined;
+  /** Providers that already had their chance in this execution. None comes back, so the chain always ends. */
+  tried: Set<ProviderName>;
+  route(): Promise<RouteDecision>;
+  /** Throws when the provider cannot run this turn now. */
+  prepare(provider: ProviderName, model: string | undefined): Promise<PreparedTurn>;
+}
+/** Current provider of one execution, which can only change before the prompt. */
+interface LiveTurn { turn: PreparedTurn; readonly plan: FallbackPlan | null; releaseBudget?: () => void }
+interface QueueEntry {
+  task: ControlRoomTask;
+  live: LiveTurn;
+  /** Another provider is being chosen; it keeps its place meanwhile. */
+  replacing?: boolean;
+  admit: () => void;
+  reject: (error: Error) => void;
+}
 type Collected = Awaited<ReturnType<GitChangeSnapshot["collect"]>>;
 /** Updates that only show the progress of a turn. */
 const progressUpdates: ReadonlySet<string> = new Set(["agent_message_chunk", "user_message_chunk", "agent_thought_chunk", "plan", "tool_call", "tool_call_update", "usage_update"]);
 
 /** Minimal boundary for the live provider runner; tests can use a deterministic substitute. */
 export interface ControlRoomTaskRunner {
-  readonly router: Pick<Orchestrator["router"], "route"> & Partial<Pick<Orchestrator["router"], "quotaExhausted" | "quota">>;
+  readonly router: Pick<Orchestrator["router"], "route"> & Partial<Pick<Orchestrator["router"], "quotaExhausted" | "quota" | "simulate">>;
   run(request: AgentRunRequest, preferredProvider?: ProviderName): Promise<OrchestratorRun>;
 }
 
 /** Starts only user-requested tasks and persists their final provider outcome. */
 export class ControlRoomTaskExecutor {
   private readonly slots = new Map<ProviderName, number>();
-  private readonly queue = new Map<string, {
-    task: ControlRoomTask;
-    provider: ProviderName;
-    admit: () => void;
-    reject: (error: Error) => void;
-  }>();
+  private readonly queue = new Map<string, QueueEntry>();
   private directoryRetry?: ReturnType<typeof setTimeout>;
   private drainFailing = false;
   /** Outcomes of finished turns that the database has not accepted yet. */
@@ -177,8 +199,28 @@ export class ControlRoomTaskExecutor {
     this.selector = new RoutingSelector(service.store, registry);
   }
 
-  /** The choice Automatico would make now for a new task of this scope. Nothing is started or recorded. */
-  async previewRouting(scope: RoutingScope): Promise<RoutingRecord> {
+  /** The choice Automatico would make now for a new task of this scope, with its estimate. No prompt is sent and nothing is recorded. */
+  async previewRouting(scope: RoutingScope): Promise<RoutingPreview> {
+    const { request, directoryId } = this.routingRequest(scope);
+    return this.selector.preview(scope, await this.runner.router.route(request), this.routingHost(scope, directoryId));
+  }
+
+  /** A hypothetical task: only local readings, without refreshing a quota, opening a provider or recording anything. */
+  async simulateRouting(asked: RoutingScope, input: RoutingSimulationInput, now = new Date()): Promise<RoutingSimulation> {
+    const scope: RoutingScope = { ...asked, kind: input.prompt ? classifyTask(input.prompt) : asked.kind };
+    const { request, directoryId } = this.routingRequest(scope);
+    const { router } = this.runner;
+    if (!router.simulate) throw conflict("O simulador de roteamento não está disponível neste host.");
+    const view = this.service.store.consumptionView?.();
+    return simulateRouting(scope, input, {
+      selector: this.selector, registry: this.registry, facts: this.routingHost(scope, directoryId),
+      // `store.budgetRefusal` would record an alert, and a simulation leaves no trace.
+      refusal: (provider) => view?.stage === "budget" ? budgetRefusal(view.budgets, { provider, projectId: scope.projectId, automationId: null }, view.budget.blockPercent) : null,
+      route: (health, quota) => router.simulate!(request, health, quota)
+    }, now);
+  }
+
+  private routingRequest(scope: RoutingScope): { request: RouteRequest; directoryId: string } {
     const project = this.service.getProject(scope.projectId);
     if (!project) throw Object.assign(new Error("Projeto não encontrado."), { statusCode: 404 });
     const area = scope.areaId === null ? undefined : new ProjectAreas(this.service).require(scope.projectId, scope.areaId);
@@ -186,25 +228,30 @@ export class ControlRoomTaskExecutor {
     const restricted = this.turnSettings(scope.projectId).mode === "restricted";
     const refused = restricted ? restrictedConflict({ area: area !== undefined, autonomy: autonomy !== undefined }) : null;
     if (refused) throw conflict(refused);
-    const route = await this.runner.router.route({
+    return { directoryId: area?.directoryId ?? project.directories[0]!.id, request: {
       prompt: "", taskKind: scope.kind,
       ...(area ? { requireAreaExecution: true } : {}),
       ...(autonomy ? { requireAutonomy: true } : {}),
       ...(restricted ? { requireRestricted: true } : {})
-    });
-    return this.selectByHistory(scope, route, area?.directoryId ?? project.directories[0]!.id, true);
+    } };
   }
 
-  private selectByHistory(scope: RoutingScope, route: RouteDecision, directoryId: string, preview = false): Promise<RoutingRecord> {
+  private routingHost(scope: RoutingScope, directoryId: string, automationId: string | null = null): RoutingHost {
     const limits = this.executionLimits();
-    return this.selector.decide(scope, route, {
+    const view = this.service.store.consumptionView?.();
+    return {
       quota: (provider) => this.runner.router.quota?.(provider) ?? null,
+      // Before the "budget" stage the unified budgets are only a preview.
+      budgets: (provider) => ({ blockPercent: view?.budget.blockPercent ?? 100,
+        items: view?.stage === "budget" ? view.budgets.filter((item) => budgetApplies(item, { provider, projectId: scope.projectId, automationId })) : [] }),
+      blocked: (candidate) => this.blockedReason(candidate),
+      suspension: (route) => this.sharedRefusal(scope.projectId, automationId) ?? (route.selected ? null : this.unavailableReason(route)),
       load: (provider) => ({ limit: providerLimit(limits, provider),
-        reserved: (this.slots.get(provider) ?? 0) + [...this.queue.values()].filter((entry) => entry.provider === provider).length }),
+        reserved: (this.slots.get(provider) ?? 0) + [...this.queue.values()].filter((entry) => entry.live.turn.provider === provider).length }),
       // An Area never opens a catalog session in the project folder; the verification uses a temporary one.
       models: async (provider) => (scope.areaId === null ? (await this.providerConfig(provider, directoryId)).models
         : (await this.registry.get(provider)?.adapter.verify?.())?.models ?? []).map(({ id }) => id)
-    }, preview);
+    };
   }
 
   executionLimits(): ExecutionLimits { return this.service.store.getExecutionLimits(); }
@@ -254,11 +301,18 @@ export class ControlRoomTaskExecutor {
       const passedOver: ControlRoomTask[] = [];
       for (const [id, entry] of [...this.queue]) {
         if ([...this.slots.values()].reduce((sum, count) => sum + count, 0) >= limits.global) break;
-        if (!this.hasSlot(entry.provider, limits) || passedOver.some((older) => this.disputesFolder(entry.task, older))) {
+        const { provider } = entry.live.turn;
+        if (entry.replacing || !this.hasSlot(provider, limits) || passedOver.some((older) => this.disputesFolder(entry.task, older))) {
           passedOver.push(entry.task);
           continue;
         }
-        const refusal = this.consumptionRefusal(entry.task, entry.provider);
+        const refusal = this.consumptionRefusal(entry.task, provider);
+        if (refusal && entry.live.plan) {
+          entry.replacing = true;
+          passedOver.push(entry.task);
+          this.track(this.replaceQueued(id, entry, entry.live.plan, refusal));
+          continue;
+        }
         if (refusal) {
           this.queue.delete(id);
           entry.reject(conflict(refusal));
@@ -271,7 +325,7 @@ export class ControlRoomTaskExecutor {
           continue;
         }
         this.queue.delete(id);
-        this.occupy(entry.provider);
+        this.occupy(provider);
         entry.admit();
       }
       this.drainFailing = false;
@@ -285,6 +339,110 @@ export class ControlRoomTaskExecutor {
       this.directoryRetry.unref();
     }
   }
+
+  /**
+   * Chooses another provider with the same router, ranking and checks of the first choice, all read again. At "start"
+   * the returned provider already has a slot, which belongs to the caller.
+   */
+  private async replace(plan: FallbackPlan, stage: RoutingFallbackStage, from: { provider: ProviderName; model: string | undefined }, reason: string): Promise<{ turn: PreparedTurn | null; step: RoutingFallback }> {
+    const { scope, tried, unattended } = plan;
+    const automationId = unattended?.automationId ?? null;
+    const skipped = new Map<ProviderName, string>();
+    const target = ({ provider, model }: { provider: ProviderName; model: string | undefined }): RoutingTarget => ({ provider, model: model ?? null });
+    const done = (turn: PreparedTurn | null, choice: string) => ({ turn, step: { at: new Date().toISOString(), stage, from: target(from), to: turn && target(turn),
+      reason: reason.slice(0, 1_000), choice: choice.slice(0, 1_000), skipped: [...skipped].map(([provider, why]) => ({ provider, reason: why.slice(0, 1_000) })) } });
+    tried.add(from.provider);
+    for (;;) {
+      if (this.closing) return done(null, "O Eleazar está encerrando.");
+      // A budget of everyone is not avoided by changing provider.
+      const shared = this.sharedRefusal(scope.projectId, automationId);
+      if (shared) return done(null, shared);
+      const full = await plan.route();
+      const candidates = full.candidates.filter((candidate) => {
+        const { provider } = candidate;
+        if (tried.has(provider)) return false;
+        const blocked = !candidate.eligible ? this.blockedReason(candidate)
+          : stage === "start" && !this.hasProviderSlot(provider) ? `${this.registry.label(provider)}: sem vaga livre agora.` : null;
+        if (blocked) skipped.set(provider, blocked);
+        return !blocked;
+      });
+      if (!candidates.length) return done(null, "Nenhum outro provedor está apto agora.");
+      let route: RouteDecision = { ...full, candidates, selected: candidates[0]!.provider };
+      if (unattended) {
+        try { route = await this.admittedRoute(route, unattended); }
+        catch (error) {
+          if (error instanceof AdmissionRefused) return done(null, error.message);
+          throw error;
+        }
+      }
+      const routing = await this.selector.decide(scope, route, this.routingHost(scope, plan.directoryId, automationId));
+      const next = routing.selected;
+      if (!next) return done(null, routing.reason);
+      tried.add(next.provider);
+      let turn: PreparedTurn;
+      try { turn = await plan.prepare(next.provider, next.model ?? undefined); }
+      catch (error) { skipped.set(next.provider, describeError(error)); continue; }
+      if (stage === "start") {
+        // Nothing is awaited between this check and the reservation.
+        if (!this.hasProviderSlot(turn.provider)) { skipped.set(turn.provider, `${this.registry.label(turn.provider)}: sem vaga livre agora.`); continue; }
+        this.occupy(turn.provider);
+      }
+      return done(turn, routing.reason);
+    }
+  }
+
+  private hasProviderSlot(provider: ProviderName): boolean {
+    return (this.slots.get(provider) ?? 0) < providerLimit(this.executionLimits(), provider);
+  }
+
+  /** A waiting task whose provider can no longer consume. Nothing was prepared yet, so it changes provider in its place. */
+  private async replaceQueued(executionId: string, entry: QueueEntry, plan: FallbackPlan, refusal: string): Promise<void> {
+    let message = refusal;
+    try {
+      const { turn, step } = await this.replace(plan, "queue", entry.live.turn, refusal);
+      if (!this.queue.has(executionId)) return; // cancelled meanwhile
+      const recorded = this.service.reassignExecution(executionId, entry.task.dispatchLease!, step, this.transportOf((turn ?? entry.live.turn).provider));
+      if (turn && recorded) {
+        entry.live.turn = turn;
+        entry.replacing = false;
+        this.drain();
+        return;
+      }
+      if (!turn) message = `${refusal} ${step.choice}`;
+    } catch (error) { console.error(`Falha ao trocar o provedor da execucao ${executionId}:`, describeError(error)); }
+    if (this.queue.delete(executionId)) {
+      entry.reject(conflict(message));
+      this.drain();
+    }
+  }
+
+  /**
+   * Hands a reserved execution to another provider, in the same task, lease and folders. Only called with proof that the
+   * prompt was not sent. Returns null when it changed, or why the turn ends here.
+   */
+  private async switchProvider(task: ControlRoomTask, executionId: string, live: LiveTurn, plan: FallbackPlan, request: AgentRunRequest, reason: string): Promise<string | null> {
+    try {
+      // What the host refuses is not a problem of the provider, and another one would not solve it.
+      request.assertCurrentPolicy?.();
+      request.assertAreaScope?.();
+      this.assertCurrentSettings(task, live.turn.provider, request);
+      const { turn, step } = await this.replace(plan, "start", live.turn, reason);
+      if (!turn) {
+        this.service.reassignExecution(executionId, task.dispatchLease!, step, this.transportOf(live.turn.provider));
+        return step.choice;
+      }
+      let moved = false;
+      try { moved = !request.signal?.aborted && this.service.reassignExecution(executionId, task.dispatchLease!, step, this.transportOf(turn.provider)); }
+      finally { if (!moved) this.releaseSlot(turn.provider); }
+      if (!moved) return "A execução foi encerrada durante a troca de provedor.";
+      const previous = live.turn.provider;
+      live.turn = turn;
+      this.releaseSlot(previous);
+      return null;
+    } catch (error) { return describeError(error); }
+  }
+
+  private transportOf(provider: ProviderName): "acp" | "legacy" { return this.usesAcp(provider) ? "acp" : "legacy"; }
 
   /** Tasks in worktrees never dispute a folder. */
   private disputesFolder(task: ControlRoomTask, other: ControlRoomTask): boolean {
@@ -309,7 +467,31 @@ export class ControlRoomTaskExecutor {
 
   private quotaMessage(provider: ProviderName): string {
     const budget = this.service.store.budgetRefusal?.({ provider, projectId: null });
-    return budget ? `${this.registry.label(provider)}: ${budget}` : this.registry.label(provider) + ": cota esgotada. Aguarde a renovacao da cota ou revise o orcamento em Configuracoes.";
+    if (budget) return `${this.registry.label(provider)}: ${budget}`;
+    const signal = this.runner.router.quota?.(provider);
+    return this.registry.label(provider) + ": cota esgotada. Aguarde a renovacao da cota ou revise o orcamento em Configuracoes." + (signal?.source === "account" && signal.resetAt
+      ? ` Renovação informada para ${new Date(signal.resetAt).toLocaleString("pt-BR")}; o saldo só volta a valer depois de uma nova leitura.` : "");
+  }
+
+  /** A local budget no choice of provider can avoid: global, of the project or of the automation. */
+  private sharedRefusal(projectId: string, automationId: string | null): string | null {
+    const refusal = this.service.store.budgetRefusal?.({ provider: null, projectId, automationId });
+    return refusal ? `Automático suspenso. ${refusal}` : null;
+  }
+
+  private heldByQuota(provider: ProviderName): boolean {
+    return this.runner.router.quotaExhausted?.(provider) === true || this.runner.router.quota?.(provider)?.unconfirmed === true;
+  }
+
+  /** Why Automatico passes over a candidate. Null when it may run. */
+  private blockedReason(candidate: RouteCandidate): string | null {
+    const { provider, eligible, health } = candidate;
+    if (eligible) return null;
+    const label = this.registry.label(provider);
+    if (this.runner.router.quotaExhausted?.(provider)) return this.quotaMessage(provider);
+    if (this.heldByQuota(provider)) return `${label}: a cota estava esgotada e a renovação ainda não foi confirmada por uma nova leitura.`;
+    if (!health.available) return `${label}: indisponível. ${health.detail}`;
+    return health.authenticated === true ? `${label}: não atende a esta finalidade.` : `${label}: autenticação não confirmada.`;
   }
 
   async providerConfig(provider: ProviderName, directoryId: string): Promise<ProviderConfig> {
@@ -609,7 +791,7 @@ export class ControlRoomTaskExecutor {
     const briefing = area ? "" : this.catalog.briefing(task);
     const baseRequest: AgentRunRequest = { ...makeRunRequest(task, area ? { ...directory, path: area.path } : directory, null, followUp, Boolean(sessionId), briefing),
       ...(autonomy ? { autonomy } : {}), assertCurrentPolicy: checkPolicy };
-    let route = await this.runner.router.route({
+    const chooseRoute = () => this.runner.router.route({
       prompt: baseRequest.prompt,
       taskKind: task.kind,
       ...(area ? { requireAreaExecution: true } : {}),
@@ -617,44 +799,72 @@ export class ControlRoomTaskExecutor {
       ...(restricted ? { requireRestricted: true } : {}),
       ...(preferredProvider ? { preferredProvider } : {})
     });
+    let route = await chooseRoute();
     if (unattended) route = await this.admittedRoute(route, unattended);
     if (autonomy && (!route.selected || !supportsAutonomy(route.selected) || (preferredProvider && preferredProvider !== route.selected))) {
       throw conflict("Nenhum provedor compatível com a autonomia está disponível para esta escolha.");
     }
-    if (!route.selected) throw new Error(this.unavailableReason(route, preferredProvider));
+    if (!route.selected) {
+      const reason = (preferredProvider ? null : this.sharedRefusal(task.projectId, unattended?.automationId ?? null)) ?? this.unavailableReason(route, preferredProvider);
+      // Without quota an automation is skipped, which does not count as a failure.
+      throw unattended && route.candidates.some(({ provider }) => this.heldByQuota(provider)) ? new AdmissionRefused(reason) : new Error(reason);
+    }
     if (model && route.selected !== preferredProvider) throw conflict("O modelo selecionado pertence a outro provedor.");
     // Only a choice nobody made is open to the history. It picks among the candidates the router accepted.
+    const scope: RoutingScope = { projectId: task.projectId, areaId: task.areaId ?? null, kind: task.kind };
     const routing = preferredProvider || sessionId ? undefined
-      : await this.selectByHistory({ projectId: task.projectId, areaId: task.areaId ?? null, kind: task.kind }, route, directory.id);
-    const chosen = routing?.mode === "history" ? routing.selected : null;
-    const provider = chosen?.provider ?? route.selected;
-    if (chosen?.model) model = chosen.model;
-    if (imageInput && provider !== imageInput.provider) throw conflict("O roteador não selecionou o provedor autorizado para as imagens.");
-    if (area && !supportsArea(provider)) throw conflict("Nenhum provedor ACP compatível pode executar esta Área.");
-    const isAcp = this.usesAcp(provider);
-    if (restricted) this.requireRestrictedPolicy(provider);
-    if (unattended?.lean && !this.registry.get(provider)?.descriptor.leanExecution) throw conflict(`${this.registry.label(provider)} não oferece contexto reduzido.`);
-    const thoughtLevel = thoughtLevelFor(execution, provider);
-    if (thoughtLevel && !isAcp) throw conflict(`${this.registry.label(provider)} não usa ACP e não aceita o nível de raciocínio configurado.`);
-    const request: AgentRunRequest = { ...baseRequest, ...(restricted ? { restricted: true as const } : {}), ...(unattended?.lean ? { lean: true as const } : {}), ...(thoughtLevel ? { thoughtLevel } : {}) };
-    if ((model || sessionId) && !isAcp) throw new Error("Modelo e sessao requerem um provedor ACP.");
-    if (sessionId && !this.authorizedSession(task, provider, sessionId)) throw new Error("Sessao ACP nao pertence ao provedor e escopo desta tarefa, ou nao possui registro das raizes atuais. Inicie uma sessao nova.");
-    if (imageInput) await this.requireImageSupport(provider, directory.id);
-    if (model && !area) {
-      const config = await this.providerConfig(provider, directory.id);
-      if (!config.models.some((item) => item.id === model)) throw new Error(`Modelo ${provider} nao anunciado: ${model}`);
+      : await this.selector.decide(scope, route, this.routingHost(scope, directory.id, unattended?.automationId ?? null));
+    // Without enough history the affinity still moves on when the remaining budget of the first is reserved.
+    const chosen = routing && (routing.mode === "history" || routing.selected?.provider !== route.selected) ? routing.selected : null;
+    // Everything that depends on the provider, so an alternative goes through exactly the same checks.
+    const prepare = async (provider: ProviderName, wanted: string | undefined): Promise<PreparedTurn> => {
+      let model = wanted;
+      if (imageInput && provider !== imageInput.provider) throw conflict("O roteador não selecionou o provedor autorizado para as imagens.");
+      if (area && !supportsArea(provider)) throw conflict("Nenhum provedor ACP compatível pode executar esta Área.");
+      if (autonomy && !supportsAutonomy(provider)) throw conflict("O provedor escolhido não oferece suporte ao perfil de autonomia.");
+      const isAcp = this.usesAcp(provider);
+      if (restricted) this.requireRestrictedPolicy(provider);
+      if (unattended?.lean && !this.registry.get(provider)?.descriptor.leanExecution) throw conflict(`${this.registry.label(provider)} não oferece contexto reduzido.`);
+      const thoughtLevel = thoughtLevelFor(execution, provider);
+      if (thoughtLevel && !isAcp) throw conflict(`${this.registry.label(provider)} não usa ACP e não aceita o nível de raciocínio configurado.`);
+      const request: AgentRunRequest = { ...baseRequest, ...(restricted ? { restricted: true as const } : {}), ...(unattended?.lean ? { lean: true as const } : {}), ...(thoughtLevel ? { thoughtLevel } : {}) };
+      if ((model || sessionId) && !isAcp) throw new Error("Modelo e sessao requerem um provedor ACP.");
+      if (sessionId && !this.authorizedSession(task, provider, sessionId)) throw new Error("Sessao ACP nao pertence ao provedor e escopo desta tarefa, ou nao possui registro das raizes atuais. Inicie uma sessao nova.");
+      if (imageInput) await this.requireImageSupport(provider, directory.id);
+      if (model && !area) {
+        const config = await this.providerConfig(provider, directory.id);
+        if (!config.models.some((item) => item.id === model)) throw new Error(`Modelo ${provider} nao anunciado: ${model}`);
+      }
+      // The saved default only applies to new sessions, and only while the provider still announces it.
+      const preferredModel = !area && isAcp && !model && !sessionId ? this.registry.preferences(provider).defaultModel : null;
+      if (preferredModel) {
+        const config = await this.providerConfig(provider, directory.id).catch(() => null);
+        if (config?.models.some((item) => item.id === preferredModel)) model = preferredModel;
+      }
+      if (sessionId && !(await this.providerConfig(provider, directory.id)).capabilities?.loadSession) throw new Error("O provedor ACP não anuncia retomada de sessão.");
+      if (!area) await this.requireAnnouncedSettings(provider, directory.id, request, model, Boolean(sessionId));
+      const noQuota = this.consumptionRefusal(task, provider);
+      if (noQuota) throw conflict(noQuota);
+      return { provider, model, request, isAcp };
+    };
+    const plan: FallbackPlan | null = routing ? { scope, directoryId: directory.id, unattended, tried: new Set(), route: chooseRoute, prepare } : null;
+    const first = { provider: chosen?.provider ?? route.selected, model: chosen?.model ?? model };
+    let selected: PreparedTurn;
+    let fallback: RoutingFallback | null = null;
+    try { selected = await prepare(first.provider, first.model); }
+    catch (error) {
+      if (!plan) throw error;
+      const replaced = await this.replace(plan, "selection", first, describeError(error));
+      // Nothing was reserved: the task stays in the queue with the reason of the first choice.
+      if (!replaced.turn) throw error;
+      selected = replaced.turn;
+      fallback = replaced.step;
     }
-    // The saved default only applies to new sessions, and only while the provider still announces it.
-    const preferredModel = !area && isAcp && !model && !sessionId ? this.registry.preferences(provider).defaultModel : null;
-    if (preferredModel) {
-      const config = await this.providerConfig(provider, directory.id).catch(() => null);
-      if (config?.models.some((item) => item.id === preferredModel)) model = preferredModel;
-    }
-    if (sessionId && !(await this.providerConfig(provider, directory.id)).capabilities?.loadSession) throw new Error("O provedor ACP não anuncia retomada de sessão.");
-    if (!area) await this.requireAnnouncedSettings(provider, directory.id, request, model, Boolean(sessionId));
+    const { provider } = selected;
+    const live: LiveTurn = { turn: selected, plan };
 
     checkPolicy();
-    this.assertCurrentSettings(task, provider, request);
+    this.assertCurrentSettings(task, provider, selected.request);
     this.assertOpen();
     const noQuota = this.consumptionRefusal(task, provider);
     if (noQuota) throw conflict(noQuota);
@@ -667,14 +877,14 @@ export class ControlRoomTaskExecutor {
     const preparation = this.service.dispatch(task.id, {
       selectedProvider: provider,
       descriptor: this.registry.get(provider)?.descriptor,
-      reason: chosen && routing ? routing.reason : routeReason(route),
-      ...(routing ? { routing: { ...routing, selected: { provider, model: model ?? null } } } : {}),
+      reason: fallback ? fallback.choice : chosen && routing ? routing.reason : routeReason(route),
+      ...(routing ? { routing: { ...routing, selected: { provider, model: selected.model ?? null }, ...(fallback ? { fallbacks: [fallback] } : {}) } } : {}),
       candidates: route.candidates.map(toDelegationCandidate),
       requestedActions: isolates ?["read_project", "create_worktree"] : ["read_project"],
       ...(followUp !== undefined ? { fromStatus: task.status as "completed" | "failed", prompt: followUp } : {})
     }, queued ? (planned, executionId, signal) => new Promise<void>((resolve, reject) => {
       waiting = planned;
-      this.queue.set(executionId, { task: planned, provider, reject, admit: () => { occupied = true; resolve(); } });
+      this.queue.set(executionId, { task: planned, live, reject, admit: () => { occupied = true; resolve(); } });
       signal.addEventListener("abort", () => {
         if (this.queue.delete(executionId)) {
           reject(conflict("A execucao foi cancelada na fila."));
@@ -683,18 +893,18 @@ export class ControlRoomTaskExecutor {
       }, { once: true });
     }) : undefined);
     const launch = preparation.then((dispatched) => {
-      try { return this.launch(dispatched, task, provider, directory, request, briefing, isAcp, editPolicy, imageInput, model, sessionId, followUp); }
+      try { return this.launch(dispatched, task, live, directory, briefing, editPolicy, imageInput, sessionId, followUp); }
       catch (error) {
         // Already recorded as running, but no agent started: without this it would stay so until the next restart.
         if (dispatched.status === "running" && dispatched.dispatchLease) {
-          this.record(dispatched, { provider, status: "error", response: "", durationMs: 0, error: describeError(error) });
+          this.record(dispatched, { provider: live.turn.provider, status: "error", response: "", durationMs: 0, error: describeError(error) });
         }
         throw error;
       }
     }).catch((error: unknown) => {
       this.unattended.delete(task.id);
       if (error instanceof UnrecordedFailure) this.unsaved.record(`execucao ${error.executionId}`, [error.retry]);
-      if (occupied) this.releaseSlot(provider);
+      if (occupied) this.releaseSlot(live.turn.provider);
       throw error;
     });
     this.track(launch);
@@ -707,9 +917,8 @@ export class ControlRoomTaskExecutor {
     return launch;
   }
 
-  private launch(dispatched: ControlRoomTask, task: ControlRoomTask, provider: ProviderName, directory: LocalProjectDirectory,
-    request: AgentRunRequest, briefing: string, isAcp: boolean, editPolicy: EditPolicy,
-    imageInput: TaskImageInput | null | undefined, model?: string, sessionId?: string, followUp?: string): ControlRoomTask {
+  private launch(dispatched: ControlRoomTask, task: ControlRoomTask, live: LiveTurn, directory: LocalProjectDirectory, briefing: string, editPolicy: EditPolicy,
+    imageInput: TaskImageInput | null | undefined, sessionId?: string, followUp?: string): ControlRoomTask {
     if (dispatched.status !== "running" || !dispatched.dispatchLease) {
       if (dispatched.status === "cancelled") throw conflict("A execucao foi cancelada durante a preparacao.");
       const reason = dispatched.status === "failed" ? this.service.store.listExecutions(task.id)[0]?.summary : null;
@@ -723,16 +932,17 @@ export class ControlRoomTaskExecutor {
       return worktree ? { ...item, path: worktree.path } : item;
     };
     const directories = taskDirectories(this.service, dispatched).map(located);
-    const workingRequest = worktrees.length ? { ...request, ...makeRunRequest(task, located(directory), worktrees[0]!.branch, followUp, Boolean(sessionId), briefing) } : request;
     const execution = this.service.store.listExecutions(task.id).find((item) => item.leaseId === dispatched.dispatchLease);
     if (!execution) throw new Error("Execucao reservada nao encontrada.");
     const controller = new AbortController();
     const coordinated = this.coordinated.get(task.id);
     const unattended = this.unattended.get(task.id);
     coordinated?.turn.started(execution.id, () => controller.abort());
-    this.service.setExecutionMetadata(execution.id, dispatched.dispatchLease, isAcp ? "acp" : "legacy", model ?? null, sessionId);
+    this.service.setExecutionMetadata(execution.id, dispatched.dispatchLease, live.turn.isAcp ? "acp" : "legacy", live.turn.model ?? null, sessionId);
     let progressLost = false;
-    const runRequest: AgentRunRequest = { ...workingRequest, signal: controller.signal,
+    // Same prompt, folders and policy whoever the provider is; only its model and level change.
+    const requestFor = ({ request, model, isAcp }: PreparedTurn): AgentRunRequest => ({ ...request,
+      ...(worktrees.length ? makeRunRequest(task, located(directory), worktrees[0]!.branch, followUp, Boolean(sessionId), briefing) : {}), signal: controller.signal,
       editPolicy,
       ...(imageInput && (!sessionId || task.status === "failed") ? { images: imageInput.images } : {}),
       ...(worktrees.length ? { managedWorktreeRoots: worktrees.map((item) => item.path) } : {}),
@@ -758,32 +968,48 @@ export class ControlRoomTaskExecutor {
             timer?.unref();
             this.pendingPermissions.set(permission.id, { executionId: execution.id, resolve: (optionId) => { clearTimeout(timer); resolve(optionId); } });
           });
-        } } : {}) };
-    if (task.areaId === undefined && (request.autonomy || this.registry.get(provider)?.descriptor.editPolicies?.includes(editPolicy))) {
-      this.service.recordAgentUpdate(execution.id, dispatched.dispatchLease, editPolicyUpdate(runRequest, directories.map((item) => canonicalRoot(item.path)), sessionId));
-    }
-    // What was requested for this turn; turns without a choice keep the history they always had.
-    if (request.restricted || request.thoughtLevel) this.service.recordAgentUpdate(execution.id, dispatched.dispatchLease, {
-      sessionId: sessionId ?? "", kind: "execution_settings", payload: { mode: request.restricted ? "restricted" : "standard", thoughtLevel: request.thoughtLevel ?? null,
-        ...(request.lean ? { lean: true } : {}) }
-    });
+        } } : {}) });
+    let announced = false;
+    /** Request of the current provider, with its policy and settings on record. */
+    const open = (): AgentRunRequest => {
+      const { provider } = live.turn;
+      const request = requestFor(live.turn);
+      if (task.areaId === undefined && (request.autonomy || this.registry.get(provider)?.descriptor.editPolicies?.includes(editPolicy))) {
+        this.service.recordAgentUpdate(execution.id, dispatched.dispatchLease!, editPolicyUpdate(request, directories.map((item) => canonicalRoot(item.path)), sessionId));
+      }
+      // What was requested for this turn; turns without a choice keep the history they always had.
+      if (request.restricted || request.thoughtLevel || announced) this.service.recordAgentUpdate(execution.id, dispatched.dispatchLease!, {
+        sessionId: sessionId ?? "", kind: "execution_settings", payload: { mode: request.restricted ? "restricted" : "standard", thoughtLevel: request.thoughtLevel ?? null,
+          ...(request.lean ? { lean: true } : {}) }
+      });
+      announced ||= Boolean(request.restricted || request.thoughtLevel);
+      return request;
+    };
+    const firstRequest = open();
     // Nothing below can throw: from here on the turn always ends through `runAndPersist`.
     this.active.set(execution.id, controller);
     if (coordinated) this.service.store.holdWriteScope(task.id);
-    const run = this.runAndPersist(dispatched, runRequest, provider, directories, execution.id, followUp)
+    const run = this.runAndPersist(dispatched, firstRequest, live, open, directories, execution.id, followUp)
       .catch((error: unknown) => console.error(`Falha ao encerrar a execucao ${execution.id}:`, describeError(error)))
       .finally(() => {
+        live.releaseBudget?.();
         if (coordinated) { this.releaseScope(task.id, coordinated); coordinated.end(); }
         this.unattended.delete(task.id);
-        this.releaseSlot(provider);
+        this.releaseSlot(live.turn.provider);
       });
     this.track(run);
     return dispatched;
   }
 
-  private async runAndPersist(task: ControlRoomTask, request: AgentRunRequest, selectedProvider: ProviderName, directories: LocalProjectDirectory[] | null, executionId: string, followUp?: string): Promise<void> {
+  private async runAndPersist(task: ControlRoomTask, firstRequest: AgentRunRequest, live: LiveTurn, open: () => AgentRunRequest, directories: LocalProjectDirectory[] | null, executionId: string, followUp?: string): Promise<void> {
     const startedAt = Date.now();
+    const { plan } = live;
+    const unattended = this.unattended.get(task.id);
     const coordinated = this.coordinated.get(task.id);
+    const reportDenial = (reason: string) => {
+      try { unattended?.budgetDenied?.(reason); }
+      catch (error) { console.error("Falha ao registrar a recusa da automacao:", describeError(error)); }
+    };
     let snapshot: Awaited<ReturnType<GitChangeCollector["capture"]>> | null = null;
     const collect = async (): Promise<Collected> => {
       // An interrupted turn no longer owns its record, and reading Git would only delay the shutdown.
@@ -795,48 +1021,88 @@ export class ControlRoomTaskExecutor {
     let result: AgentRunResult;
     // What the provider reported, kept when a check after the turn turns it into a failure.
     let usage: AgentRunResult["usage"];
-    try {
-      request.assertCurrentPolicy?.();
-      if (request.autonomy?.paths.length && directories) assertSeparateRoots(directories);
-      if (task.areaId !== undefined) {
-        const area = await prepareAreaTurn({ service: this.service, task, areaId: task.areaId, executionId, request, followUp,
-          descriptor: this.registry.get(selectedProvider)?.descriptor, context: coordinated?.turn.context });
-        request = area.request;
-        snapshot = directories ? await this.changes.capture(directories, coordinated?.turn.gitPaths ?? area.path) : null;
-        area.assertScope();
-        coordinated?.turn.begin();
-      } else {
-        snapshot = directories ? await this.changes.capture(directories) : null;
+    // Each pass is another provider of the plan, and only follows a pass that provably sent nothing.
+    for (let next: AgentRunRequest | null = firstRequest; ; next = null) {
+      const selectedProvider = live.turn.provider;
+      let request = next ?? firstRequest;
+      let notStarted = false;
+      let admissionRefused = false;
+      let budgetDenied: string | null = null;
+      try {
+        request = next ?? open();
+        request.assertCurrentPolicy?.();
+        if (request.autonomy?.paths.length && directories) assertSeparateRoots(directories);
+        if (task.areaId !== undefined) {
+          const area = await prepareAreaTurn({ service: this.service, task, areaId: task.areaId, executionId, request, followUp,
+            descriptor: this.registry.get(selectedProvider)?.descriptor, context: coordinated?.turn.context });
+          request = area.request;
+          snapshot ??= directories ? await this.changes.capture(directories, coordinated?.turn.gitPaths ?? area.path) : null;
+          area.assertScope();
+          coordinated?.turn.begin();
+        } else {
+          snapshot ??= directories ? await this.changes.capture(directories) : null;
+        }
+        // The run may have waited in the queue since the provider was admitted. The "run" stage marks the automation as
+        // refused, so with alternatives it is only used after all of them failed.
+        const refusal = await unattended?.admit(selectedProvider, plan ? "route" : "run");
+        if (refusal) { admissionRefused = true; throw new NotStartedError(refusal); }
+        request.signal?.throwIfAborted();
+        request.assertCurrentPolicy?.();
+        this.assertCurrentSettings(task, selectedProvider, request);
+        const noQuota = this.consumptionRefusal(task, selectedProvider);
+        if (noQuota) throw new NotStartedError(noQuota);
+        const admission = this.service.store.reserveBudget?.({
+          origin: coordinated ? "coordination_write" : unattended ? "automation" : "task",
+          provider: selectedProvider, projectId: task.projectId, model: request.model ?? null,
+          automationId: unattended?.automationId ?? null, minQuotaPercent: unattended?.minQuotaPercent ?? 0
+        });
+        if (admission?.refusal) {
+          budgetDenied = admission.refusal;
+          throw new NotStartedError(budgetDenied);
+        }
+        if (admission?.release) live.releaseBudget = admission.release;
+        const outcome = await this.runner.run(request, selectedProvider);
+        usage = outcome.result.usage;
+        notStarted = outcome.result.status === "error" && outcome.result.notStarted === true && !outcome.result.response && !usage;
+        try { request.assertAreaScope?.(); } catch (error) { snapshot = null; throw error; }
+        const problem = coordinated?.turn.finish() ??
+          (coordinated?.lingering ? "O agente não confirmou o encerramento. A pasta continua reservada até o processo terminar." : null);
+        result = problem ? { ...outcome.result, status: "error", error: problem } : outcome.result;
+      } catch (error) {
+        notStarted = error instanceof NotStartedError;
+        let detail: string | null | undefined;
+        try { detail = coordinated?.turn.finish(); } catch { /* the first error is the one that ended the turn */ }
+        result = {
+          provider: selectedProvider,
+          status: "error",
+          response: "",
+          error: detail ?? describeError(error),
+          durationMs: Date.now() - startedAt,
+          ...(usage ? { usage } : {})
+        };
       }
-      // The run may have waited in the queue since the provider was admitted.
-      const refusal = await this.unattended.get(task.id)?.admit(selectedProvider, "run");
-      if (refusal) throw new AdmissionRefused(refusal);
-      request.signal?.throwIfAborted();
-      request.assertCurrentPolicy?.();
-      this.assertCurrentSettings(task, selectedProvider, request);
-      const noQuota = this.consumptionRefusal(task, selectedProvider);
-      if (noQuota) throw conflict(noQuota);
-      const outcome = await this.runner.run(request, selectedProvider);
-      usage = outcome.result.usage;
-      try { request.assertAreaScope?.(); } catch (error) { snapshot = null; throw error; }
-      const problem = coordinated?.turn.finish() ??
-        (coordinated?.lingering ? "O agente não confirmou o encerramento. A pasta continua reservada até o processo terminar." : null);
-      result = problem ? { ...outcome.result, status: "error", error: problem } : outcome.result;
-    } catch (error) {
-      let detail: string | null | undefined;
-      try { detail = coordinated?.turn.finish(); } catch { /* the first error is the one that ended the turn */ }
-      result = {
-        provider: selectedProvider,
-        status: "error",
-        response: "",
-        error: detail ?? describeError(error),
-        durationMs: Date.now() - startedAt,
-        ...(usage ? { usage } : {})
-      };
+      if (!notStarted || !plan || request.signal?.aborted || this.closing) {
+        if (budgetDenied) reportDenial(budgetDenied);
+        break;
+      }
+      live.releaseBudget?.();
+      delete live.releaseBudget;
+      const reason = result.error ?? "O provedor não iniciou o turno.";
+      const ended = await this.switchProvider(task, executionId, live, plan, request, reason);
+      if (ended === null) continue;
+      if (budgetDenied) reportDenial(budgetDenied);
+      result = { ...result, error: `${reason} Nenhuma alternativa assumiu: ${ended}` };
+      if (admissionRefused) {
+        try { await unattended?.admit(selectedProvider, "run"); }
+        catch (error) { console.error("Falha ao registrar a recusa da automacao:", describeError(error)); }
+      }
+      break;
     }
     if (coordinated) coordinated.result = result;
     const collected = await collect();
     this.record(task, result, collected, executionId);
+    live.releaseBudget?.();
+    delete live.releaseBudget;
     this.active.delete(executionId);
     this.releasePermissions(executionId);
   }
@@ -909,8 +1175,8 @@ export class ControlRoomTaskExecutor {
   private unavailableReason(route: RouteDecision, preferredProvider?: ProviderName): string {
     const exhausted = route.candidates.filter((candidate) => this.runner.router.quotaExhausted?.(candidate.provider));
     if (preferredProvider && exhausted.length) return this.quotaMessage(preferredProvider);
-    if (exhausted.length && route.candidates.every((candidate) => exhausted.includes(candidate) || !candidate.health.available || candidate.health.authenticated !== true)) {
-      return exhausted.map(({ provider }) => this.quotaMessage(provider)).join(" ");
+    if (!preferredProvider && route.candidates.some(({ provider }) => this.heldByQuota(provider))) {
+      return `Automático suspenso: nenhum provedor está apto agora. ${route.candidates.flatMap((candidate) => this.blockedReason(candidate) ?? []).join(" ")} Nenhum prompt foi enviado; a tarefa pode ser executada quando houver cota ou com outro provedor.`;
     }
     if (preferredProvider) {
       const health = route.candidates.find((candidate) => candidate.provider === preferredProvider)?.health;

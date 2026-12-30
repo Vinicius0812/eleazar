@@ -13,6 +13,8 @@ export interface SessionView {
   plan: PlanEntry[];
   /** Automatic edit decisions, in order. */
   autoDecisions: ExecutionEvent[];
+  /** Automatic changes of provider before the prompt, in order. */
+  fallbacks: ExecutionEvent[];
   editPolicy: ExecutionEvent | null;
   /** Restricted mode and reasoning level requested for the run; null when both were at the default. */
   executionSettings: ExecutionEvent | null;
@@ -24,7 +26,7 @@ export interface SessionView {
   settled: boolean;
 }
 
-const emptyView = (): SessionView => ({ items: [], plan: [], autoDecisions: [], editPolicy: null, executionSettings: null, failure: null, started: false, active: false, settled: false });
+const emptyView = (): SessionView => ({ items: [], plan: [], autoDecisions: [], fallbacks: [], editPolicy: null, executionSettings: null, failure: null, started: false, active: false, settled: false });
 
 /**
  * Accumulates the events of one execution. Each event is applied once, at a cost that does not
@@ -70,13 +72,16 @@ export class SessionLog {
 
   /** The same object until something new is absorbed. */
   view(): SessionView {
-    this.#view ??= { ...this.#state, items: [...this.#state.items], autoDecisions: [...this.#state.autoDecisions] };
+    this.#view ??= { ...this.#state, items: [...this.#state.items], autoDecisions: [...this.#state.autoDecisions], fallbacks: [...this.#state.fallbacks] };
     return this.#view;
   }
 
   #apply(event: ExecutionEvent): void {
     const state = this.#state;
-    if (event.kind === "started") state.started = true; else state.active = true;
+    if (event.kind === "started") state.started = true;
+    // It can happen in the queue, and says nothing about an agent at work.
+    else if (event.kind === "provider_fallback") state.fallbacks.push(event);
+    else state.active = true;
     if (terminalEventKinds.includes(event.kind)) {
       state.settled = true;
       if (event.kind !== "completed") state.failure = event;

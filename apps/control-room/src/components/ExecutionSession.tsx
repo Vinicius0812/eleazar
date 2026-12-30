@@ -5,6 +5,7 @@ import { AgentConversation } from "./AgentConversation.js";
 import { AutomaticEditHistory } from "./AutomaticEditHistory.js";
 import { AgentMarkdown } from "./AgentMarkdown.js";
 import { LoadingOverlay } from "./LoadingOverlay.js";
+import { FallbackTrail, fallbackOf } from "./RoutingFallbacks.js";
 import { usageSummary } from "./UsageHistory.js";
 import { useExecutionSession, type ConnectionState } from "./useExecutionSession.js";
 import { type ControlRoomClient, type ExecutionDetail, type ExecutionEvent, type ExecutionPermission } from "../services/contracts.js";
@@ -87,6 +88,7 @@ export function ExecutionSession({ client, executionId, showRequest = true, show
           </button>
         )}
       </div>
+      <FallbackTrail fallbacks={session.view.fallbacks.flatMap(({ payload }) => fallbackOf(payload) ?? [])} />
       {usage && <p>Consumo informado: {usage}.</p>}
       {autonomy && <AutonomySummary policy={autonomy} review={editPolicy?.mode === "review"} />}
       {editPolicy && <details className="edit-policy-summary">

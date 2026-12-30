@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import type { ChatReference } from "./chat-reference-types.js";
 import { consumptionId } from "./consumption.js";
+import type { BudgetTurn } from "./budget-admission.js";
 import type { TokenUsage } from "./contracts.js";
 import { conversationTitle, type Conversation, type ConversationStore } from "./conversations.js";
 import {
@@ -55,13 +56,15 @@ export interface CoordinationWriteSession {
 }
 
 interface Active {
+  releases: Map<string, () => void>;
+  serial?: boolean;
   conversationId: string;
   stop: AbortController;
   turns: Map<string, AbortController>;
   run?: CoordinationRun;
   timer?: ReturnType<typeof setTimeout> | undefined;
 }
-export interface Outcome { status: "done" | "failed" | "cancelled" | "conflict"; error: string | null; /** Reported by the provider for a text turn. */ usage?: TokenUsage }
+export interface Outcome { status: "done" | "failed" | "cancelled" | "conflict"; error: string | null; notStarted?: true; /** Reported by the provider for a text turn. */ usage?: TokenUsage }
 type WriteOutcome = Outcome & { capture?: ReviewCapture };
 
 const maxParallel = 3;
@@ -202,6 +205,15 @@ export class CoordinationService {
         const memories = this.#memories(conversation, current.memories?.map(({ id: memoryId, version }) => ({ id: memoryId, version })));
         const at = this.#now();
         const runId = randomUUID();
+        const cost = (participant: CoordinationParticipant, origin: BudgetTurn["origin"]): BudgetTurn =>
+          ({ ...participant, origin, projectId: conversation.projectId });
+        const admission = this.store.previewBudget?.([
+          ...plan.subtasks.flatMap((item) => [cost(item.participant, item.write ? "coordination_write" : "coordination_text"),
+            ...(item.reviewer ? [cost(item.reviewer, "coordination_review")] : [])]),
+          cost(plan.coordinator, "coordination_consolidation")
+        ]);
+        if (admission?.refusal) throw failure(admission.refusal, 409);
+        active.serial = admission?.serial ?? false;
         const session = writes ? this.#writer().open(conversation, runId, plan, current.grants ?? []) : null;
         const running: Coordination = { ...current, status: "running", notice: null, updatedAt: at };
         const run: CoordinationRun = { id: runId, coordinationId: id, revision, plan, ...(current.grants ? { grants: current.grants } : {}), ...(isolation.length ? { isolation } : {}), references, ...(memories.length ? { memories } : {}), status: "running", report: null, startedAt: at, finishedAt: null,
@@ -328,9 +340,10 @@ export class CoordinationService {
   async #plan(coordination: Coordination, context: string, options: readonly GroupCliOption[], active: Active): Promise<void> {
     const { coordinator } = coordination.plan;
     let raw = "";
-    const outcome = await this.#turn(coordination.conversationId, consumptionId("planning", coordination.id), active.stop, coordinator, { text: requestContext(coordination.request, context), task: planningTask(options) }, (chunk) => { raw += chunk; });
+    const outcome = await this.#turn(active, "coordination_planning", consumptionId("planning", coordination.id), active.stop, coordinator, { text: requestContext(coordination.request, context), task: planningTask(options) }, (chunk) => { raw += chunk; });
     const at = this.#now();
     const planning: CoordinationTurn = { participant: coordinator, startedAt: coordination.createdAt, finishedAt: at, status: outcome.status === "cancelled" ? "cancelled" : "failed",
+      ...(outcome.notStarted ? { notStarted: true } : {}),
       ...(outcome.usage ? { usage: outcome.usage } : {}) };
     let next: Coordination = { ...coordination, status: "draft", updatedAt: at, planning,
       notice: outcome.status === "cancelled" ? "Planejamento cancelado. Edite o plano básico para continuar." : `${outcome.error ?? ""} Edite o plano básico para continuar.`.trim() };
@@ -362,25 +375,30 @@ export class CoordinationService {
             if (missing.length) {
               this.#finish(result, { status: "blocked", error: `Não iniciada: sem a resposta de ${missing.map((item) => item.subtaskId).join(", ")}.` });
               blocked = true;
-            } else if (inFlight.size < maxParallel && dependencies.every((item) => item.status === "done") && !collides(subtask)) {
+            } else if (inFlight.size < (active.serial ? 1 : maxParallel) && dependencies.every((item) => item.status === "done") && !collides(subtask)) {
               const controller = new AbortController();
               active.turns.set(subtask.id, controller);
               Object.assign(result, { status: "running", startedAt: this.#now() });
               const turn = subtaskTurn(run, subtask, context);
               const work: Promise<WriteOutcome> = subtask.write ? this.#write(session, AbortSignal.any([controller.signal, active.stop.signal]), subtask, turn.text, result, active)
-                : this.#turn(coordination.conversationId, consumptionId("text", run.id, subtask.id), controller, subtask.participant, turn, (chunk) => {
+                : this.#turn(active, "coordination_text", consumptionId("text", run.id, subtask.id), controller, subtask.participant, turn, (chunk) => {
                   result.content += chunk;
                   this.#progress(active);
                 }, active.stop.signal);
-              inFlight.set(subtask.id, work.then(({ status, error, capture, usage }) => {
+              inFlight.set(subtask.id, work.then(({ status, error, capture, usage, notStarted }) => {
                 this.#finish(result, { status, error });
+                if (notStarted) result.notStarted = true;
                 if (usage) result.usage = usage;
+                this.#settleBudget(active, consumptionId("text", run.id, subtask.id));
                 active.turns.delete(subtask.id);
                 inFlight.delete(subtask.id);
                 if (!result.review) return;
                 // Takes the slot the subtask just left. The diff is already captured, so dependents do not wait for it.
                 const key = `review:${subtask.id}`;
-                inFlight.set(key, this.#review(coordination.conversationId, run.id, subtask, result, capture ?? null, active).finally(() => inFlight.delete(key)));
+                inFlight.set(key, this.#review(run.id, subtask, result, capture ?? null, active).finally(() => {
+                  this.#settleBudget(active, consumptionId("review", run.id, subtask.id));
+                  inFlight.delete(key);
+                }));
               }));
             }
           }
@@ -400,7 +418,8 @@ export class CoordinationService {
         run.consolidation = turn;
         this.#flush(active);
         let answer = "";
-        const outcome = await this.#turn(coordination.conversationId, consumptionId("consolidation", run.id), active.stop, run.plan.coordinator, consolidationTurn(run, coordination.request), (chunk) => { answer += chunk; });
+        const outcome = await this.#turn(active, "coordination_consolidation", consumptionId("consolidation", run.id), active.stop, run.plan.coordinator, consolidationTurn(run, coordination.request), (chunk) => { answer += chunk; });
+        if (outcome.notStarted) turn.notStarted = true;
         Object.assign(turn, { finishedAt: this.#now(), status: outcome.status === "cancelled" ? "cancelled" : "failed", ...(outcome.usage ? { usage: outcome.usage } : {}) });
         if (outcome.status === "done") raw = answer;
         else error = outcome.status === "cancelled" ? "Consolidação cancelada." : `A consolidação falhou. ${outcome.error ?? ""}`.trim();
@@ -440,7 +459,7 @@ export class CoordinationService {
   }
 
   /** Reviews what one write subtask changed. A failed or blocked review is recorded and never changes the subtask. */
-  async #review(conversationId: string, runId: string, subtask: CoordinationSubtask, result: CoordinationResult, capture: ReviewCapture | null, active: Active): Promise<void> {
+  async #review(runId: string, subtask: CoordinationSubtask, result: CoordinationResult, capture: ReviewCapture | null, active: Active): Promise<void> {
     const review = result.review!;
     const end = (status: CoordinationReviewStatus, error: string | null) => { Object.assign(review, { status, error, finishedAt: this.#now() }); };
     if (active.stop.signal.aborted || result.status === "cancelled") return end("cancelled", null);
@@ -455,8 +474,9 @@ export class CoordinationService {
     const controller = new AbortController();
     active.turns.set(subtask.id, controller);
     let raw = "";
-    const outcome = await this.#turn(conversationId, consumptionId("review", runId, subtask.id), controller, review.reviewer, reviewTurn(subtask, review), (chunk) => { raw += chunk; }, active.stop.signal);
+    const outcome = await this.#turn(active, "coordination_review", consumptionId("review", runId, subtask.id), controller, review.reviewer, reviewTurn(subtask, review), (chunk) => { raw += chunk; }, active.stop.signal);
     active.turns.delete(subtask.id);
+    if (outcome.notStarted) review.notStarted = true;
     if (outcome.usage) review.usage = outcome.usage;
     if (outcome.status !== "done") return end(outcome.status === "cancelled" ? "cancelled" : "failed", outcome.error);
     try {
@@ -478,7 +498,7 @@ export class CoordinationService {
   }
 
   /** One isolated turn. It settles on timeout or cancellation even if the transport does not. `callId` is its consumption record. */
-  async #turn(conversationId: string, callId: string, controller: AbortController, participant: CoordinationParticipant, input: { text: string; task: string }, onText: (chunk: string) => void, parent?: AbortSignal): Promise<Outcome> {
+  async #turn(active: Active, origin: BudgetTurn["origin"], callId: string, controller: AbortController, participant: CoordinationParticipant, input: { text: string; task: string }, onText: (chunk: string) => void, parent?: AbortSignal): Promise<Outcome> {
     const signal = parent ? AbortSignal.any([controller.signal, parent]) : controller.signal;
     const limit = new AbortController();
     const current = AbortSignal.any([signal, limit.signal]);
@@ -493,7 +513,13 @@ export class CoordinationService {
     current.addEventListener("abort", endOnAbort, { once: true });
     try {
       // The turns before this one may have reached the limit after the plan was approved.
-      refusal = this.store.budgetRefusal?.({ provider: participant.provider, projectId: this.store.getConversation(conversationId)?.projectId ?? null }) ?? null;
+      const call = { ...participant, origin, projectId: this.store.getConversation(active.conversationId)?.projectId ?? null };
+      refusal = this.store.budgetRefusal?.(call) ?? null;
+      if (!current.aborted && !refusal) {
+        const admission = this.store.reserveBudget?.(call);
+        if (admission?.release) active.releases.set(callId, admission.release);
+        refusal = admission?.refusal ?? null;
+      }
       if (!current.aborted && !refusal) {
         await Promise.race([aborted, this.#acp().respond({ ...participant, ...input, signal: current, onUsage: (usage) => { if (settled) this.#lateUsage(callId, usage); else reported.usage = usage; }, onText: (chunk) => {
           if (settled || current.aborted || !chunk) return;
@@ -508,13 +534,21 @@ export class CoordinationService {
       current.removeEventListener("abort", endOnAbort);
     }
     if (signal.aborted) return { ...reported, status: "cancelled", error: null };
-    if (refusal) return { status: "failed", error: refusal };
+    if (refusal) return { status: "failed", error: refusal, notStarted: true };
     if (limit.signal.aborted) return { ...reported, status: "failed", error: "O tempo desta resposta acabou." };
     return received ? { ...reported, status: "done", error: null } : { ...reported, status: "failed", error: "A resposta deste participante não chegou." };
   }
 
   #finish(result: CoordinationResult, outcome: Pick<CoordinationResult, "status" | "error">): void {
     Object.assign(result, { ...outcome, finishedAt: this.#now() });
+  }
+
+  #settleBudget(active: Active, callId: string): void {
+    const release = active.releases.get(callId);
+    if (!release) return;
+    this.#flush(active);
+    release();
+    active.releases.delete(callId);
   }
 
   #progress(active: Active): void {
@@ -534,14 +568,18 @@ export class CoordinationService {
   /** Holds the conversation across async checks; the returned job, if any, keeps holding it in the background. */
   async #reserve(id: string, conversationId: string, prepare: (active: Active) => Promise<(() => Promise<void>) | null>): Promise<CoordinationView> {
     if (this.#closed) throw failure("O Eleazar está encerrando. Nada foi enviado.", 409);
-    const active: Active = { conversationId, stop: new AbortController(), turns: new Map() };
+    const active: Active = { conversationId, stop: new AbortController(), turns: new Map(), releases: new Map() };
     this.#active.set(id, active);
     let job: (() => Promise<void>) | null = null;
     try { job = await prepare(active); }
     finally { if (!job) this.#active.delete(id); }
     if (job) {
       const work = job().catch((error: unknown) => console.error("Falha ao registrar a coordenação:", error instanceof Error ? error.message : error))
-        .finally(() => { clearTimeout(active.timer); this.#active.delete(id); });
+        .finally(() => {
+          for (const release of active.releases.values()) release();
+          clearTimeout(active.timer);
+          this.#active.delete(id);
+        });
       this.#jobs.add(work);
       void work.then(() => this.#jobs.delete(work));
     }

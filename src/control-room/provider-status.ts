@@ -7,8 +7,9 @@ import type { ProviderName, ProviderPreferences, ProviderQuotaSignal } from "../
 import type { ControlRoomService } from "../core/control-room-service.js";
 import type { Orchestrator } from "../core/orchestrator.js";
 import type { ProviderRegistration } from "../core/provider-registry.js";
-import { budgetApplies, budgetName, emptyLocalUsage, tightestBudget, type BudgetCall, type BudgetStatus } from "../core/consumption-budget.js";
+import { budgetApplies, budgetName, budgetPeriodBounds, emptyLocalUsage, tightestBudget, type BudgetCall, type BudgetStatus } from "../core/consumption-budget.js";
 import type { ProviderCredits, ProviderPreferencesPatch, ProviderQuotaStatus, ProviderStatus, ProviderUsageStatus } from "../core/control-room.js";
+import { accountReading, currentQuota, needsReading, type AccountReading } from "../core/quota-windows.js";
 import { quotaWarningPercent } from "../core/router.js";
 import { resolveCodexRuntime } from "../adapters/codex-runtime.js";
 import { availableUpdateCommand, nativeUpdateCommand, updateNativeCli } from "./provider-update.js";
@@ -33,6 +34,10 @@ export interface CodexUsageReader { read(): Promise<CodexAccountUsage | null>; }
 export class ProviderStatusService {
   #cached: ProviderStatus[] | null = null;
   #cachedAt = 0;
+  /** Last understood reading of the Codex account. It outlives the status cache, because a spent quota stays spent until it renews. */
+  #account: AccountReading | null = null;
+  #accountTriedAt = 0;
+  #refreshing: Promise<unknown> | null = null;
   #updating = false;
   #preparingLogin = false;
 
@@ -64,7 +69,7 @@ export class ProviderStatusService {
     if (!force && this.#cached && Date.now() - this.#cachedAt < 60_000) return this.withReleaseAvailability(this.#cached);
     const { registry } = this.orchestrator;
     const codexEnabled = registry.get("codex") !== null && registry.preferences("codex").enabled;
-    const [health, codexAccount] = await Promise.all([this.orchestrator.health(), codexEnabled ? this.codexUsage.read().catch(() => null) : null]);
+    const [health, codexAccount] = await Promise.all([this.orchestrator.health(), codexEnabled ? this.readAccount() : null]);
     const installations = new Map(await Promise.all(health.map(async (item) => [item.provider, await registry.get(item.provider)?.installations?.(
       item.executablePath ? { path: item.executablePath, version: item.version ?? null, source: item.executableSource ?? null } : null
     ).catch(() => []) ?? []] as const)));
@@ -81,7 +86,8 @@ export class ProviderStatusService {
       const account = item.provider === "codex" ? codexAccount : null;
       const base = account ? codexUsage(account)
         : local ? observedUsage(known(local.total), known(local.daily), item.available) : observedUsage(seen.total, seen.today, item.available);
-      const accountPercent = account ? account.usedPercent : null;
+      // The tightest window, so the card and the router agree on when the account is exhausted.
+      const accountPercent = account ? currentQuota(readingOf(account, Date.now()), Date.now()).usedPercent : null;
       const own = budgets?.filter((budget) => budgetApplies(budget, { provider: item.provider, projectId: null }));
       const usage: ProviderUsageStatus = {
         ...base, ...(local ? { local, credits: account?.credits ?? null } : {}), ...(own ? { budgets: own } : {}),
@@ -122,21 +128,50 @@ export class ProviderStatusService {
   }
 
   /**
-   * Cheap reading for the router: the account limit from the last status check (if recent) and
-   * the tokens seen today against the operator's budget. It never starts a provider process.
+   * Cheap reading for the router: the account windows still in force since the last reading and the tokens seen today
+   * against the operator's budget. It never starts a provider process, and never presumes that a balance came back.
    */
   quotaSignal(provider: ProviderName): ProviderQuotaSignal | null {
-    const recent = this.#cached && Date.now() - this.#cachedAt < 10 * 60_000 ? this.#cached.find((item) => item.provider === provider)?.usage : undefined;
-    const account = recent?.source === "codex_account" ? recent.usedPercent : null;
+    const known = provider === "codex" && this.#account ? currentQuota(this.#account, Date.now()) : null;
+    const signal = this.limitSignal(provider, known?.usedPercent ?? null, known?.resetAt ?? null);
+    const windows: Pick<ProviderQuotaSignal, "windows"> = known?.windows.length ? { windows: known.windows } : {};
+    if (known?.unconfirmed && !signal?.blocked && (signal?.usedPercent ?? 0) < 100) return { usedPercent: 100, source: "account", unconfirmed: true, resetAt: null, ...windows };
+    return signal && { ...signal, ...windows };
+  }
+
+  /** Reads the account again when the last reading is old, exhausted or past a renewal; at most once a minute, without a prompt. */
+  async refreshQuota(providers: readonly ProviderName[]): Promise<void> {
+    const { registry } = this.orchestrator;
+    if (this.#updating || !providers.includes("codex") || !registry.get("codex") || !registry.preferences("codex").enabled) return;
+    if (!this.#refreshing) {
+      const now = Date.now();
+      if (now - this.#accountTriedAt < 60_000 || !needsReading(this.#account, now)) return;
+      this.#refreshing = this.readAccount().finally(() => { this.#refreshing = null; });
+    }
+    await this.#refreshing;
+  }
+
+  /** Null when the account could not be read; what was known before is kept. */
+  private async readAccount(): Promise<CodexAccountUsage | null> {
+    this.#accountTriedAt = Date.now();
+    const account = await this.codexUsage.read().catch(() => null);
+    const reading = account && readingOf(account, Date.now());
+    if (reading?.windows.length) this.#account = reading;
+    return account;
+  }
+
+  private limitSignal(provider: ProviderName, account: number | null, accountResetAt: string | null): ProviderQuotaSignal | null {
     const budgets = this.activeBudgets()?.filter((item) => budgetApplies(item, { provider, projectId: null }));
     if (budgets) {
       const quota = unifiedQuota(account, budgets);
-      return quota && { usedPercent: quota.usedPercent, source: quota.source, ...(budgets.some(({ state }) => state === "blocked") ? { blocked: true as const } : {}) };
+      return quota && { usedPercent: quota.usedPercent, source: quota.source, ...(budgets.some(({ state }) => state === "blocked") ? { blocked: true as const } : {}),
+        resetAt: (quota.source === "account" ? accountResetAt : quota.budget?.renewsAt) ?? null };
     }
     const budget = this.orchestrator.registry.preferences(provider).dailyTokenBudget ?? null;
     const today = observedTokens(this.controlRoom).get(provider)?.today ?? 0;
     const quota = quotaFor(account, budget, today);
-    return quota && { usedPercent: quota.usedPercent, source: quota.source };
+    return quota && { usedPercent: quota.usedPercent, source: quota.source,
+      resetAt: quota.source === "account" ? accountResetAt :budgetPeriodBounds("daily", new Date()).renewsAt };
   }
 
   /** Null while the unified budgets are not active. */
@@ -151,7 +186,7 @@ export class ProviderStatusService {
    * limit counts, among those that apply to the project and the automation.
    */
   async quotaReading(provider: ProviderName, scope: Omit<BudgetCall, "provider"> = { projectId: null }): Promise<ProviderQuotaReading> {
-    const account = provider === "codex" ? await this.codexUsage.read().catch(() => null) : null;
+    const account = provider === "codex" ? await this.readAccount() : null;
     const budgets = this.activeBudgets();
     if (budgets) {
       const worst = tightestBudget(budgets.filter((item) => budgetApplies(item, { ...scope, provider })));
@@ -287,6 +322,12 @@ export function unifiedQuota(accountPercent: number | null, budgets: readonly Bu
   const card = budgets.find(({ source }) => source === "card");
   return { usedPercent, source: useAccount ? "account" : "budget", dailyTokenBudget: card?.limit ?? null, todayTokens: card?.used ?? null, ...(useAccount ? {} : { budget }),
     state: budgets.some(({ state }) => state === "blocked") || usedPercent >= 100 ? "exhausted" : usedPercent >= quotaWarningPercent ? "low" : "ok" };
+}
+
+/** Without readable windows, the main one still counts. */
+function readingOf({ windows, usedPercent, resetAt, windowDurationMins }: CodexAccountUsage, at: number): AccountReading {
+  return accountReading(windows?.length ? windows : usedPercent === null ? []
+    : [{ name: "conta, janela principal", usedPercent, resetAt, durationMinutes: windowDurationMins }], at);
 }
 
 function codexUsage(account: CodexAccountUsage): Omit<ProviderUsageStatus, "quota"> {

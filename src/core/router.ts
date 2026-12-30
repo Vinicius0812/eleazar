@@ -1,4 +1,4 @@
-import { supportsAreaExecution, type AgentAdapter, type AgentHealth, type ProviderQuotaReader, type ProviderQuotaSignal, type RouteCandidate, type RouteDecision, type RouteRequest, type TaskKind } from "./contracts.js";
+import { supportsAreaExecution, type AgentAdapter, type AgentHealth, type ProviderQuotaReader, type ProviderQuotaRefresh, type ProviderQuotaSignal, type RouteCandidate, type RouteDecision, type RouteRequest, type TaskKind } from "./contracts.js";
 import type { ProviderRegistration, ProviderRegistry } from "./provider-registry.js";
 
 const taskPatterns: ReadonlyArray<readonly [TaskKind, RegExp]> = [
@@ -41,38 +41,53 @@ export function classifyTask(prompt: string): TaskKind {
  */
 export class Router {
   #quota: ProviderQuotaReader = () => null;
+  #refreshQuota: ProviderQuotaRefresh = async () => undefined;
 
   constructor(private readonly registry: ProviderRegistry) {}
 
-  /** Uses the host allowance for routing and dispatch admission. */
-  useQuota(reader: ProviderQuotaReader): void { this.#quota = reader; }
+  /** Uses the host allowance for routing and dispatch admission. `refresh` runs before each choice. */
+  useQuota(reader: ProviderQuotaReader, refresh: ProviderQuotaRefresh = async () => undefined): void {
+    this.#quota = reader;
+    this.#refreshQuota = refresh;
+  }
 
   async route(request: RouteRequest): Promise<RouteDecision> {
     const taskKind = request.taskKind ?? classifyTask(request.prompt);
     const explicit = request.preferredProvider !== undefined;
-    const pool = this.registry.list().filter(({ descriptor }) => {
-      if (request.requireToolDenial && !descriptor.supportsToolDenial) return false;
-      if (request.requireRestricted && (!descriptor.restrictedExecution || descriptor.transport !== "acp")) return false;
-      if (request.requireAreaExecution &&!supportsAreaExecution(descriptor)) return false;
-      if (request.requireAutonomy && (!descriptor.supportsAutonomy || descriptor.transport !== "acp")) return false;
-      if (explicit) return descriptor.id === request.preferredProvider;
-      const preferences = this.registry.preferences(descriptor.id);
-      return preferences.enabled && preferences.automatic && descriptor.roles.implementer;
-    });
-    const candidates = (await Promise.all(pool.map(async (registration): Promise<RouteCandidate> => {
-      const { adapter, descriptor } = registration;
-      const health = await this.#health(registration);
-      return { ...this.#score(registration, health, taskKind, explicit), eligible: health.available && adapter.supportedTasks.has(taskKind) &&
-        loginAccepted(health, adapter, explicit) && !this.quotaExhausted(descriptor.id) };
-    }))).sort((left, right) => right.score - left.score);
-    return { taskKind, selected: candidates.find((candidate) => candidate.eligible)?.provider ?? null, candidates };
+    const pool = this.#pool(request);
+    // A reading that fails leaves the quota as it was known.
+    await this.#refreshQuota(pool.map(({ descriptor }) => descriptor.id)).catch(() => undefined);
+    return decision(taskKind, await Promise.all(pool.map(async (registration) => this.#candidate(registration, await this.#health(registration), taskKind, explicit, this.#quota))));
+  }
+
+  /** The rules of `route` under a hypothesis. It is synchronous: no provider is started, asked or read again. */
+  simulate(request: RouteRequest, health: (provider: string) => AgentHealth, quota: ProviderQuotaReader): RouteDecision {
+    const taskKind = request.taskKind ?? classifyTask(request.prompt);
+    return decision(taskKind, this.#pool(request).map((registration) =>
+      this.#candidate(registration, health(registration.descriptor.id), taskKind, request.preferredProvider !== undefined, quota)));
   }
 
   quota(provider: string): ProviderQuotaSignal | null { return this.#quota(provider); }
 
-  quotaExhausted(provider: string): boolean {
-    const quota = this.quota(provider);
-    return quota !== null && (quota.blocked === true || quota.usedPercent >= 100);
+  quotaExhausted(provider: string): boolean { return quotaSpent(this.quota(provider)); }
+
+  #pool(request: RouteRequest): ProviderRegistration[] {
+    return this.registry.list().filter(({ descriptor }) => {
+      if (request.requireToolDenial && !descriptor.supportsToolDenial) return false;
+      if (request.requireRestricted && (!descriptor.restrictedExecution || descriptor.transport !== "acp")) return false;
+      if (request.requireAreaExecution && !supportsAreaExecution(descriptor)) return false;
+      if (request.requireAutonomy && (!descriptor.supportsAutonomy || descriptor.transport !== "acp")) return false;
+      if (request.preferredProvider !== undefined) return descriptor.id === request.preferredProvider;
+      const preferences = this.registry.preferences(descriptor.id);
+      return preferences.enabled && preferences.automatic && descriptor.roles.implementer;
+    });
+  }
+
+  #candidate(registration: ProviderRegistration, health: AgentHealth, taskKind: TaskKind, explicit: boolean, reader: ProviderQuotaReader): RouteCandidate {
+    const { adapter, descriptor } = registration;
+    const quota = reader(descriptor.id);
+    return { ...this.#score(registration, health, taskKind, explicit, quota), eligible: health.available && adapter.supportedTasks.has(taskKind) &&
+      loginAccepted(health, adapter, explicit) && !quotaSpent(quota) && (explicit || !quota?.unconfirmed) };
   }
 
   async #health({ descriptor, adapter }: ProviderRegistration): Promise<AgentHealth> {
@@ -86,7 +101,7 @@ export class Router {
     return { ...health, authenticated: verification.authenticated, detail: verification.detail };
   }
 
-  #score({ descriptor, adapter }: ProviderRegistration, health: AgentHealth, taskKind: TaskKind, explicit: boolean): RouteCandidate {
+  #score({ descriptor, adapter }: ProviderRegistration, health: AgentHealth, taskKind: TaskKind, explicit: boolean, quota: ProviderQuotaSignal | null): RouteCandidate {
     const reasons: string[] = [];
     let score = descriptor.affinity[taskKind] ?? descriptor.affinity.unknown ?? neutralScore;
     reasons.push(`afinidade ${taskKind}: ${score}`);
@@ -101,10 +116,12 @@ export class Router {
       reasons.push("preferencia explicita: +100");
     }
 
-    const quota = this.#quota(descriptor.id);
     if (quota?.blocked) {
       score -= 200;
       reasons.push(blockedBudgetReason);
+    } else if (quota?.unconfirmed) {
+      if (!explicit) score -= 200;
+      reasons.push("renovacao da cota nao confirmada");
     } else if (quota && quota.usedPercent >= 100) {
       score -= 200;
       reasons.push(`cota esgotada (${Math.round(quota.usedPercent)}% ${quota.source === "account" ? "do limite da conta" : "do orcamento diario"})`);
@@ -126,6 +143,16 @@ export class Router {
 
     return { provider: descriptor.id, score, reasons, health };
   }
+}
+
+/** Nothing can be sent with this reading, not even by an explicit choice. */
+export function quotaSpent(quota: ProviderQuotaSignal | null): boolean {
+  return quota !== null && (quota.blocked === true || (quota.usedPercent >= 100 && !quota.unconfirmed));
+}
+
+function decision(taskKind: TaskKind, candidates: RouteCandidate[]): RouteDecision {
+  candidates.sort((left, right) => right.score - left.score);
+  return { taskKind, selected: candidates.find((candidate) => candidate.eligible)?.provider ?? null, candidates };
 }
 
 /** An explicit choice may try a provider whose login only shows up when a session is opened. */

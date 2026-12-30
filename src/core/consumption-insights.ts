@@ -93,7 +93,7 @@ type FactCost = { missing: MissingCost } | { version: PriceVersion; amount: numb
 const priceKey = (provider: string, model: string, channel: PriceChannel) => JSON.stringify([provider, model, channel]);
 
 /** Cost of one call by the price in force when it started. Null when nothing was sent. */
-export function costReader(prices: readonly PriceVersion[]): (fact: ConsumptionFact) => FactCost {
+export function costReader(prices: readonly PriceVersion[]): (fact: Pick<ConsumptionFact, "provider" | "model" | "channel" | "at" | "tokens" | "coverage">) => FactCost {
   const versions = new Map<string, PriceVersion[]>();
   for (const item of prices) {
     const key = priceKey(item.provider, item.model, item.channel);

@@ -52,6 +52,8 @@ export type ProviderLocalUsage = Record<LocalUsagePeriod, PeriodFigures & { /** 
 
 export type BudgetState = "ok" | "warning" | "critical" | "blocked";
 export interface BudgetStatus extends BudgetRule {
+  /** In flight in this host. Kept separate from the measured figures. */
+  pending?: { calls: number; estimatedTokens: number | null; withoutEstimate: number };
   /** "card": the daily budget of the provider card, which already existed. */
   source: "rule" | "card";
   used: number;

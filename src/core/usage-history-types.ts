@@ -126,8 +126,8 @@ export interface UsagePlanningRow extends CoordinationOrigin { turn: Coordinatio
 export interface UsageRunRow extends CoordinationOrigin {
   run: Pick<CoordinationRun, "id" | "plan" | "finishedAt" | "consolidation"> & {
     report: Pick<CoordinationReport, "source" | "error"> | null;
-    results: Array<Pick<CoordinationResult, "subtaskId" | "status" | "startedAt" | "finishedAt" | "usage" | "write"> &
-      { review?: Pick<CoordinationReview, "reviewer" | "status" | "startedAt" | "finishedAt" | "usage"> }>;
+    results: Array<Pick<CoordinationResult, "subtaskId" | "status" | "startedAt" | "finishedAt" | "usage" | "write" | "notStarted"> &
+      { review?: Pick<CoordinationReview, "reviewer" | "status" | "startedAt" | "finishedAt" | "usage" | "notStarted"> }>;
   };
 }
 

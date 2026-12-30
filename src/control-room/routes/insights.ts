@@ -7,6 +7,7 @@ import { taskKinds } from "../../core/contracts.js";
 import { statusError } from "../../core/errors.js";
 import { parseRoutingSettings, routingSettings } from "../../core/routing-intelligence.js";
 import { maxRoutingDecisions } from "../../core/routing-intelligence-types.js";
+import { parseRoutingSimulation } from "../../core/routing-simulation.js";
 import { usageHistory, type UsageHistoryFilter } from "../../core/usage-history.js";
 import { json, readBody } from "../http.js";
 import type { RouteContext } from "./context.js";
@@ -110,9 +111,10 @@ export async function routeRoutingIntelligence({ service, executor, areas, reque
     if (Object.keys(body).length !== 1 || !Object.hasOwn(body, "rating")) throw new Error("Informe somente o campo rating.");
     return json(response, 200, { feedback: service.rateExecution(decodeURIComponent(rated[1]), body.rating) });
   }
-  const view = /^\/api\/control-room\/routing\/(settings|ranking|decisions)$/.exec(url.pathname)?.[1];
-  if (!view || (method !== "GET" && !(view === "settings" && method === "POST"))) return false;
-  const accepted = { settings: ["projectId"], ranking: ["projectId", "areaId", "kind"], decisions: ["projectId", "areaId", "kind", "limit"] }[view as "settings" | "ranking" | "decisions"];
+  const view = /^\/api\/control-room\/routing\/(settings|ranking|decisions|simulation)$/.exec(url.pathname)?.[1];
+  if (!view || (view === "simulation" ? method !== "POST" : method !== "GET" && !(view === "settings" && method === "POST"))) return false;
+  const accepted = { settings: ["projectId", "kind"], ranking: ["projectId", "areaId", "kind"], simulation: ["projectId", "areaId", "kind"],
+    decisions: ["projectId", "areaId", "kind", "limit"] }[view as "settings" | "ranking" | "decisions" | "simulation"];
   const filter: Record<string, string | undefined> = {};
   for (const [name, value] of url.searchParams) {
     if (!accepted.includes(name) || !value || Object.hasOwn(filter, name)) throw new Error("Filtro do roteamento inválido.");
@@ -125,16 +127,19 @@ export async function routeRoutingIntelligence({ service, executor, areas, reque
   if (areaId !== undefined) areas.require(projectId ?? "", areaId);
   response.setHeader("cache-control", "no-store");
   if (view === "settings") {
+    if (kind === "unknown") throw new Error("Uma tarefa sem finalidade reconhecida não é comparada, então não tem configuração própria.");
     if (method === "POST") {
       const body = await readBody(request, 4_096);
       if (Object.keys(body).length !== 1 || !Object.hasOwn(body, "settings")) throw new Error("Informe somente o campo settings.");
-      service.store.saveRoutingSettings(projectId ?? null, body.settings === null ? null : parseRoutingSettings(body.settings));
+      service.store.saveRoutingSettings(projectId ?? null, body.settings === null ? null : parseRoutingSettings(body.settings), kind ?? null);
     }
-    return json(response, 200, routingSettings(service.store, projectId ?? null));
+    return json(response, 200, routingSettings(service.store, projectId ?? null, kind ?? null));
   }
-  if (view === "ranking") {
+  if (view === "ranking" || view === "simulation") {
     if (!executor) throw new Error("Executor nao configurado.");
     if (!projectId || !kind) throw new Error("Informe o projeto e a finalidade.");
+    // A POST only because of the body: it reads, and changes nothing.
+    if (view === "simulation") return json(response, 200, await executor.simulateRouting({ projectId, areaId: areaId ?? null, kind }, parseRoutingSimulation(await readBody(request, 32_768), executor.registry.ids())));
     return json(response, 200, await executor.previewRouting({ projectId, areaId: areaId ?? null, kind }));
   }
   const limit = filter.limit === undefined ? 20 : Number(filter.limit);

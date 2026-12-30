@@ -95,8 +95,19 @@ export interface ProviderQuotaSignal {
   source: "account" | "budget";
   /** A local budget refuses new calls, whatever the percentage above. */
   blocked?: true;
+  /** When the limit above renews (ISO). Null or absent when it is unknown. */
+  resetAt?: string | null;
+  /**
+   * The account was exhausted and the renewal time passed, but no new reading confirmed the balance. Automatico waits
+   * for it; an explicit choice may still try.
+   */
+  unconfirmed?: true;
+  /** Windows of the account still in force, when the provider reports them. */
+  windows?: import("./automations.js").QuotaWindow[];
 }
 export type ProviderQuotaReader = (provider: ProviderName) => ProviderQuotaSignal | null;
+/** Brings old account readings up to date before a choice. It never sends a prompt. */
+export type ProviderQuotaRefresh = (providers: readonly ProviderName[]) => Promise<void>;
 
 export interface AgentHealth {
   provider: ProviderName;
@@ -225,6 +236,11 @@ export interface AgentRunResult {
   sessionId?: string;
   usage?: TokenUsage;
   error?: string;
+  /**
+   * Only in an error: proof that the prompt was never sent and that the agent process ended. Absent means unknown, and
+   * an unknown turn is never repeated.
+   */
+  notStarted?: true;
   /** Problems that did not change the outcome, such as an agent process that did not end in time. */
   warnings?: string[];
 }

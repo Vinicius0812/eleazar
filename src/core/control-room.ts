@@ -4,7 +4,7 @@ import type { BudgetStatus, ConsumptionReadingStore, ProviderLocalUsage } from "
 import type { ConsumptionCenterStore } from "./consumption-center-types.js";
 import type { ConsumptionPlanStore } from "./consumption-insights-types.js";
 import type { ProjectMemoryStore } from "./project-memory-types.js";
-import type { ExecutionFeedback, RoutingRecord, RoutingStore } from "./routing-intelligence-types.js";
+import type { ExecutionFeedback, RoutingFallback, RoutingRecord, RoutingStore } from "./routing-intelligence-types.js";
 import type { UsageHistoryStore } from "./usage-history-types.js";
 
 export const taskPriorities = ["low", "normal", "high", "critical"] as const;
@@ -608,6 +608,12 @@ export interface ControlRoomStore extends ProjectMemoryStore, UsageHistoryStore,
   recordTransition(transition: TaskTransition): void;
   listTransitions(taskId: string): TaskTransition[];
   setExecutionMetadata(executionId: string, leaseId: string, transport: TaskExecution["transport"], model: string | null, sessionId?: string | null): boolean;
+  /**
+   * Adds one step to the automatic choice of an active execution and, with a `to`, hands it to that provider, keeping
+   * task, lease and folders. Null, changing nothing, when the choice was not automatic, the lease or `from` is no longer
+   * the current one, or `to` was already used.
+   */
+  reassignExecution(executionId: string, leaseId: string, step: RoutingFallback, transport: TaskExecution["transport"]): ExecutionEvent | null;
   appendExecutionEvent(executionId: string, leaseId: string, kind: string, payload: Record<string, unknown>): ExecutionEvent | null;
   listExecutionEvents(executionId: string, afterSequence?: number, limit?: number): ExecutionEvent[];
   requestExecutionPermission(permission: ExecutionPermission): ExecutionEvent | null;

@@ -1,5 +1,6 @@
 import type { AutomationRun, AutomationRunStatus } from "./automations.js";
 import type { BudgetCall } from "./consumption-budget.js";
+import type { BudgetTurn, BudgetAdmission } from "./budget-admission.js";
 import type { AgentRunResult, ProviderName, TokenUsage } from "./contracts.js";
 import type { Conversation, ConversationMessage } from "./conversations.js";
 import type { CoordinationTurn } from "./coordination-types.js";
@@ -77,6 +78,8 @@ export interface ConsumptionSink {
   refusal?(call: BudgetCall): string | null;
 }
 export interface LateConsumptionStore {
+  previewBudget?(turns: readonly BudgetTurn[]): BudgetAdmission;
+  reserveBudget?(turn: BudgetTurn): BudgetAdmission;
   /** Figures that arrive after the call was closed. They only complete a record that has none. */
   addConsumptionUsage(id: string, usage: TokenUsage): boolean;
   /** Why a local budget refuses this call, or null. Always null before the unified budgets are activated. */
@@ -152,7 +155,7 @@ function turnConsumption(row: UsagePlanningRow | UsageRunRow, id: string, origin
     id, origin, provider: turn.participant.provider, model: turn.participant.model, projectId: row.projectId, areaId,
     links: { conversationId: row.conversationId, coordinationId: row.coordinationId, ...links },
     state: turnState[turn.status], startedAt: turn.startedAt, finishedAt: turn.finishedAt
-  }, { usage: turn.usage, ...(origin === "coordination_consolidation" ? { sent: true } : {}) });
+  }, { usage: turn.usage, ...(turn.notStarted ? { sent: false } : origin === "coordination_consolidation" ? { sent: true } : {}) });
 }
 
 export function planningConsumption(row: UsagePlanningRow): ConsumptionRecord {
@@ -172,11 +175,11 @@ export function coordinationRunConsumption(row: UsageRunRow): ConsumptionRecord[
     const own = { provider, model, projectId: row.projectId, state: turnState[result.status], startedAt: result.startedAt, finishedAt: result.finishedAt };
     const base = { conversationId: row.conversationId, coordinationId: row.coordinationId, ...links };
     return [
-      ...(!subtask.write && result.startedAt ? [record({ ...own, id: key("text", run.id, subtask.id), origin: "coordination_text", areaId: row.areaId, links: base }, { usage: result.usage })] : []),
+      ...(!subtask.write && result.startedAt ? [record({ ...own, id: key("text", run.id, subtask.id), origin: "coordination_text", areaId: row.areaId, links: base }, { usage: result.usage, sent: !result.notStarted })] : []),
       ...(write?.executionId ? [record({ ...own, id: key("execution", write.executionId), origin: "coordination_write", source: "mirror", areaId,
         links: { ...base, executionId: write.executionId, ...(write.taskId ? { taskId: write.taskId } : {}) } }, { usage: null })] : []),
       ...(review?.startedAt ? [record({ id: key("review", run.id, subtask.id), origin: "coordination_review", provider: review.reviewer.provider, model: review.reviewer.model,
-        projectId: row.projectId, areaId, links: base, state: turnState[review.status], startedAt: review.startedAt, finishedAt: review.finishedAt }, { usage: review.usage })] : [])
+        projectId: row.projectId, areaId, links: base, state: turnState[review.status], startedAt: review.startedAt, finishedAt: review.finishedAt }, { usage: review.usage, sent: !review.notStarted })] : [])
     ];
   });
   const consolidation = consolidationOf(run);

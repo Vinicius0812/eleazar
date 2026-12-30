@@ -5,3 +5,6 @@ export function statusError(message: string, statusCode: number): Error {
 
 /** The request is valid, but what is on record or in progress does not allow it now. */
 export function conflict(message: string): Error { return statusError(message, 409); }
+
+/** Proof that the prompt never reached the agent, because the provider was refused before. Any other error proves nothing. */
+export class NotStartedError extends Error {}

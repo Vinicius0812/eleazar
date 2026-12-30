@@ -89,7 +89,7 @@ export function useExecutionSession(client: ControlRoomClient, executionId: stri
               absorb([event]);
               if (event.kind.startsWith("permission_")) void refresh().catch(() => undefined);
               // The preparation ended: the host screen also has to leave "Planejada".
-              if (event.kind === "started") void refresh().then(() => { if (!signal.aborted) changed.current?.(); }, () => undefined);
+              if (event.kind === "started" || event.kind === "provider_fallback") void refresh().then(() => { if (!signal.aborted) changed.current?.(); }, () => undefined);
             }
           });
           if (signal.aborted) return;

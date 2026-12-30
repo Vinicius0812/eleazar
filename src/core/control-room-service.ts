@@ -36,7 +36,7 @@ import {
 import { supportsAreaExecution, taskKinds, type AgentPermissionRequest, type AgentRunResult, type AgentUpdate, type AreaCapability, type ProviderName } from "./contracts.js";
 import { conflict } from "./errors.js";
 import { comparablePath } from "./paths.js";
-import { feedbackRatings, type ExecutionFeedback, type RoutingRecord } from "./routing-intelligence-types.js";
+import { feedbackRatings, type ExecutionFeedback, type RoutingFallback, type RoutingRecord } from "./routing-intelligence-types.js";
 
 export interface WorktreeProvisioner {
   /**
@@ -597,6 +597,12 @@ export class ControlRoomService {
   }
   setExecutionMetadata(executionId: string, leaseId: string, transport: "acp" | "legacy", model: string | null, sessionId?: string): boolean {
     return this.store.setExecutionMetadata(executionId, leaseId, transport, model, sessionId);
+  }
+  /** False when the execution is no longer the one described by `step`; nothing changed then. */
+  reassignExecution(executionId: string, leaseId: string, step: RoutingFallback, transport: "acp" | "legacy"): boolean {
+    const event = this.store.reassignExecution(executionId, leaseId, step, transport);
+    if (event) this.publish(event);
+    return event !== null;
   }
   recordAgentUpdate(executionId: string, leaseId: string, update: AgentUpdate): void {
     if (update.kind === "session_ready") {

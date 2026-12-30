@@ -158,8 +158,14 @@ describe("HTTP Control Room client", () => {
     await api.saveRoutingSettings!(null, "a/b");
     await api.getRoutingRanking!({ projectId: "a/b", areaId: "x&y", kind: "review" });
     await api.rateExecution!("e/1", "good");
+    await api.getRoutingSettings!(undefined, "review");
+    await api.saveRoutingSettings!(null, "a/b", "testing");
+    await api.simulateRouting!({ projectId: "a/b", kind: "review" }, { prompt: "", settings: null, providers: [] });
+    expect(fetch.mock.calls[6]?.[1]).toMatchObject({ method: "POST", body: '{"prompt":"","settings":null,"providers":[]}' });
     expect(fetch.mock.calls.map(([url]) => url)).toEqual(["/api/control-room/routing/settings", "/api/control-room/routing/settings?projectId=a%2Fb",
-      "/api/control-room/routing/ranking?projectId=a%2Fb&areaId=x%26y&kind=review", "/api/control-room/executions/e%2F1/feedback"]);
+      "/api/control-room/routing/ranking?projectId=a%2Fb&areaId=x%26y&kind=review", "/api/control-room/executions/e%2F1/feedback",
+      "/api/control-room/routing/settings?kind=review", "/api/control-room/routing/settings?projectId=a%2Fb&kind=testing",
+      "/api/control-room/routing/simulation?projectId=a%2Fb&kind=review"]);
     expect(fetch.mock.calls[1]?.[1]).toMatchObject({ method: "POST", body: '{"settings":null}' });
     expect(fetch.mock.calls[3]?.[1]).toMatchObject({ method: "POST", body: '{"rating":"good"}' });
   });

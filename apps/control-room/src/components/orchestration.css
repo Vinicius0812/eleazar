@@ -26,16 +26,22 @@
 .orchestration-views a:hover { color: var(--text-strong); }
 .orchestration-views a[aria-current="page"] { border-color: var(--accent); color: var(--text-strong); }
 .routing-table { overflow-x: auto; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
-.routing-table table { width: 100%; min-width: 46rem; border-collapse: collapse; font-size: var(--type-support); }
+.routing-table table { width: 100%; min-width: 76rem; border-collapse: collapse; font-size: var(--type-support); }
 .routing-table :is(th, td) { padding: 8px 12px; border-block-end: 1px solid var(--border); text-align: start; vertical-align: top; }
 .routing-table tr:last-child > * { border-block-end: 0; }
 .routing-table tbody tr > * { background: var(--surface); }
 .routing-table th { color: var(--text-strong); }
-.routing-table th:first-child { width: 28%; }
+.routing-table th:first-child { width: 18%; }
 .routing-table small { display: block; color: var(--text-muted); font-size: var(--type-meta); font-weight: 400; }
 .orchestration-page form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
 .orchestration-page form [role="alert"], .execution-rating [role="alert"] { color: var(--danger); }
 .routing-fields { align-items: end; }
+.routing-table.routing-comparison table { min-width: 44rem; }
+.routing-assumption { min-width: 0; margin: 0; padding: 10px 12px 12px; border: 1px solid var(--border); border-radius: 10px; }
+.routing-assumption legend { padding-inline: 4px; color: var(--text-strong); font-weight: 600; }
+.routing-assumption .orchestration-filters { grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr)); }
+.orchestration-filters .routing-check { display: flex; align-items: center; gap: 8px; min-height: 40px; }
+.routing-check input { flex: none; width: auto; }
 .execution-rating { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: var(--type-support); }
 .execution-history > .execution-rating { padding: 0 18px 14px; }
 .orchestration-page .budget-notice { padding: 10px 12px; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--surface-subtle); }

@@ -207,13 +207,55 @@ eleazar consumption deactivate          # volta ao legado
 Ficam em **Orquestração → Orçamentos** (`#/orchestration?view=budgets`), com aviso de que o chat está incluído. Um alerta aparece em todas as telas quando um limite é atingido.
 
 - **Orçamento do cartão:** o limite diário de cada provedor vira um orçamento do escopo provedor. No estágio `budget`, ele inclui o chat e **bloqueia também a escolha manual**, no percentual de bloqueio, e não em 100%.
-- **Antes do envio:** tarefas, automações, coordenações, chat, grupos, sugestões e CLI conferem todos os orçamentos do escopo. A recusa diz qual orçamento bloqueou, e nada é enviado nem trocado de provedor.
+- **Antes do envio:** tarefas, automações, coordenações, chat, grupos, sugestões e CLI conferem todos os orçamentos do escopo. A recusa identifica o orçamento. Só o Automático pode tentar uma alternativa e apenas quando há prova de que nenhum pedido foi enviado.
 - **Em andamento:** uma chamada iniciada não é interrompida. Na coordenação, os turnos seguintes são recusados.
 - **Automações:** vale o mais restritivo entre o bloqueio e a reserva da automação.
 - **CLI:** `ELEAZAR_CLI_CONSUMPTION=off` não grava e também não confere orçamentos.
 - **Créditos extras:** aparecem no cartão quando a conta do Codex os informa, e nunca entram no orçamento.
 
+### Reservas por turno
+
+No estágio `budget`, o host confere cada orçamento aplicável antes de iniciar uma tarefa, uma automação ou um turno de coordenação. A conta considera o uso local já registrado, as reservas em andamento e a previsão do novo envio. O limite é o percentual de bloqueio. Se uma automação exigir uma margem maior, ela também vale enquanto a reserva estiver ativa. A leitura da cota da conta continua separada.
+
+O host usa o percentil 90 dos últimos 100 totais conhecidos de chamadas concluídas da mesma origem, provedor, modelo, projeto e automação. Exige um modelo identificado e pelo menos três amostras. Uma estimativa pode errar. Sem base suficiente, um turno pode começar sozinho naquele orçamento. Se outra chamada já ocupar a margem e uma das estimativas faltar, o envio simultâneo é recusado.
+
+Ao aprovar uma coordenação, o host soma as previsões disponíveis das subtarefas, escritas, revisões e consolidação em cada escopo. Se a soma ultrapassar o limite, o plano continua em rascunho. A prévia não reserva o plano inteiro. Quando falta histórico para turnos paralelos que dividem um orçamento, o plano roda em sequência. O planejamento por modelo e cada turno, inclusive a consolidação, fazem sua própria reserva imediatamente antes do envio. Uma recusa posterior preserva as respostas recebidas. O host não retoma uma execução parcial por conta própria.
+
+Em **Orquestração → Orçamentos**, as reservas aparecem separadas do consumo. Em `GET /api/control-room/consumption`, cada orçamento com reservas inclui `pending` com `calls`, `estimatedTokens` (nulo se nenhuma estimativa existir) e `withoutEstimate`. Só o uso medido entra em `used`, alertas e histórico. O motivo da recusa acompanha o turno ou a automação.
+
+As reservas existem na memória de um único host e são liberadas ao terminar, falhar ou cancelar, e antes da troca segura de provedor. Na reabertura, as execuções interrompidas seguem a recuperação habitual, sem reenviar solicitações. Outros processos, CLI, chat, grupos e sugestões não participam dessa reserva. Respostas acima da previsão, informações tardias ou ausentes e chamadas externas ao host podem ultrapassar a margem.
+
 ## Validação e benchmark
+
+### Validação operacional sintética
+
+Na raiz do repositório, após instalar as dependências, execute os dois comandos. Cada um cria e remove seu próprio diretório temporário. Nenhum aceita o caminho de um banco do operador nem inicia provedores. Omitir `--json` produz uma saída para leitura no terminal.
+
+```powershell
+npm run validate:operations -- --json
+npm run benchmark:budget -- --calls 10000,100000 --iterations 5 --json
+```
+
+1. Confira `ok: true` e as 13 verificações de `validate:operations`. O roteiro importa duas vezes as mesmas 400 execuções, compara os totais legados e unificados e simula o ranking duas vezes, sem chamadas a adaptadores. O orçamento comporta uma reserva. Duas tentativas competem pela mesma margem, uma entra e a liberação repetida não cria saldo.
+2. O roteiro fecha a conexão com uma reserva e uma chamada sintética em aberto. Ao reabrir, verifica interrupção idempotente, contabilização única do uso tardio, nova conciliação e integridade do SQLite. O fechamento simula a perda do estado em memória. Não reproduz uma falha do sistema operacional ou uma interrupção física de disco.
+3. Em `benchmark:budget`, confira `parity: true` por volume. Cada ciclo reserva um turno, lê os orçamentos, testa outra chamada sem histórico e libera a reserva. O script exige igualdade da resposta e redução das consultas à tabela `consumption_records`. Uma divergência encerra o comando com erro. Os tempos são medianas em milissegundos por ciclo. As consultas são contadas no conjunto das iterações.
+
+| Cenário | Interpretação |
+| --- | --- |
+| `uncached` | Transação de leitura sem reaproveitamento. Repete as cinco consultas da versão anterior e inclui o custo da transação. |
+| `fresh` | Nova instância por ciclo, na mesma conexão. A primeira leitura calcula as somas. O restante do ciclo pode reaproveitá-las. |
+| `reused` | Mesmo host após aquecimento e sem novas escritas. As reservas são adquiridas e liberadas em cada ciclo. |
+
+Na execução local com Windows e Node 24.14.1, a mediana antes da mudança foi de 39,612 ms com 10 mil chamadas e 742,290 ms com 100 mil, em cinco ciclos com o mesmo host. A rodada final confirmou paridade entre os três cenários nos dois volumes, com cinco iterações por cenário.
+
+| Chamadas | Sem cache | Instância nova | Com reuso |
+| ---: | ---: | ---: | ---: |
+| 10.000 | 40,565 ms | 16,307 ms | 0,450 ms |
+| 100.000 | 745,821 ms | 323,09 ms | 0,547 ms |
+
+As consultas de configuração e de versão do banco continuam ocorrendo. A comparação serve para leituras repetidas e não mede a latência de uma execução de modelo.
+
+O host guarda um conjunto de somas por conexão e até 128 estimativas por vez. Os limites do calendário local e os indicadores SQLite `total_changes()` e `data_version` identificam mudanças de período e escritas na conexão local ou em outra conexão. Dentro de uma transação as leituras são refeitas, inclusive durante gravações que podem ser revertidas. Alterações frequentes, mesmo em outras tabelas, reduzem o reaproveitamento. Configuração, reservas e motivos de recusa são recalculados. O esquema continua na versão 6.
 
 ### Validar em uma cópia do banco real
 

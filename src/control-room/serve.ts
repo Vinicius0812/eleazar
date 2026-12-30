@@ -55,7 +55,7 @@ const orchestrator = createEleazar({ customProviders: custom.specs, preferences:
 const executor = new ControlRoomTaskExecutor(service, orchestrator, orchestrator.registry);
 const providers = new ProviderStatusService(orchestrator, service);
 // Automatico reads the account limit and the operator's daily budget before choosing a provider.
-orchestrator.router.useQuota((provider) => providers.quotaSignal(provider));
+orchestrator.router.useQuota((provider) => providers.quotaSignal(provider), (ids) => providers.refreshQuota(ids));
 const terminals = new ProjectTerminals(service);
 // The main chat and its coordinator run on the Claude account the operator already connected, never with write tools.
 const groupAcp = isolatedGroup(createGroupAcp(id => orchestrator.registry.preferences(id)), isolationReader(orchestrator.registry));

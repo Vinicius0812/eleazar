@@ -27,9 +27,10 @@ import type {
   TaskWorktree,
   TaskTransition
 } from "../core/control-room.js";
-import type { ProviderPreferences, TokenUsage } from "../core/contracts.js";
+import type { ProviderPreferences, TaskKind, TokenUsage } from "../core/contracts.js";
+import { costReader } from "../core/consumption-insights.js";
 import {
-  automationConsumption, consumptionId, coordinationRunConsumption, executionConsumption, messageConsumption, planningConsumption, type ConsumptionLinks, type LateConsumptionStore
+  automationConsumption, consumptionId, consumptionTokens, hasTokens, coordinationRunConsumption, executionConsumption, messageConsumption, planningConsumption, type ConsumptionLinks, type LateConsumptionStore
 } from "../core/consumption.js";
 import type { BudgetCall, BudgetSettings, ConsumptionReadingStore, ConsumptionView, ProviderLocalUsage } from "../core/consumption-budget.js";
 import { comparablePath } from "../core/paths.js";
@@ -42,15 +43,17 @@ import type { StoredProjectArea } from "../core/project-area.js";
 import type { Conversation, ConversationEvent, ConversationEventKind, ConversationMessage, ConversationSpace, ConversationSpaceSettings, ConversationStore } from "../core/conversations.js";
 import type { ConversationImage, ImageMime } from "../core/conversation-attachments.js";
 import type { Coordination, CoordinationIndexRow, CoordinationRun, CoordinationStatus, CoordinationStore, IndexedCoordinationRun } from "../core/coordination.js";
-import type { ExecutionFeedback, RoutingDecision, RoutingDecisionFilter, RoutingEvidence, RoutingSettings, RoutingStore } from "../core/routing-intelligence-types.js";
+import type { ExecutionFeedback, RoutingDecision, RoutingDecisionFilter, RoutingEvidence, RoutingFallback, RoutingSettings, RoutingStore } from "../core/routing-intelligence-types.js";
 import type { UnifiedUsage, UsageExecutionRow, UsagePlanningRow, UsageRunRow, UsageScope } from "../core/usage-history-types.js";
 import { scopesOverlap, type WriteScope } from "../core/write-scope.js";
 import type { ConsumptionCenterStore } from "../core/consumption-center-types.js";
 import type { Charge, ChargeInput, ConsumptionPlan, ConsumptionPlanStore, PriceInput, PriceVersion } from "../core/consumption-insights-types.js";
 import { consumptionNames, legacyFacts, unifiedFacts } from "./consumption-center-rows.js";
+import { listPrices } from "./consumption-plan-rows.js";
 import { readUnifiedUsage } from "./consumption-readings.js";
 import { SqliteAutomationStore } from "./sqlite-automation-store.js";
 import { SqliteConsumptionStore } from "./sqlite-consumption-store.js";
+import type { BudgetTurn } from "../core/budget-admission.js";
 import { assertSupportedSchema, automationLeanContext, automationTables, consumptionRecords, executionPreferences, lookupIndexes, migrateSchema, type Migration } from "./control-room-migrations.js";
 import {
   groupRows, isPresent, mapAgentProfile, mapConversation, mapConversationMessage, mapDelegation, mapDirectory, mapEvent, mapExecution, mapExecutionFileChange, mapExecutionSummary,
@@ -114,6 +117,8 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
 
   addConsumptionUsage(id: string, usage: TokenUsage): boolean { return this.consumption.addUsage(id, usage); }
   budgetRefusal(call: BudgetCall): string | null { return this.consumption.refusal(call); }
+  previewBudget(turns: readonly BudgetTurn[]) { return this.consumption.admit(turns, false); }
+  reserveBudget(turn: BudgetTurn) { return this.consumption.admit([turn], true); }
   consumptionView(now?: Date): ConsumptionView { return this.consumption.view(now); }
   saveBudgetSettings(settings: BudgetSettings): void { this.consumption.saveBudgetSettings(settings); }
   localUsage(now?: Date): Map<string, ProviderLocalUsage> | null { return this.consumption.localUsage(now); }
@@ -584,6 +589,29 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
         AND status IN ('planned', 'running')`).run({ executionId, leaseId, transport: transport ?? null, model, sessionId });
       if (result.changes === 1) this.#recordExecution(executionId);
       return result.changes === 1;
+    }).immediate();
+  }
+  reassignExecution(executionId: string, leaseId: string, step: RoutingFallback, transport: TaskExecution["transport"]): ExecutionEvent | null {
+    return this.#db.transaction(() => {
+      const current = this.#db.prepare(`SELECT e.provider, e.task_id FROM executions e JOIN tasks t ON t.id = e.task_id
+        WHERE e.id = ? AND e.lease_id = ? AND t.dispatch_lease = ? AND e.status IN ('planned', 'running') AND t.status IN ('planning', 'running')`)
+        .get(executionId, leaseId, leaseId) as { provider: string | null; task_id: string } | undefined;
+      if (!current || current.provider !== step.from.provider) return null;
+      const decision = this.#db.prepare(`SELECT id, routing_json FROM delegation_decisions
+        WHERE task_id = ? AND json_extract(routing_json, '$.executionId') = ?`).get(current.task_id, executionId) as { id: string; routing_json: string } | undefined;
+      if (!decision) return null;
+      const routing = JSON.parse(decision.routing_json) as NonNullable<DelegationDecision["routing"]>;
+      const { fallbacks = [] } = routing;
+      const { to } = step;
+      if (to && [routing.selected, ...fallbacks.flatMap((item) => [item.from, item.to])].some((item) => item?.provider === to.provider)) return null;
+      this.#db.prepare("UPDATE delegation_decisions SET routing_json = ? WHERE id = ?").run(JSON.stringify({ ...routing, fallbacks: [...fallbacks, step] }), decision.id);
+      if (to) {
+        this.#db.prepare("UPDATE executions SET provider = ?, model = ?, transport = ?, session_id = NULL WHERE id = ?").run(to.provider, to.model, transport ?? null, executionId);
+        // The record still names the provider that received nothing, and a merge could keep it.
+        this.consumption.forgetUnused(consumptionId("execution", executionId));
+        this.#recordExecution(executionId);
+      }
+      return this.#insertEvent(executionId, "provider_fallback", { ...step });
     }).immediate();
   }
   appendExecutionEvent(executionId: string, leaseId: string, kind: string, payload: Record<string, unknown>): ExecutionEvent | null {
@@ -1336,11 +1364,33 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
     return listUsageRuns(this.#db, { since, projectId });
   }
 
-  getRoutingSettings(projectId: string | null): RoutingSettings | null {
-    const row = this.#db.prepare("SELECT settings_json FROM routing_settings WHERE scope = ?").get(projectId ?? "") as { settings_json: string } | undefined;
+  getRoutingSettings(projectId: string | null, kind: TaskKind | null = null): RoutingSettings | null {
+    if (kind !== null && !this.#hasRoutingPurposes()) return null;
+    const row = (kind === null ? this.#db.prepare("SELECT settings_json FROM routing_settings WHERE scope = ?").get(projectId ?? "")
+      : this.#db.prepare("SELECT settings_json FROM routing_purpose_settings WHERE scope = ? AND kind = ?").get(projectId ?? "", kind)) as { settings_json: string } | undefined;
     return row ? JSON.parse(row.settings_json) as RoutingSettings : null;
   }
-  saveRoutingSettings(projectId: string | null, settings: RoutingSettings | null): void {
+  #hasRoutingPurposes(): boolean {
+    return this.#db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'routing_purpose_settings'").get() !== undefined;
+  }
+  /**
+   * The table of the purposes is only created by the first choice, like the prices: no new schema version, and a
+   * database that never used it stays as it was.
+   */
+  #saveRoutingPurpose(projectId: string | null, kind: TaskKind, settings: RoutingSettings | null): void {
+    if (settings === null) {
+      if (this.#hasRoutingPurposes()) this.#db.prepare("DELETE FROM routing_purpose_settings WHERE scope = ? AND kind = ?").run(projectId ?? "", kind);
+      return;
+    }
+    this.#db.transaction(() => {
+      this.#db.exec(`CREATE TABLE IF NOT EXISTS routing_purpose_settings (scope TEXT NOT NULL, project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL, settings_json TEXT NOT NULL, PRIMARY KEY (scope, kind), CHECK (scope = COALESCE(project_id, '')))`);
+      this.#db.prepare(`INSERT INTO routing_purpose_settings (scope, project_id, kind, settings_json) VALUES (?, ?, ?, ?)
+        ON CONFLICT(scope, kind) DO UPDATE SET settings_json = excluded.settings_json`).run(projectId ?? "", projectId, kind, JSON.stringify(settings));
+    }).immediate();
+  }
+  saveRoutingSettings(projectId: string | null, settings: RoutingSettings | null, kind: TaskKind | null = null): void {
+    if (kind !== null) { this.#saveRoutingPurpose(projectId, kind, settings); return; }
     if (settings === null) {
       this.#db.prepare("DELETE FROM routing_settings WHERE scope = ?").run(projectId ?? "");
       return;
@@ -1351,19 +1401,33 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
   listRoutingEvidence({ projectId, areaId, kind, since }: Parameters<RoutingStore["listRoutingEvidence"]>[0]): RoutingEvidence[] {
     // Coordinated writes follow a plan and a model the operator approved, so they are another kind of work.
     const rows = this.#db.prepare(`SELECT e.id, e.provider, e.model, e.status, e.started_at, e.finished_at, e.usage_json, f.rating,
-        EXISTS (SELECT 1 FROM execution_permissions p WHERE p.execution_id = e.id) AS asked
+        (EXISTS (SELECT 1 FROM execution_permissions p WHERE p.execution_id = e.id)
+          -- The time also has what the replaced provider took to refuse.
+          OR EXISTS (SELECT 1 FROM execution_events f WHERE f.execution_id = e.id AND f.kind = 'provider_fallback')) AS asked,
+        EXISTS (SELECT 1 FROM executions n WHERE n.task_id = e.task_id AND n.started_at > e.started_at) AS repeated,
+        c.total_tokens, c.input_tokens, c.output_tokens, c.thinking_tokens, c.cache_read_tokens, c.cache_write_tokens
       FROM executions e JOIN tasks t ON t.id = e.task_id LEFT JOIN execution_feedback f ON f.execution_id = e.id
+        LEFT JOIN consumption_records c ON c.id = 'execution:' || e.id
       WHERE t.project_id = @projectId AND t.area_id IS @areaId AND t.kind = @kind AND t.coordination_run_id IS NULL
         AND e.status IN ('completed', 'failed') AND e.started_at >= @since AND e.finished_at IS NOT NULL
         AND e.provider IS NOT NULL AND e.model IS NOT NULL
         AND NOT EXISTS (SELECT 1 FROM execution_events v WHERE v.execution_id = e.id AND v.kind = 'interrupted')
       ORDER BY e.started_at DESC, e.id`).all({ projectId, areaId, kind, since }) as Row[];
+    // Same source as the history and the costs of the consumption center in each stage.
+    const unified = this.consumption.settings().stage !== "legacy";
+    const costOf = costReader(rows.length ? listPrices(this.#db) : []);
     return rows.map((row) => {
-      const elapsed = Date.parse(stringValue(row, "finished_at")) - Date.parse(stringValue(row, "started_at"));
-      const total = parseUsage(nullableString(row, "usage_json"))?.total;
-      return { executionId: stringValue(row, "id"), provider: stringValue(row, "provider"), model: stringValue(row, "model"),
+      const [provider, model, at] = [stringValue(row, "provider"), stringValue(row, "model"), stringValue(row, "started_at")];
+      const elapsed = Date.parse(stringValue(row, "finished_at")) - Date.parse(at);
+      const recorded = consumptionTokens({ total: row.total_tokens, input: row.input_tokens, output: row.output_tokens, thinking: row.thinking_tokens,
+        cacheRead: row.cache_read_tokens, cacheWrite: row.cache_write_tokens });
+      const tokens = unified && hasTokens(recorded) ? recorded : consumptionTokens(parseUsage(nullableString(row, "usage_json")));
+      const cost = costOf({ provider, model, channel: "agent", at, tokens, coverage: hasTokens(tokens) ? "reported" : "unavailable" });
+      return { executionId: stringValue(row, "id"), provider, model,
         status: stringValue(row, "status") as RoutingEvidence["status"], durationMs: row.asked === 1 || !(elapsed >= 0) ? null : elapsed,
-        tokens: typeof total === "number" && total >= 0 ? total : null, rating: nullableString(row, "rating") as RoutingEvidence["rating"] };
+        tokens: tokens.total, rating: nullableString(row, "rating") as RoutingEvidence["rating"], repeated: row.repeated === 1,
+        // A partial cost is only a minimum, so comparing it would favour whoever reports less.
+        cost: cost && "version" in cost && !cost.partial ? { amount: cost.amount, currency: cost.version.currency, billing: cost.version.billing } : null };
     });
   }
   tokensFinishedSince(since: string): Map<string, number> {

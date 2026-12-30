@@ -99,6 +99,9 @@ export function Budgets({ client, projects, revision }: { client: ControlRoomCli
           <div className="orchestration-heading"><strong>{describe(item, names)}</strong><span className={`chat-tag budget-state ${item.state}`}>{stage === "budget" ? stateLabel[item.state] : `Prévia: ${stateLabel[item.state].toLowerCase()}`}</span></div>
           <div className="orchestration-progress"><progress aria-label={`Uso do ${budgetName(item)}`} max={100} value={Math.min(item.percent, 100)} />
             <span>{item.percent.toLocaleString("pt-BR")}% · {number(item.used)} de {number(item.limit)} tokens</span></div>
+          {item.pending && <p className="orchestration-warning">Reservas em andamento: {number(item.pending.calls)}.
+            {item.pending.estimatedTokens !== null && ` ${number(item.pending.estimatedTokens)} tokens estimados, separados do uso registrado.`}
+            {item.pending.withoutEstimate > 0 && " Sem estimativa suficiente para envios simultâneos neste orçamento."}</p>}
           {item.withoutTotal > 0 && <p className="orchestration-warning">Valor mínimo: {number(item.withoutTotal)} {item.withoutTotal === 1 ? "chamada" : "chamadas"} sem total informado. Nada é estimado.</p>}
           <p className="orchestration-meta">Desde <time dateTime={item.since}>{dateTime(item.since)}</time> · Renova em <time dateTime={item.renewsAt}>{dateTime(item.renewsAt)}</time></p>
           <div className="orchestration-actions">{item.source === "card" ? <a href="#/providers">Alterar no cartão do provedor</a>

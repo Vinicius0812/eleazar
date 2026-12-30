@@ -1,4 +1,5 @@
 import { supportsAreaExecution, type AgentHealth, type AgentRunRequest, type AgentRunResult, type ProviderName, type RouteDecision } from "./contracts.js";
+import { NotStartedError } from "./errors.js";
 import type { ProviderRegistry } from "./provider-registry.js";
 import { Router } from "./router.js";
 
@@ -35,7 +36,8 @@ export class Orchestrator {
     });
 
     if (!route.selected) {
-      throw new Error("Nenhum provedor apto para esta tarefa. Consulte `eleazar doctor` e `eleazar plan`.");
+      const detail = preferredProvider ? route.candidates[0]?.health.detail : undefined;
+      throw new NotStartedError(`Nenhum provedor apto para esta tarefa. Consulte \`eleazar doctor\` e \`eleazar plan\`.${detail ? ` ${detail}` : ""}`);
     }
 
     if (request.assertAreaScope && !supportsAreaExecution(this.registry.get(route.selected)?.descriptor)) {

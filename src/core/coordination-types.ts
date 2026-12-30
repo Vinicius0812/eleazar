@@ -81,6 +81,7 @@ export type CoordinationReviewStatus = "pending" | "running" | "done" | "blocked
 
 /** A planning or consolidation turn: who ran it, when, and what the provider reported. The text is never here. */
 export interface CoordinationTurn {
+  notStarted?: true;
   participant: CoordinationParticipant;
   /** "failed" includes an answer that could not be used. */
   status: "running" | "done" | "failed" | "cancelled" | "interrupted";
@@ -92,6 +93,7 @@ export interface CoordinationTurn {
 }
 
 export interface CoordinationReview {
+  notStarted?: true;
   /** Reported by the provider for this opinion. Absent when it was not measured. */
   usage?: TokenUsage;
   reviewer: CoordinationParticipant;
@@ -162,6 +164,7 @@ export interface Coordination {
 export type CoordinationResultStatus = "pending" | "running" | "done" | "failed" | "cancelled" | "blocked" | "interrupted" | "conflict";
 
 export interface CoordinationResult {
+  notStarted?: true;
   subtaskId: string;
   status: CoordinationResultStatus;
   content: string;

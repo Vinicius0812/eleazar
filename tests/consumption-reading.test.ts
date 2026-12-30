@@ -30,6 +30,7 @@ import { Orchestrator } from "../src/core/orchestrator.js";
 import { usageHistory } from "../src/core/usage-history.js";
 import { activateConsumption, deactivateConsumption } from "../src/persistence/consumption-history.js";
 import { SqliteControlRoomStore } from "../src/persistence/sqlite-control-room-store.js";
+import { SqliteConsumptionStore } from "../src/persistence/sqlite-consumption-store.js";
 import { acpRegistry, preferences, registryOf } from "./helpers.js";
 
 const at = "2026-12-29T10:00:00.000Z";
@@ -274,10 +275,10 @@ describe("cartões de provedores", () => {
   it("o orçamento bloqueado tira o provedor do Automático sem alterar a cota da conta", async () => {
     db.saveProviderPreferences("claude", preferences({ dailyTokenBudget: 100 }), at);
     db.consumption.record([call("a", 90, { provider: "claude" })]);
-    expect(statusOf().quotaSignal("claude")).toEqual({ usedPercent: 0, source: "budget" });
+    expect(statusOf().quotaSignal("claude")).toEqual({ usedPercent: 0, source: "budget", resetAt: expect.any(String) });
     activate();
     const status = statusOf();
-    expect(status.quotaSignal("claude")).toEqual({ usedPercent: 90, source: "budget", blocked: true });
+    expect(status.quotaSignal("claude")).toEqual({ usedPercent: 90, source: "budget", blocked: true, resetAt: expect.any(String) });
     const usage = new Map((await status.list(true)).map((item) => [item.provider, item.usage]));
     expect(usage.get("claude")).toMatchObject({ quota: { state: "exhausted", dailyTokenBudget: 100, budget: { source: "card", used: 90 } } });
     expect(usage.get("codex")).toMatchObject({ usedPercent: 35, quota: { source: "account", usedPercent: 35, state: "ok" } });
@@ -309,6 +310,179 @@ describe("cartões de provedores", () => {
   });
 });
 
+describe("reutilização de leituras de orçamento", () => {
+  it("observa a mudança de período, escritas locais, outra conexão e o encerramento da transação", () => {
+    activate();
+    db.saveBudgetSettings(settings(rule(100)));
+    const day = new Date(2026, 11, 31, 12);
+    const next = new Date(2027, 0, 1, 12);
+    const amount = (id: string, total: number) => call(id, total, { finishedAt: day.toISOString() });
+    const read = () => db.consumptionView(day).budgets[0]!;
+    const reads = vi.spyOn(db.consumption, "usageRows");
+    expect(read().used).toBe(0);
+    expect(read().used).toBe(0);
+    expect(reads).toHaveBeenCalledOnce();
+    db.consumption.record([amount("local", 40)]);
+    expect(read().used).toBe(40);
+    expect(db.consumptionView(next).budgets[0]?.used).toBe(0);
+    expect(read().used).toBe(40);
+    raw((connection) => {
+      const other = new SqliteConsumptionStore(connection);
+      expect(other.view(day).budgets[0]?.used).toBe(40);
+      expect(() => connection.transaction(() => {
+        other.record([amount("temporário", 60)]);
+        expect(other.view(day).budgets[0]?.state).toBe("blocked");
+        throw new Error("desfazer");
+      })()).toThrow("desfazer");
+      expect(other.view(day).budgets[0]?.used).toBe(40);
+      other.record([amount("externo", 51)]);
+    });
+    expect(read()).toMatchObject({ used: 91, state: "blocked" });
+    expect(db.consumption.refusal({ provider: "codex", projectId: null }, day)).toMatch(refused);
+  });
+
+  it("invalida a previsão nula quando outra conexão completa o histórico sem duplicar chamadas", () => {
+    activate();
+    db.saveBudgetSettings(settings(rule(100)));
+    const turn = { origin: "automation" as const, provider: "codex", projectId: project.id, model: "modelo", automationId: "a1" };
+    const prior = (id: string) => ({ ...call(id, 20, { projectId: project.id, automationId: "a1", finishedAt: "2000-01-01T00:00:00.000Z" }),
+      origin: turn.origin, model: turn.model });
+    db.consumption.record([prior("a"), prior("b"), prior("b")]);
+    const check = () => {
+      const hold = db.reserveBudget(turn);
+      try { return db.consumptionView().budgets[0]?.pending?.estimatedTokens; }
+      finally { hold.release?.(); }
+    };
+    expect(check()).toBeNull();
+    expect(check()).toBeNull();
+    raw((connection) => new SqliteConsumptionStore(connection).record([prior("c")]));
+    expect(check()).toBe(20);
+    expect(() => db.consumption.admit([turn, turn], true)).toThrow("um turno por vez");
+    expect(db.consumptionView().budgets[0]?.pending).toBeUndefined();
+  });
+});
+
+describe("reservas de consumo no host", () => {
+  const participant = { provider: "claude" as const, model: "a" };
+  const text = () => ({ ...participant, origin: "coordination_text" as const, projectId: project.id });
+  function history(origin: ConsumptionRecord["origin"], automationId?: string) {
+    db.consumption.record([10, 20, 30].map((tokens, i) => ({
+      ...call(origin + i, tokens, { projectId: project.id, finishedAt: "2000-01-01T00:00:00.000Z", ...(automationId ? { automationId } : {}) }),
+      ...participant, origin
+    })));
+  }
+
+  it("soma as estimativas do plano por escopo, sem reservar na prévia, e protege a margem de uma automação concorrente", () => {
+    activate();
+    history("coordination_text");
+    history("coordination_consolidation");
+    history("automation", "a1");
+    db.saveBudgetSettings(settings(rule(65, { scope: "project", target: project.id }), rule(60, { scope: "automation", target: "a1" })));
+    const end = { ...text(), origin: "coordination_consolidation" as const };
+    expect(db.previewBudget([text(), text(), end]).refusal).toMatch(/do projeto.*84 estimados/);
+    expect(db.previewBudget([text(), end]).refusal).toBeNull();
+    expect(db.consumptionView().budgets[0]?.pending).toBeUndefined();
+    const first = db.reserveBudget({ ...text(), origin: "automation", automationId: "a1", minQuotaPercent: 15 });
+    expect(db.consumptionView().budgets).toMatchObject([
+      { used: 0, pending: { calls: 1, estimatedTokens: 28, withoutEstimate: 0 } }, { used: 0, pending: { calls: 1 } }
+    ]);
+    expect(db.reserveBudget(text()).refusal).toMatch(/Reserva mínima da automação: 15%/);
+    expect(db.previewBudget([{ ...text(), projectId: "outro" }]).refusal).toBeNull();
+    first.release!();
+    first.release!();
+    expect(db.reserveBudget(text()).refusal).toBeNull();
+    expect(db.consumptionView().budgets[1]?.pending).toBeUndefined();
+  });
+
+  it("não atribui um custo desconhecido, preserva o modo prévia e descarta reservas ao reabrir", () => {
+    activate("history");
+    db.saveBudgetSettings(settings(rule(100)));
+    expect(db.reserveBudget(text()).release).toBeUndefined();
+    activateConsumption(path, "budget", known);
+    expect(db.previewBudget([text(), text()])).toMatchObject({ serial: true, refusal: null });
+    const turn = db.reserveBudget(text());
+    expect(db.consumptionView().budgets[0]?.pending?.withoutEstimate).toBe(1);
+    expect(db.reserveBudget({ ...text(), provider: "codex" }).refusal).toMatch(/falta estimativa/);
+    turn.release!();
+    expect(db.reserveBudget(text()).refusal).toBeNull();
+    db.close();
+    db = new SqliteControlRoomStore(path);
+    expect(db.consumptionView().budgets[0]?.pending).toBeUndefined();
+  });
+
+  it("não usa a reserva mínima como saldo para uma chamada sem previsão", () => {
+    activate();
+    db.saveBudgetSettings(settings(rule(100)));
+    db.consumption.record([call("gasto", 85)]);
+    const turn = { ...text(), origin: "automation" as const, automationId: "a1", minQuotaPercent: 15 };
+    expect(db.reserveBudget(turn).refusal).toMatch(/sem estimativa.*Reserva mínima da automação: 15%/);
+    expect(db.consumptionView().budgets[0]?.pending).toBeUndefined();
+    expect(db.previewBudget([{ ...turn, minQuotaPercent: 14 }]).refusal).toBeNull();
+  });
+
+  function coordination(respond: GroupAcp["respond"]) {
+    const coordinator = createCoordinationService(db, service, { respond, options: async () => [
+      { id: "claude", label: "Claude", available: true, models: [{ id: "a", name: "Alpha" }] }
+    ] });
+    cleanup.unshift(() => coordinator.closeAll());
+    const conversationId = randomUUID();
+    db.createConversation({ id: conversationId, title: "Conversa", space: "code", projectId: project.id, createdAt: at, updatedAt: at });
+    return { coordinator, conversationId, create: (draft: "manual" | "model") => coordinator.create(conversationId, {
+      id: randomUUID(), text: "Pedido", references: [], coordinator: participant, draft, confirmExternal: true
+    }, true) };
+  }
+
+  it("recusa o conjunto antes da primeira subtarefa e só permite uma nova aprovação explícita", async () => {
+    activate();
+    history("coordination_text");
+    history("coordination_consolidation");
+    db.saveBudgetSettings(settings(rule(60)));
+    const respond = vi.fn<GroupAcp["respond"]>(async () => {});
+    const { coordinator, conversationId, create } = coordination(respond);
+    const { id } = await create("manual");
+    await expect(coordinator.approve(conversationId, id, { revision: 1, confirmExternal: true }, true)).rejects.toThrow(/56 estimados/);
+    db.saveBudgetSettings(settings(rule(100)));
+    expect(db.listCoordinationRuns(id)).toHaveLength(0);
+    expect(respond).not.toHaveBeenCalled();
+  });
+
+  it("planejamento sem estimativa ocupa a margem até o cancelamento, mesmo com transporte travado", async () => {
+    activate();
+    db.saveBudgetSettings(settings(rule(100)));
+    const respond = vi.fn<GroupAcp["respond"]>(() => new Promise(() => {}));
+    const { coordinator, conversationId, create } = coordination(respond);
+    const { id } = await create("model");
+    expect(respond).toHaveBeenCalledOnce();
+    expect(db.reserveBudget(text()).refusal).toMatch(/falta estimativa/);
+    coordinator.cancel(conversationId, id);
+    await vi.waitFor(() => expect(coordinator.hasActive()).toBe(false));
+    expect(db.consumptionView().budgets[0]?.pending).toBeUndefined();
+    expect(respond).toHaveBeenCalledOnce();
+  });
+
+  it("serializa subtarefas sem histórico e contabiliza o retorno antes de admitir a próxima", async () => {
+    activate();
+    db.saveBudgetSettings(settings(rule(100)));
+    const respond = vi.fn<GroupAcp["respond"]>(async ({ onUsage, onText }) => {
+      expect(db.consumptionView().budgets[0]?.pending).toMatchObject({ calls: 1, withoutEstimate: 1 });
+      onUsage?.({ total: 94 });
+      onText("ok");
+    });
+    const { coordinator, conversationId, create } = coordination(respond);
+    const { id, plan } = await create("manual");
+    await coordinator.save(conversationId, id, { expectedRevision: 1, plan: { ...plan, subtasks: [...plan.subtasks, { ...plan.subtasks[0], id: "s2" }] } }, true);
+    await coordinator.approve(conversationId, id, { revision: 2, confirmExternal: true }, true);
+    await vi.waitFor(() => expect(coordinator.hasActive()).toBe(false));
+    expect(respond).toHaveBeenCalledOnce();
+    expect(db.listCoordinationRuns(id)[0]).toMatchObject({ status: "partial", results: [
+      { status: "done" }, { status: "failed", error: expect.stringMatching(refused) }
+    ] });
+    expect(db.consumption.list().filter((item) => item.coverage === "not_started")).toHaveLength(2);
+    expect(db.consumptionView().budgets[0]).toMatchObject({ used: 94, withoutTotal: 0 });
+    expect(db.consumptionView().budgets[0]?.pending).toBeUndefined();
+  });
+});
+
 describe("bloqueios antes do envio", () => {
   function host() {
     const registry = acpRegistry({}, (id) => db.getProviderPreferences(id) ?? preferences());
@@ -334,6 +508,34 @@ describe("bloqueios antes do envio", () => {
     await executor.start(taskId, "claude");
     await vi.waitFor(() => expect(executor.hasActiveRuns()).toBe(false), { timeout: 5_000 });
     expect(run).toHaveBeenCalledOnce();
+  });
+
+  it("automação manual respeita reservas em outro fluxo e libera a sua mesmo se o agente falhar", async () => {
+    const { executor, run } = host();
+    const automations = new AutomationService({ store: db.automations, service, executor, now: () => new Date(at), blocked: () => false,
+      quota: async () => ({ windows: [{ name: "conta", usedPercent: 10, resetAt: null, durationMinutes: 300 }], budgetUsedPercent: null }) });
+    cleanup.unshift(() => automations.close());
+    automations.start(0);
+    const { id } = automations.create({ name: "Diária", projectId: project.id, directoryId: project.directories[0]!.id, prompt: "Analise", provider: "codex", schedule: { type: "daily", time: "11:00", timeZone: "UTC" } });
+    activate();
+    db.saveBudgetSettings(settings(rule(100)));
+    const planner = db.reserveBudget({ origin: "coordination_planning", projectId: project.id, provider: "claude", model: "a" });
+    automations.runNow(id);
+    await vi.waitFor(() => { automations.tick(); expect(automations.runs(id)[0]).toMatchObject({
+      status: "skipped", reasonCode: "quota", reason: expect.stringMatching(/falta estimativa/), taskId: null
+    }); });
+    expect(run).not.toHaveBeenCalled();
+    planner.release!();
+    let pending;
+    run.mockImplementationOnce(async () => {
+      pending = db.consumptionView().budgets[0]?.pending;
+      throw new Error("falha simulada");
+    });
+    automations.runNow(id);
+    await vi.waitFor(() => { automations.tick(); expect(automations.runs(id).some((item) => item.status === "failed")).toBe(true); }, { timeout: 5_000 });
+    expect(run).toHaveBeenCalledOnce();
+    expect(pending).toMatchObject({ calls: 1, withoutEstimate: 1 });
+    expect(db.consumptionView().budgets[0]?.pending).toBeUndefined();
   });
 
   it("automação: não cria tarefa quando o orçamento dela está bloqueado", async () => {
@@ -429,5 +631,10 @@ describe("API", () => {
     db.consumption.record([call("gasto", 75)]);
     activate();
     expect((await read()).budgets.map(({ scope, used, state }) => [scope, used, state])).toEqual([["global", 75, "warning"], ["project", 0, "ok"]]);
+    const hold = db.reserveBudget({ provider: "codex", origin: "automation", model: null, projectId: null });
+    expect((await read()).budgets[0]).toMatchObject({ used: 75, pending: { calls: 1, estimatedTokens: null, withoutEstimate: 1 } });
+    expect((await read()).budgets[1]?.pending).toBeUndefined();
+    hold.release!();
+    expect((await read()).budgets[0]?.pending).toBeUndefined();
   });
 });

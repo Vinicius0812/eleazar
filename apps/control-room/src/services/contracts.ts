@@ -173,7 +173,7 @@ export type {
 export type { BudgetPeriod, BudgetRule, BudgetScope, BudgetSettings, BudgetStatus, ConsumptionView, ProviderLocalUsage } from "../../../../src/core/consumption-budget.js";
 export type { TokenField, UsageGroup, UsageHistory, UsageHistoryFilter, UsageItem, UsagePeriod, UsageRole, UsageState } from "../../../../src/core/usage-history-types.js";
 export type {
-  ExecutionFeedback, FeedbackRating, RoutingCriterion, RoutingDecision, RoutingIndicator, RoutingParticipant, RoutingRecord, RoutingSettings, RoutingSettingsView, RoutingStrategy
+  ExecutionFeedback, FeedbackRating, RoutingCandidate, RoutingCriterion, RoutingDecision, RoutingEstimate, RoutingEstimateFigure, RoutingEstimateOption, RoutingFallback, RoutingIndicator, RoutingParticipant, RoutingRecord, RoutingSettings, RoutingSettingsView, RoutingSimulation, RoutingSimulationInput, RoutingSimulationPlace, RoutingStrategy
 } from "../../../../src/core/routing-intelligence-types.js";
 export type { AutomationSchedule } from "../../../../src/core/automation-schedule.js";
 export type {
@@ -242,10 +242,13 @@ export interface ControlRoomClient {
   /** Newest first; `before` is the id of the last run already read. */
   listAutomationRuns?(id: string, page?: { limit?: number; before?: string }): Promise<import("../../../../src/core/automations.js").AutomationRun[]>;
   /** Routing intelligence. The ranking is the choice Automático would make now; nothing is started. */
-  getRoutingSettings?(projectId?: string): Promise<import("../../../../src/core/routing-intelligence-types.js").RoutingSettingsView>;
+  getRoutingSettings?(projectId?: string, kind?: TaskPurpose): Promise<import("../../../../src/core/routing-intelligence-types.js").RoutingSettingsView>;
   /** Null removes the choice of the scope: the project inherits, the global returns to the initial values. */
-  saveRoutingSettings?(settings: import("../../../../src/core/routing-intelligence-types.js").RoutingSettings | null, projectId?: string): Promise<import("../../../../src/core/routing-intelligence-types.js").RoutingSettingsView>;
-  getRoutingRanking?(filter: RoutingFilter): Promise<import("../../../../src/core/routing-intelligence-types.js").RoutingRecord>;
+  saveRoutingSettings?(settings: import("../../../../src/core/routing-intelligence-types.js").RoutingSettings | null, projectId?: string, kind?: TaskPurpose): Promise<import("../../../../src/core/routing-intelligence-types.js").RoutingSettingsView>;
+  /** An older host answers without the estimate. */
+  getRoutingRanking?(filter: RoutingFilter): Promise<import("../../../../src/core/routing-intelligence-types.js").RoutingRecord & { estimate?: import("../../../../src/core/routing-intelligence-types.js").RoutingEstimate }>;
+  /** The choice for a hypothetical task, beside the current one. Nothing is saved and no provider is asked. */
+  simulateRouting?(filter: RoutingFilter, input: import("../../../../src/core/routing-intelligence-types.js").RoutingSimulationInput): Promise<import("../../../../src/core/routing-intelligence-types.js").RoutingSimulation>;
   listRoutingDecisions?(filter: RoutingFilter): Promise<{ items: import("../../../../src/core/routing-intelligence-types.js").RoutingDecision[] }>;
   rateExecution?(executionId: string, rating: import("../../../../src/core/routing-intelligence-types.js").FeedbackRating | null): Promise<{ feedback: import("../../../../src/core/routing-intelligence-types.js").ExecutionFeedback | null }>;
   /** Multi-agent plans of a Code conversation. Optional for older hosts and offline fixtures. */

@@ -21,6 +21,16 @@ function fakeClient(current: ConsumptionView) {
 }
 const show = (client: ControlRoomClient) => render(<OrchestrationPage client={client} projects={[project]} revision={0} location={{ projectId: "", areaId: "", view: "budgets" }} />);
 
+it("separates estimates in flight from measured consumption and flags missing estimates", async () => {
+  const { client } = fakeClient(view({ budgets: [
+    status({ pending: { calls: 2, estimatedTokens: 42, withoutEstimate: 0 } }),
+    status({ scope: "project", target: "p1", pending: { calls: 1, estimatedTokens: null, withoutEstimate: 1 } })
+  ] }));
+  show(client);
+  expect(await screen.findByText(/Reservas em andamento: 2.*42 tokens estimados/)).toBeInTheDocument();
+  expect(screen.getByText(/Sem estimativa suficiente/)).not.toHaveTextContent("0 tokens estimados");
+});
+
 it("shows the state of each budget, that the chat is included and what has no known total", async () => {
   const { client } = fakeClient(view({ budgets: [status(), status({ scope: "project", target: "p1", state: "ok", used: 0, percent: 0, withoutTotal: 2 }),
     status({ scope: "provider", target: "codex", source: "card", state: "warning", used: 700, percent: 70 })] }));

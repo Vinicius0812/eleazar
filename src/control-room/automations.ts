@@ -236,12 +236,17 @@ export class AutomationService {
       const { reading } = known;
       store.updateRun(run.id, { quota: { provider, verified: Boolean(reading.windows?.length), windows: reading.windows ?? [], budgetUsedPercent: reading.budgetUsedPercent } });
       // The block of the budget and the reserve of the automation both apply, so the stricter one always wins.
-      const refusal = service.store.budgetRefusal?.({ provider, ...scope });
+      const refusal = service.store.budgetRefusal?.({ provider, ...scope }) ??
+        (automation.provider === "auto" ? null : service.store.previewBudget?.([{
+          provider, ...scope, model: automation.model, origin: "automation", minQuotaPercent: limits.minQuotaPercent
+        }]).refusal);
       return refusal ? { code: "quota" as const, reason: refusal } : assessQuota(executor.registry.label(provider), reading, limits);
     };
     return {
       check,
       automationId: automation.id,
+      minQuotaPercent: limits.minQuotaPercent,
+      budgetDenied: (reason) => store.updateRun(run.id, { reasonCode: "quota", reason }),
       ...(automation.lean ? { lean: true as const } : {}),
       permissionTimeoutMs: limits.permissionTimeoutMinutes * 60_000,
       admit: async (provider, stage) => {

@@ -214,12 +214,49 @@ describe("provider status service", () => {
     expect(status.quotaSignal("antigravity")).toBeNull();
     await status.updatePreferences("antigravity", { dailyTokenBudget: 1_000 });
     expect(store.getProviderPreferences("antigravity")).toMatchObject({ dailyTokenBudget: 1_000 });
-    expect(status.quotaSignal("antigravity")).toEqual({ usedPercent: 90, source: "budget" });
+    const signal = status.quotaSignal("antigravity");
+    expect(signal).toEqual({ usedPercent: 90, source: "budget", resetAt: expect.any(String) });
+    expect(Date.parse(signal!.resetAt!)).toBeGreaterThan(Date.now());
     const listed = (await status.list(true)).find((item) => item.provider === "antigravity");
     expect(listed?.usage).toMatchObject({ todayTokens: 900, quota: { usedPercent: 90, state: "low", dailyTokenBudget: 1_000 } });
     await status.updatePreferences("antigravity", { dailyTokenBudget: null });
     expect(store.getProviderPreferences("antigravity")?.dailyTokenBudget).toBeUndefined();
     store.close();
+  });
+
+  it("mantém a cota esgotada até a renovação e só a libera depois de uma nova leitura", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "eleazar-provider-status-")); temporaryDirectories.push(directory);
+    const store = new SqliteControlRoomStore(join(directory, "control-room.sqlite"));
+    let now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      const resetAt = new Date(now + 3_600_000).toISOString();
+      const window = (name: string, usedPercent: number) => ({ name, usedPercent, resetAt, durationMinutes: 300 });
+      const account = (usedPercent: number) => ({ usedPercent: 10, resetAt, windowDurationMins: 300, lifetimeTokens: null, todayTokens: null,
+        windows: [window("conta, janela principal", 10), window("conta, janela secundária", usedPercent), window("codex_outro, janela principal", 100)] });
+      const read = vi.fn(async (): Promise<ReturnType<typeof account> | null> => account(100));
+      const status = new ProviderStatusService(new Orchestrator(registryOf([adapter("codex")])), new ControlRoomService(store), { read });
+      expect((await status.list())[0]?.usage.quota).toMatchObject({ usedPercent: 100, state: "exhausted" });
+      now += 30 * 60_000;
+      expect(status.quotaSignal("codex")).toMatchObject({ usedPercent: 100, source: "account", resetAt });
+      expect(status.quotaSignal("codex")?.unconfirmed).toBeUndefined();
+
+      now += 31 * 60_000;
+      expect(status.quotaSignal("codex")).toMatchObject({ unconfirmed: true });
+      read.mockResolvedValueOnce(null);
+      await status.refreshQuota(["codex"]);
+      expect(status.quotaSignal("codex")).toMatchObject({ unconfirmed: true });
+      await status.refreshQuota(["codex"]);
+      expect(read).toHaveBeenCalledTimes(2);
+
+      now += 60_000;
+      read.mockResolvedValue({ ...account(5), windows: [{ ...window("conta, janela principal", 5), resetAt: new Date(now + 3_600_000).toISOString() }] });
+      await status.refreshQuota(["claude"]);
+      expect(read).toHaveBeenCalledTimes(2);
+      await status.refreshQuota(["codex"]);
+      expect(status.quotaSignal("codex")).toMatchObject({ usedPercent: 5, windows: [{ usedPercent: 5 }] });
+      expect(status.quotaSignal("codex")?.unconfirmed).toBeUndefined();
+    } finally { clock.mockRestore(); store.close(); }
   });
 
   it("mantem o provider disponivel sem inventar quota quando a leitura de conta falha", async () => {
