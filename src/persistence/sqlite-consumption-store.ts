@@ -10,7 +10,9 @@ import {
   type BudgetPeriod, type BudgetSettings, type BudgetStatus, type BudgetUsageRow, type ConsumptionSettings, type ConsumptionView, type ProviderLocalUsage
 } from "../core/consumption-budget.js";
 import { importedConsumption } from "../core/consumption-history.js";
+import type { Charge, ChargeInput, ConsumptionPlan, PriceInput, PriceVersion } from "../core/consumption-insights-types.js";
 import type { TokenUsage } from "../core/contracts.js";
+import { budgetActivity, listBudgetEvents, listCharges, listPrices, recordBudgetEvents, removeCharge, saveCharge, savePrice } from "./consumption-plan-rows.js";
 import { nullableString, stringValue, type Row } from "./control-room-rows.js";
 
 export interface ConsumptionFilter {
@@ -50,13 +52,23 @@ export class SqliteConsumptionStore implements ConsumptionSink {
   record(records: readonly ConsumptionRecord[]): void {
     if (!records.length) return;
     this.#db.transaction(() => {
+      let consumed = false;
       for (const next of mergeConsumption(records)) {
         const stored = this.get(next.id);
         const merged = stored ? mergeConsumption([stored, next])[0]! : next;
         // The progress of a coordination is saved several times per second and rarely changes a call.
         if (!stored || !isDeepStrictEqual(stored, merged)) this.#db.prepare(upsert).run(toRow(merged));
+        if (merged.tokens.total && merged.tokens.total !== stored?.tokens.total) consumed = true;
       }
+      if (consumed) this.#noteBudgets();
     }).immediate();
+  }
+
+  /** Alerts reached by what was just recorded. Settings that cannot be read are reported by who uses them, not here. */
+  #noteBudgets(now = new Date()): void {
+    let settings: ConsumptionSettings;
+    try { settings = this.settings(); } catch { return; }
+    if (settings.stage !== "legacy") recordBudgetEvents(this.#db, settings, this.budgetStatuses(now, settings), now);
   }
 
   /**
@@ -86,6 +98,7 @@ export class SqliteConsumptionStore implements ConsumptionSink {
       const stored = this.get(id);
       if (!stored || hasTokens(stored.tokens)) return false;
       this.#db.prepare(upsert).run(toRow({ ...stored, tokens, coverage: "reported" }));
+      if (tokens.total) this.#noteBudgets();
       return true;
     }).immediate();
   }
@@ -142,8 +155,21 @@ export class SqliteConsumptionStore implements ConsumptionSink {
     }).immediate();
   }
   saveBudgetSettings(budget: BudgetSettings): void {
-    this.#db.transaction(() => this.saveSettings({ ...this.settings(), budget: parseBudgetSettings(budget) })).immediate();
+    this.#db.transaction(() => {
+      this.saveSettings({ ...this.settings(), budget: parseBudgetSettings(budget) });
+      this.#noteBudgets();
+    }).immediate();
   }
+
+  /** What the consumption center needs besides the facts. The projection only exists where the budgets do. */
+  plan(now = new Date()): ConsumptionPlan {
+    const view = this.view(now);
+    const since = view.budgets.reduce<string | null>((first, item) => first === null || item.since < first ? item.since : first, null);
+    return { view, prices: listPrices(this.#db), charges: listCharges(this.#db), events: listBudgetEvents(this.#db), activity: since === null ? [] : budgetActivity(this.#db, since) };
+  }
+  savePrice(price: PriceInput, now = new Date()): PriceVersion { return savePrice(this.#db, price, now); }
+  saveCharge(charge: ChargeInput, now = new Date()): Charge { return saveCharge(this.#db, charge, now); }
+  removeCharge(id: number): boolean { return removeCharge(this.#db, id); }
 
   /** A call counts when it ended, like the original budget; one without an end counts when it was made. */
   usageRows(now: Date, currentOnly = false): BudgetUsageRow[] {
@@ -179,7 +205,11 @@ export class SqliteConsumptionStore implements ConsumptionSink {
   /** Why a local budget refuses the call, or null. Only the "budget" stage blocks. */
   refusal(call: BudgetCall, now = new Date()): string | null {
     const settings = this.settings();
-    return settings.stage === "budget" ? budgetRefusal(this.budgetStatuses(now, settings), call, settings.budget.blockPercent) : null;
+    if (settings.stage !== "budget") return null;
+    const statuses = this.budgetStatuses(now, settings);
+    const refused = budgetRefusal(statuses, call, settings.budget.blockPercent);
+    if (refused !== null) recordBudgetEvents(this.#db, settings, statuses, now, call);
+    return refused;
   }
 
   /** Null in the "legacy" stage. */

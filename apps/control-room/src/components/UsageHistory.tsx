@@ -10,7 +10,7 @@ const periods: Array<{ value: UsagePeriod; label: string }> = [
   { value: "24h", label: "Últimas 24 horas" }, { value: "7d", label: "Últimos 7 dias" }, { value: "30d", label: "Últimos 30 dias" },
   { value: "90d", label: "Últimos 90 dias" }, { value: "all", label: "Todo o histórico" }
 ];
-const roleLabel: Record<UsageRole, string> = { task: "Tarefa", write: "Subtarefa de escrita", text: "Subtarefa de texto", planning: "Planejamento", review: "Revisão", consolidation: "Consolidação",
+export const roleLabel: Record<UsageRole, string> = { task: "Tarefa", write: "Subtarefa de escrita", text: "Subtarefa de texto", planning: "Planejamento", review: "Revisão", consolidation: "Consolidação",
   automation: "Automação", chat: "Chat", group_chat: "Chat em grupo", suggestion: "Sugestão", cli: "Terminal" };
 const stateLabel: Record<UsageState, string> = { waiting: "Aguardando", running: "Em execução", completed: "Concluída", failed: "Falhou", cancelled: "Cancelada", interrupted: "Interrompida" };
 export const usageFields: ReadonlyArray<readonly [TokenField, string]> = [["total", "no total"], ["input", "de entrada"], ["output", "de saída"], ["thinking", "de raciocínio"], ["cacheRead", "lidos do cache"]];

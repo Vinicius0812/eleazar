@@ -107,6 +107,29 @@ describe("HTTP Control Room client", () => {
     await createHttpControlRoomClient("/api/control-room").getUsageHistory!({ period: "7d", projectId: "a/b", model: "x&y", group: "tokens:total", limit: 50 });
     expect(fetch.mock.calls[0]?.[0]).toBe("/api/control-room/usage-history?period=7d&projectId=a%2Fb&model=x%26y&group=tokens%3Atotal&limit=50");
   });
+  it("sends only the chosen filters of the consumption center", async () => {
+    const fetch = vi.fn(async (..._input: unknown[]) => Response.json({}));
+    stubApi(fetch as unknown as typeof globalThis.fetch);
+    await createHttpControlRoomClient("/api/control-room").getConsumptionCenter!({ period: "custom", from: "2026-12-01", to: "2026-12-05", model: "x&y", groupBy: "agentId" });
+    expect(fetch.mock.calls[0]?.[0]).toBe("/api/control-room/consumption/center?period=custom&from=2026-12-01&to=2026-12-05&model=x%26y&groupBy=agentId");
+  });
+  it("exports the consumption with the same filters and reports a refusal", async () => {
+    const fetch = vi.fn(async (..._input: unknown[]) => new Response("a;b"));
+    stubApi(fetch as unknown as typeof globalThis.fetch);
+    const api = createHttpControlRoomClient("/api/control-room");
+    const file = await api.exportConsumption!({ period: "all", model: "x&y", groupBy: "taskId" }, "csv");
+    // The Blob of jsdom has no text(), but its FileReader reads the real content.
+    const content = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(reader.error);
+      reader.readAsText(file);
+    });
+    expect(content).toBe("a;b");
+    expect(fetch.mock.calls[0]?.[0]).toBe("/api/control-room/consumption/export?period=all&model=x%26y&groupBy=taskId&format=csv");
+    fetch.mockResolvedValueOnce(Response.json({ error: "Rota nao encontrada." }, { status: 404 }));
+    await expect(api.exportConsumption!({}, "json")).rejects.toMatchObject({ message: "Rota nao encontrada.", status: 404 });
+  });
   it("reads the consumption stage and saves only the budgets", async () => {
     const fetch = vi.fn(async (..._input: unknown[]) => Response.json({}));
     stubApi(fetch as unknown as typeof globalThis.fetch);
@@ -115,6 +138,17 @@ describe("HTTP Control Room client", () => {
     await api.saveBudgets!({ alerts: [70, 85], blockPercent: 90, rules: [] });
     expect(fetch.mock.calls.map(([url]) => url)).toEqual(["/api/control-room/consumption", "/api/control-room/consumption/budget"]);
     expect(fetch.mock.calls[1]?.[1]).toMatchObject({ method: "POST", body: '{"budget":{"alerts":[70,85],"blockPercent":90,"rules":[]}}' });
+  });
+  it("saves prices and real charges apart from the budgets", async () => {
+    const fetch = vi.fn(async (..._input: unknown[]) => Response.json({}));
+    stubApi(fetch as unknown as typeof globalThis.fetch);
+    const api = createHttpControlRoomClient("/api/control-room");
+    await api.saveConsumptionPrice!({ provider: "codex", model: "m1", channel: "agent", billing: "subscription", currency: "USD", rates: null, effectiveFrom: null });
+    await api.saveConsumptionCharge!({ provider: "codex", billing: "credits", amount: 5, currency: "USD", chargedOn: "2026-12-05" });
+    await api.removeConsumptionCharge!(3);
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual(["/api/control-room/consumption/prices", "/api/control-room/consumption/charges", "/api/control-room/consumption/charges"]);
+    expect(fetch.mock.calls[0]?.[1]).toMatchObject({ method: "POST", body: expect.stringContaining('{"price":{"provider":"codex"') });
+    expect(fetch.mock.calls[2]?.[1]).toMatchObject({ method: "POST", body: '{"remove":3}' });
   });
   it("addresses the routing settings, ranking and ratings", async () => {
     const fetch = vi.fn(async (..._input: unknown[]) => Response.json({}));

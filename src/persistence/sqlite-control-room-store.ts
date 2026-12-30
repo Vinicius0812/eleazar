@@ -45,6 +45,9 @@ import type { Coordination, CoordinationIndexRow, CoordinationRun, CoordinationS
 import type { ExecutionFeedback, RoutingDecision, RoutingDecisionFilter, RoutingEvidence, RoutingSettings, RoutingStore } from "../core/routing-intelligence-types.js";
 import type { UnifiedUsage, UsageExecutionRow, UsagePlanningRow, UsageRunRow, UsageScope } from "../core/usage-history-types.js";
 import { scopesOverlap, type WriteScope } from "../core/write-scope.js";
+import type { ConsumptionCenterStore } from "../core/consumption-center-types.js";
+import type { Charge, ChargeInput, ConsumptionPlan, ConsumptionPlanStore, PriceInput, PriceVersion } from "../core/consumption-insights-types.js";
+import { consumptionNames, legacyFacts, unifiedFacts } from "./consumption-center-rows.js";
 import { readUnifiedUsage } from "./consumption-readings.js";
 import { SqliteAutomationStore } from "./sqlite-automation-store.js";
 import { SqliteConsumptionStore } from "./sqlite-consumption-store.js";
@@ -67,7 +70,7 @@ export function readProviderPreferences(databasePath: string): Map<string, Provi
 }
 
 /** SQLite persistence for the local Control Room. Database paths normally live under .eleazar/. */
-export class SqliteControlRoomStore implements ControlRoomStore, ConversationStore, CoordinationStore, LateConsumptionStore, ConsumptionReadingStore {
+export class SqliteControlRoomStore implements ControlRoomStore, ConversationStore, CoordinationStore, LateConsumptionStore, ConsumptionReadingStore, ConsumptionCenterStore, ConsumptionPlanStore {
   readonly #db: Database.Database;
   #closed = false;
   readonly automations: SqliteAutomationStore;
@@ -114,6 +117,10 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
   consumptionView(now?: Date): ConsumptionView { return this.consumption.view(now); }
   saveBudgetSettings(settings: BudgetSettings): void { this.consumption.saveBudgetSettings(settings); }
   localUsage(now?: Date): Map<string, ProviderLocalUsage> | null { return this.consumption.localUsage(now); }
+  consumptionPlan(now?: Date): ConsumptionPlan { return this.consumption.plan(now); }
+  saveConsumptionPrice(price: PriceInput, now?: Date): PriceVersion { return this.consumption.savePrice(price, now); }
+  saveConsumptionCharge(charge: ChargeInput, now?: Date): Charge { return this.consumption.saveCharge(charge, now); }
+  removeConsumptionCharge(id: number): boolean { return this.consumption.removeCharge(id); }
 
   /** Reads the attempt as it is now. Called inside the transaction that changed it. */
   #recordExecution(executionId: string): void {
@@ -1308,6 +1315,13 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
 
   readUnifiedUsage(scope: UsageScope): UnifiedUsage | null {
     return this.consumption.settings().stage === "legacy" ? null : readUnifiedUsage(this.#db, this.consumption, scope);
+  }
+  /** The same source of the usage history: the registry once activated, or the original records, never both. */
+  readConsumptionFacts(range: Parameters<ConsumptionCenterStore["readConsumptionFacts"]>[0]): ReturnType<ConsumptionCenterStore["readConsumptionFacts"]> {
+    return this.consumption.settings().stage === "legacy" ? { reading: "legacy", facts: legacyFacts(this.#db, range) } : { reading: "unified", facts: unifiedFacts(this.#db, range) };
+  }
+  consumptionNames(dimension: Parameters<ConsumptionCenterStore["consumptionNames"]>[0], ids: readonly string[]): Map<string, string> {
+    return consumptionNames(this.#db, dimension, ids);
   }
   listUsageExecutions(scope: UsageScope): UsageExecutionRow[] {
     const rows = this.#db.prepare(`${usageExecutionSql}

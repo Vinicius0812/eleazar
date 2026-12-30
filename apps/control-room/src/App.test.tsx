@@ -118,6 +118,25 @@ describe("Automações", () => {
   });
 });
 
+describe("Consumo", () => {
+  it("opens from navigation with the quotas and reads again on refresh", async () => {
+    window.location.hash = "#/projects";
+    const user = userEvent.setup();
+    const getConsumptionCenter = vi.fn(async () => { throw new Error("Falha local"); });
+    const api: ControlRoomClient = { ...client(), getConsumptionCenter };
+    vi.spyOn(api, "getProviderStatuses").mockResolvedValue([providerStatus("codex")]);
+    render(<App client={api} />);
+    await user.click(await screen.findByRole("link", { name: "Consumo" }));
+    expect(await screen.findByRole("heading", { name: "Central de Consumo", level: 1 })).toBeInTheDocument();
+    expect(window.location.hash).toBe("#/consumption");
+    expect(await screen.findByText("Cota não informada pelo provedor.")).toBeInTheDocument();
+    expect(await screen.findByText("Falha local")).toBeInTheDocument();
+    const before = getConsumptionCenter.mock.calls.length;
+    await user.click(screen.getByRole("button", { name: "Atualizar" }));
+    await waitFor(() => expect(getConsumptionCenter.mock.calls.length).toBeGreaterThan(before));
+  });
+});
+
 describe("Orquestração", () => {
   it("opens from navigation and refreshes only its own index", async () => {
     window.location.hash = "#/projects";
@@ -1450,7 +1469,7 @@ describe("Control Room routes", () => {
     expect(await screen.findByText("Modo local · API loopback")).toBeInTheDocument();
     expect(await screen.findByRole("heading", { name: "O que vamos construir?" })).toBeInTheDocument();
     const menu = within(screen.getByRole("navigation", { name: "Navegação principal" }));
-    expect(menu.getAllByRole("link").map((link) => link.textContent)).toEqual(["Início", "Chat", "Tarefas", "Projetos", "Central Git", "Orquestração", "Automações", "Histórico", "Configurações"]);
+    expect(menu.getAllByRole("link").map((link) => link.textContent)).toEqual(["Início", "Chat", "Tarefas", "Projetos", "Central Git", "Orquestração", "Automações", "Consumo", "Histórico", "Configurações"]);
     expect(menu.getByRole("link", { name: "Chat" })).toHaveAttribute("aria-current", "location");
     expect(screen.getAllByRole("link", { name: "Nova conversa" }).every((link) => link.getAttribute("href") === "#/chat")).toBe(true);
     expect(screen.queryByRole("heading", { name: "Próximas tarefas" })).not.toBeInTheDocument();

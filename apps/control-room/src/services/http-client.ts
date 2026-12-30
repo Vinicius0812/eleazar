@@ -145,7 +145,16 @@ export function createHttpControlRoomClient(baseUrl = apiBase): ControlRoomClien
       return request(`/usage-history?${filterQuery(filter)}`, { cache: "no-store" });
     },
     getConsumption() { return request("/consumption", { cache: "no-store" }); },
+    getConsumptionCenter(filter) { return request(`/consumption/center?${filterQuery(filter)}`, { cache: "no-store" }); },
+    async exportConsumption(filter, format) {
+      const response = await fetch(`${baseUrl}/consumption/export?${filterQuery({ ...filter, format })}`, { cache: "no-store" });
+      if (!response.ok) throw Object.assign(new Error(errorMessage(await response.json().catch(() => ({})), response.status)), { status: response.status });
+      return response.blob();
+    },
     saveBudgets(budget) { return request("/consumption/budget", { method: "POST", body: JSON.stringify({ budget }) }); },
+    saveConsumptionPrice(price) { return request("/consumption/prices", { method: "POST", body: JSON.stringify({ price }) }); },
+    saveConsumptionCharge(charge) { return request("/consumption/charges", { method: "POST", body: JSON.stringify({ charge }) }); },
+    removeConsumptionCharge(id) { return request("/consumption/charges", { method: "POST", body: JSON.stringify({ remove: id }) }); },
     getRoutingSettings(projectId) { return request("/routing/settings" + scopeQuery(projectId), { cache: "no-store" }); },
     saveRoutingSettings(settings, projectId) { return request("/routing/settings" + scopeQuery(projectId), { method: "POST", body: JSON.stringify({ settings }) }); },
     getRoutingRanking(filter) { return request(`/routing/ranking?${filterQuery(filter)}`, { cache: "no-store" }); },

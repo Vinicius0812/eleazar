@@ -234,7 +234,7 @@ O backup contém dados privados e fica no disco até você apagá-lo. Os anexos 
 
 **Resultado da 9.2,** informado pelo mantenedor: aprovada nas 11 verificações da época, incluindo WAL, integridade, interrupção e repetição. O banco original ficou intacto, e nenhuma migração foi feita em produção.
 
-**Resultado da 9.3,** informado pelo mantenedor: a cópia isolada da amostra real da 9.2 passou nas 23 verificações. O histórico foi de 7 para 10 chamadas, incluindo 3 do chat. Os 14 filtros, o bloqueio simulado e a reversão foram aprovados. A importação e a ativação em produção (9.3.6) seguem pendentes.
+**Resultado da 9.3,** informado pelo mantenedor: a cópia isolada da amostra real da 9.2 passou nas 23 verificações. O histórico foi de 7 para 10 chamadas, incluindo 3 do chat. Os 14 filtros, o bloqueio simulado e a reversão foram aprovados. A importação e a ativação em produção (9.3.6) foram depois confirmadas localmente pelo mantenedor.
 
 ### Benchmark sintético
 
@@ -270,7 +270,7 @@ Nessa medição, os cartões ficaram mais rápidos; o histórico completo e a ve
 
 ## Plano de migração sem perda
 
-Os passos 1 a 3 foram implementados na etapa 9.1, com [validação automatizada concluída](roadmap.md). Os passos 4 e 5 foram implementados na 9.2, com testes automatizados e [validação em cópia isolada](#validar-em-uma-cópia-do-banco-real) aprovados, mas ainda não executados em produção. A troca das leituras, no passo 6, foi implementada na 9.3, desligada por padrão, com testes automatizados e validação em cópia isolada aprovados; a ativação em produção (9.3.6) segue pendente. O passo 7 é uma regra permanente desta etapa.
+Os passos 1 a 3 foram implementados na etapa 9.1, com [validação automatizada concluída](roadmap.md). Os passos 4 e 5 foram implementados na 9.2, com testes automatizados e [validação em cópia isolada](#validar-em-uma-cópia-do-banco-real) aprovados. A troca das leituras, no passo 6, foi implementada na 9.3, desligada por padrão, com testes automatizados e validação em cópia isolada aprovados. A importação e a ativação em produção (9.3.6) foram confirmadas localmente pelo mantenedor. O passo 7 é uma regra permanente desta etapa.
 
 1. **Fechar as lacunas de captura:** passar `onUsage` no grupo, ler o uso das APIs, guardar o das sugestões e da CLI, e ler o cache gravado. Vale só para chamadas novas.
 2. **Criar a tabela:** uma migração aditiva, com `id` como chave única e sem exclusão em cascata a partir de tarefas ou conversas. Exige [backup](INSTALACAO.md#backup-antes-de-atualizar), porque o banco não volta à versão anterior.

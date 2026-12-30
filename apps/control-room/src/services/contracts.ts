@@ -222,7 +222,16 @@ export interface ControlRoomClient {
   getUsageHistory?(filter: import("../../../../src/core/usage-history-types.js").UsageHistoryFilter): Promise<import("../../../../src/core/usage-history-types.js").UsageHistory>;
   /** Stage of the consumption readings, the local budgets and their current state. The stage only changes in the terminal. */
   getConsumption?(): Promise<ConsumptionView>;
+  /** Totals, timeline, comparison and groupings of the consumption center. */
+  getConsumptionCenter?(filter: import("../../../../src/core/consumption-center-types.js").CenterFilter): Promise<import("../../../../src/core/consumption-center-types.js").ConsumptionCenter>;
+  /** The same reading in a file, with every group. */
+  exportConsumption?(filter: import("../../../../src/core/consumption-center-types.js").CenterFilter, format: "csv" | "json"): Promise<Blob>;
   saveBudgets?(budget: BudgetSettings): Promise<ConsumptionView>;
+  /** A new version of a price. Earlier versions are never changed. */
+  saveConsumptionPrice?(price: import("../../../../src/core/consumption-insights-types.js").PriceInput): Promise<unknown>;
+  /** An amount really paid, typed by the operator. */
+  saveConsumptionCharge?(charge: import("../../../../src/core/consumption-insights-types.js").ChargeInput): Promise<unknown>;
+  removeConsumptionCharge?(id: number): Promise<unknown>;
   /** Scheduled read-only analyses. Created disabled; an edit is refused when `revision` is no longer the current one. */
   listAutomations?(): Promise<import("../../../../src/core/automations.js").AutomationView[]>;
   createAutomation?(input: import("../../../../src/core/automations.js").AutomationDefinition): Promise<import("../../../../src/core/automations.js").AutomationView>;

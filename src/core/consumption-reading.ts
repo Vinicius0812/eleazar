@@ -7,7 +7,7 @@ import { usagePeriods, type UsagePeriod, type UsageRole } from "./usage-history-
 
 /** The unified registry in the shape of the usage history, and the comparison of both readings. Pure: it opens no store. */
 
-const roles: Readonly<Record<ConsumptionOrigin, UsageRole>> = {
+export const consumptionRoles: Readonly<Record<ConsumptionOrigin, UsageRole>> = {
   task: "task", automation: "automation", coordination_write: "write", coordination_text: "text", coordination_planning: "planning", coordination_review: "review",
   coordination_consolidation: "consolidation", chat: "chat", chat_coordinator: "chat", group_chat: "group_chat", editor_suggestion: "suggestion", commit_suggestion: "suggestion",
   cli_run: "cli", cli_probe: "cli", cross_review: "cli"
@@ -22,7 +22,7 @@ export function consumptionEntry(item: ConsumptionRecord): UsageEntry {
     const value = item.tokens[field];
     if (value !== null) usage[field] = value;
   }
-  return { id: item.id, role: roles[item.origin], state: item.state, at: item.at ?? "", startedAt: item.startedAt, finishedAt: item.finishedAt, durationMs: item.durationMs,
+  return { id: item.id, role: consumptionRoles[item.origin], state: item.state, at: item.at ?? "", startedAt: item.startedAt, finishedAt: item.finishedAt, durationMs: item.durationMs,
     provider: item.provider, model: item.model, projectId: item.projectId, areaId: item.areaId, title: null, usage: hasTokens(item.tokens) ? usage : null, coverage: item.coverage,
     source: { kind: "none" } };
 }

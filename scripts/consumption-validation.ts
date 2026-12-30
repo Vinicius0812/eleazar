@@ -119,7 +119,7 @@ export async function validateConsumption({ source, output, keepCopy = false }: 
       reconciled: reconciliation.ok,
       activationWaitedForImport: activationWaited,
       ...readings?.checks,
-      readingsPreservedTables: afterReadings.integrity.ok && changedTables(final.tables, afterReadings.tables).every((name) => name === "consumption_settings")
+      readingsPreservedTables: afterReadings.integrity.ok && changedTables(final.tables, afterReadings.tables).every((name) => name === "consumption_settings" || name === "consumption_budget_events")
     };
     const rows = (tables: Digests) => [...tables.values()].reduce((sum, table) => sum + table.rows, 0);
     return {

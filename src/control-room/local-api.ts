@@ -24,7 +24,7 @@ import { routeConversations } from "./routes/conversations.js";
 import { routeCoordinations } from "./routes/coordinations.js";
 import { routeExecutions } from "./routes/executions.js";
 import { routeFiles } from "./routes/files.js";
-import { routeConsumption, routeRoutingIntelligence, routeUsageHistory } from "./routes/insights.js";
+import { routeConsumption, routeConsumptionCenter, routeConsumptionPlan, routeRoutingIntelligence, routeUsageHistory } from "./routes/insights.js";
 import { routeMemories, routeProjectGit, routeProjects } from "./routes/projects.js";
 import { routeProviders } from "./routes/providers.js";
 import { routePublishing } from "./routes/publishing.js";
@@ -37,12 +37,12 @@ export type { ControlRoomApiServices } from "./routes/context.js";
 
 /** These check `areaId` themselves, each in its own way, so they come before `assertAreaBoundary`. */
 const areaAwareRoutes: readonly RouteHandler[] = [
-  routeUsageHistory, routeRoutingIntelligence, routeAreaMaintenance, routeMemories, routeCoordinations, routeConversations, routeAreas
+  routeUsageHistory, routeConsumptionCenter, routeRoutingIntelligence, routeAreaMaintenance, routeMemories, routeCoordinations, routeConversations, routeAreas
 ];
 /** No two of these answer the same address, so their order does not matter. */
 const generalRoutes: readonly RouteHandler[] = [
   routeExecutions, routeSettings, routeProviders, routeFiles, routeTemplates, routeCatalog, routeTerminals,
-  routeProjectGit, routeProjects, routeTasks, routeComparisons, routePublishing, routeAutomations, routeConsumption
+  routeProjectGit, routeProjects, routeTasks, routeComparisons, routePublishing, routeAutomations, routeConsumption, routeConsumptionPlan
 ];
 
 /** A small, local JSON API for the Control Room UI. Each domain lives in its own module under `routes/`. */

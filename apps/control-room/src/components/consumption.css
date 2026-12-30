@@ -1,0 +1,51 @@
+/* Extends orchestration.css. Every text uses --type-meta (13px) or larger. */
+.consumption-page { gap: 24px; }
+.consumption-page small { color: var(--text-muted); font-size: var(--type-meta); }
+.consumption-page [role="alert"] { color: var(--danger); }
+.consumption-page .usage-total:hover { background: var(--surface); }
+.consumption-figure { color: var(--text-strong); font-size: var(--type-heading-md); }
+.orchestration-page .consumption-dates { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
+.consumption-dates label { display: grid; gap: 6px; }
+.consumption-dates input { min-height: 40px; padding: 6px 10px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--surface); color: var(--text); font: inherit; }
+.consumption-timeline { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.orchestration-filters .consumption-toggle { display: flex; align-items: center; align-self: end; gap: 8px; min-height: 40px; }
+.consumption-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.consumption-legend span { width: 14px; height: 14px; border-radius: 3px; }
+.consumption-scroll { overflow-x: auto; padding: 4px; }
+.consumption-bars { display: flex; align-items: stretch; height: 200px; border-block-end: 1px solid var(--border-strong); }
+.consumption-bars button { display: flex; flex: 1 0 24px; align-items: end; justify-content: center; gap: 2px; height: 100%; padding: 0 3px; border-radius: 4px 4px 0 0; background: transparent; }
+.consumption-bars button[aria-pressed="true"] { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
+.consumption-bars button:focus-visible { outline: 3px solid var(--focus); outline-offset: -3px; }
+.consumption-bars span { flex: 1 1 0; max-width: 28px; border-radius: 3px 3px 0 0; }
+.consumption-bars .unknown { min-height: 6px; }
+.consumption-timeline span.current { background-color: var(--accent); }
+.consumption-timeline span.previous { background-color: var(--text-muted); opacity: .6; }
+.consumption-timeline span.unknown { background-color: var(--accent); background-image: repeating-linear-gradient(45deg, transparent 0 4px, var(--surface) 4px 6px); }
+.consumption-axis { display: flex; justify-content: space-between; gap: 12px; margin-block-start: 6px; color: var(--text-muted); font-size: var(--type-meta); }
+.consumption-detail { min-height: 44px; }
+.consumption-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); gap: 24px; align-items: start; }
+.orchestration-page .consumption-shares { display: grid; gap: 14px; padding: 0; list-style: none; }
+.consumption-shares li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; }
+.consumption-shares strong { color: var(--text-strong); }
+.consumption-share { flex: 1 0 100%; height: 8px; overflow: hidden; border-radius: 4px; background: var(--border); }
+.consumption-share span { display: block; height: 100%; background: var(--accent); }
+.consumption-table { overflow-x: auto; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
+.consumption-table table { width: 100%; font-size: var(--type-support); }
+.consumption-table :is(th, td), .consumption-table :is(th, td):first-child { width: auto; padding: 8px 12px; text-align: end; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.consumption-table :is(th, td) { border-block-start: 0; border-block-end: 1px solid var(--border); }
+.consumption-table th { color: var(--text-strong); font-size: var(--type-support); }
+.consumption-table th:first-child { min-width: 12rem; max-width: 24rem; text-align: start; white-space: normal; }
+.consumption-table th button { padding: 4px 0; text-align: start; white-space: normal; }
+.consumption-table tbody tr:last-child > * { border-block-end: 0; }
+.orchestration-page .consumption-accounts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); gap: 12px; padding: 0; list-style: none; }
+.consumption-accounts progress, .consumption-budgets progress { width: 100%; accent-color: var(--accent); }
+.orchestration-page .consumption-budgets { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); gap: 12px; padding: 0; list-style: none; }
+.orchestration-page .consumption-notes { display: grid; gap: 8px; padding-inline-start: 20px; }
+.consumption-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; padding-block: 12px; }
+.consumption-form .orchestration-filters input { width: 100%; min-height: 40px; padding: 6px 10px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--surface); color: var(--text); font: inherit; }
+.consumption-check { display: flex; align-items: center; gap: 8px; min-height: 40px; }
+#consumption-budgets:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+@media (forced-colors: active) {
+  .consumption-timeline span:is(.current, .previous, .unknown), .consumption-share span { forced-color-adjust: none; background-color: CanvasText; }
+  .consumption-timeline span.previous { background-color: GrayText; }
+}

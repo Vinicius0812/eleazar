@@ -25,6 +25,7 @@ import {
   Clock3,
   FolderGit2,
   FolderTree,
+  Gauge,
   GitBranch,
   GitCompare,
   House,
@@ -78,6 +79,7 @@ import { GitPage } from "./components/GitPage.js";
 import { BudgetAlerts } from "./components/Budgets.js";
 import { OrchestrationPage } from "./components/OrchestrationPage.js";
 import { AutomationsPage } from "./components/AutomationsPage.js";
+import { ConsumptionPage } from "./components/ConsumptionPage.js";
 import { HomePage } from "./components/HomePage.js";
 import { WorkspaceSplitter, useCompactPanel, usePanelPreference, usePanelWidth } from "./components/WorkspaceSplitter.js";
 import { HostDiagnostics, useHostDiagnostics } from "./components/HostDiagnostics.js";
@@ -133,6 +135,7 @@ const navigation: ReadonlyArray<{ id: PageRoute; label: string; icon: typeof Act
   { id: "git", label: "Central Git", icon: GitBranch, pages: ["git"] },
   { id: "orchestration", label: "Orquestração", icon: Workflow, pages: ["orchestration"] },
   { id: "automations", label: "Automações", icon: Clock3, pages: ["automations"] },
+  { id: "consumption", label: "Consumo", icon: Gauge, pages: ["consumption"] },
   { id: "executions", label: "Histórico", icon: Activity, pages: ["executions", "logs"] },
   { id: "settings", label: "Configurações", icon: Settings, pages: ["settings", "providers", "agents", "skills"] },
 ];
@@ -202,7 +205,7 @@ function routeId(hash: string, page: "executions" | "tasks"): string | null {
     return null;
   }
 }
-type PageRoute = "git" | "orchestration" | "automations" | "chat" | "settings" | "overview" | "inbox" | "skills" | "agents" | "projects" | "tasks" | "executions" | "approvals" | "providers" | "logs" | "not-found";
+type PageRoute = "git" | "orchestration" | "automations" | "consumption" | "chat" | "settings" | "overview" | "inbox" | "skills" | "agents" | "projects" | "tasks" | "executions" | "approvals" | "providers" | "logs" | "not-found";
 type Theme = "light" | "dark";
 
 const narrowScreen = "(max-width: 760px)";
@@ -215,7 +218,7 @@ function preferredTheme(): Theme {
 
 function pageFromHash(hash: string): PageRoute {
   const value = hash.replace(/^#\/?/, "").split("?")[0]!.split("/")[0] || "chat";
-  return ["git", "orchestration", "automations", "chat", "settings", "overview", "inbox", "skills", "agents", "projects", "tasks", "executions", "approvals", "providers", "logs"].includes(value) ? value as PageRoute : "not-found";
+  return ["git", "orchestration", "automations", "consumption", "chat", "settings", "overview", "inbox", "skills", "agents", "projects", "tasks", "executions", "approvals", "providers", "logs"].includes(value) ? value as PageRoute : "not-found";
 }
 /** Records rendered at a time in Registros. */
 const logPageSize = 200;
@@ -394,12 +397,12 @@ export function App({ client }: { client: ControlRoomClient }) {
     window.localStorage.setItem("eleazar.theme", theme);
   }, [theme]);
   useEffect(() => {
-    if (active !== "overview" && active !== "chat" && projectView?.section !== "chat" && active !== "settings" && active !== "providers" && active !== "agents" && active !== "automations" && dialog?.kind !== "execute" && !taskRoute) return;
+    if (active !== "overview" && active !== "chat" && projectView?.section !== "chat" && active !== "settings" && active !== "providers" && active !== "agents" && active !== "automations" && active !== "consumption" && dialog?.kind !== "execute" && !taskRoute) return;
     let alive = true;
     setProvidersLoading(true); setProvidersError("");
     client.getProviderStatuses(false, active === "providers").then((items) => { if (alive) setProviders(items); }).catch((reason) => { if (alive) setProvidersError(message(reason)); }).finally(() => { if (alive) setProvidersLoading(false); });
     return () => { alive = false; };
-  }, [active, client, dialog?.kind, Boolean(taskRoute), projectView?.section === "chat", active === "automations" ? gitRevision : 0]);
+  }, [active, client, dialog?.kind, Boolean(taskRoute), projectView?.section === "chat", active === "automations" || active === "consumption" ? gitRevision : 0]);
   const [templates, setTemplates] = useState<TaskTemplate[]>([]);
   const [skills, setSkills] = useState<Skill[]>([]);
   const [agentProfiles, setAgentProfiles] = useState<AgentProfile[]>([]);
@@ -502,7 +505,7 @@ export function App({ client }: { client: ControlRoomClient }) {
     setBusy(true);
     setError("");
     try {
-      if (active === "git" || active === "orchestration" || active === "automations") {
+      if (active === "git" || active === "orchestration" || active === "automations" || active === "consumption") {
         setData(await client.getSnapshot());
         setGitRevision((revision) => revision + 1);
         return;
@@ -766,6 +769,7 @@ export function App({ client }: { client: ControlRoomClient }) {
     git: ["Central Git", "Consulte as alterações locais e os últimos 30 commits da pasta original do projeto."],
     orchestration: ["Orquestração", "Acompanhe as coordenações de modelos, o que espera por você e o histórico."],
     automations: ["Automações", "Agende análises somente leitura e acompanhe cada execução."],
+    consumption: ["Central de Consumo", "Tokens registrados pelo Eleazar e, à parte, as cotas das suas contas."],
     chat: ["Chat", ""], settings: ["Configurações", ""], overview: ["Início", ""], inbox: ["Precisa de você", "Tudo o que espera uma decisão sua, em todos os projetos: permissões, pastas, entregas e erros."], skills: ["Skills", "Instruções reutilizáveis que qualquer agente pode seguir."], agents: ["Agentes", "Defina a função, as instruções e as skills que acompanham cada tarefa."], projects: ["Projetos", "Cadastre e acompanhe as pastas do workspace."], tasks: ["Fila de tarefas", "Priorize, execute e acompanhe o próximo trabalho."], executions: ["Histórico", "Cada rodada de um agente numa tarefa, com o resultado."], approvals: ["Precisa de você", ""], providers: ["Provedores", "Conecte suas contas, consulte versões e escolha quem participa do Automático."], logs: ["Histórico", "Registros recentes do núcleo local."]
   };
   const newConversationHash = () => {
@@ -1140,6 +1144,7 @@ export function App({ client }: { client: ControlRoomClient }) {
               : active === "git" ? <GitPage client={client} projects={projects} revision={gitRevision} />
               : active === "orchestration" ? <OrchestrationPage client={client} projects={projects} revision={gitRevision} />
               : active === "automations" ? <AutomationsPage client={client} projects={projects} providers={providers} providersLoading={providersLoading} providersError={providersError} revision={gitRevision} />
+              : active === "consumption" ? <ConsumptionPage client={client} revision={gitRevision} providers={providers} providersLoading={providersLoading} providersError={providersError} />
               : inSettings ? <SettingsNavigation current={setting.id}>
               {active === "settings" ? <SettingsPage projects={projects} current={setting.id} client={client} providers={providers} notificationsOn={notificationsOn} theme={theme} onToggleNotifications={() => void toggleNotifications()} onShortcuts={() => setShortcutsOpen(true)}
                 diagnostics={setting.id === "diagnostics" || setting.id === "data" ? <HostDiagnostics host={host} detailed section={setting.id} /> : undefined}

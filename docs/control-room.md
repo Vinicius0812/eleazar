@@ -246,6 +246,83 @@ Depois da [ativação das leituras unificadas](contrato-consumo.md#leituras-unif
 
 `#/orchestration?view=routing` abre a [Inteligência de roteamento](#inteligência-de-roteamento).
 
+### Central de Consumo
+
+`#/consumption`, no menu **Consumo**, reúne os tokens registrados pelo Eleazar e, em uma seção à parte, as cotas informadas pelas contas. Os filtros ficam no endereço da página. As telas de Orquestração continuam nos mesmos endereços.
+
+A página usa `GET /api/control-room/consumption/center`, que só lê dados. Todos os parâmetros são opcionais:
+
+- `period`: `today`, `week`, `month`, `7d` (padrão), `30d`, `90d`, `all` ou `custom`. O último exige `from` e `to`, dias locais `AAAA-MM-DD` incluídos no período.
+- `projectId`, `areaId`, `provider`, `model`, `agentId`, `purpose`, `origin`, `taskId`, `executionId`, `automationId` e `coordinationId`: filtros combináveis. O valor `~` seleciona as chamadas sem esse vínculo.
+- `groupBy`: qualquer um desses campos, com padrão `projectId`.
+
+Regras da leitura:
+
+- **Fonte:** é a mesma de Execuções e consumo. Antes da [ativação](contrato-consumo.md#leituras-unificadas-e-orçamentos), `reading` é `legacy`; depois, `unified`. As duas fontes nunca se somam.
+- **Data:** cada chamada conta quando começou, no fuso do computador. Os orçamentos contam pelo fim, então os totais do dia podem diferir.
+- **Comparação:** o período anterior tem a mesma duração e é cortado no mesmo ponto enquanto o atual está aberto.
+- **Dados ausentes:** `total` nulo significa não informado. `withoutTotal` conta as chamadas sem total, e o valor exibido passa a ser um mínimo. Os campos não são somados entre si.
+- **Agente e finalidade:** vêm da tarefa como ela está hoje. Chat, planejamento, revisão e sugestões têm a finalidade da própria origem.
+- **Limites:** até 50 grupos, com o restante somado em `rest`, e as 200 opções mais recentes por filtro.
+
+Todas as visões são calculadas a partir de `ConsumptionFact`, em `src/core/consumption-center-types.ts`.
+
+#### Exportação
+
+**Exportar CSV** e **Exportar JSON** salvam a leitura com o período, os filtros e o agrupamento da página. A rota é `GET /api/control-room/consumption/export`, com os mesmos parâmetros da central e `format` obrigatório (`csv` ou `json`).
+
+- **Grupos:** todos, sem o limite de 50 e sem a linha "Demais". Um grupo que só existiu no período anterior não aparece, então a soma das colunas `previous*` pode ser menor que o total anterior do JSON.
+- **CSV:** uma linha por grupo, em UTF-8 com BOM e ponto e vírgula, para abrir no Excel em português. Célula vazia é "não informado"; zero é um valor informado. Não há linha de total.
+- **Fórmulas:** textos que uma planilha leria como fórmula recebem um apóstrofo, também depois de separadores e aspas. Caracteres de controle viram espaço. O JSON mantém o texto original.
+- **JSON:** `format: "eleazar.consumption"` e `formatVersion: 1`, com `range`, `filters`, `totals`, `previous`, `timeline` e `groups`. Campos novos podem ser acrescentados; remover, renomear ou mudar o sentido de um exige outra versão.
+- **Privacidade:** o arquivo inclui nomes de projetos, tarefas e modelos. Prompts, respostas, caminhos, custos e orçamentos ficam de fora.
+
+#### Benchmark e validação visual
+
+Os dois usam só dados sintéticos em pastas temporárias, sem banco real, provedor ou rede externa:
+
+```powershell
+npm run benchmark:consumption-center -- --calls 10000,100000 --iterations 5
+npm run validate:consumption-ui
+```
+
+- **Benchmark:** mede a leitura e as duas exportações em seis cenários e refaz os indicadores com SQL puro. Uma diferença termina com código 1. Não há limite de tempo que reprove. Agente, finalidade e origem, que o produto deriva, ficam só nos testes unitários, e só um modelo tem preço.
+- **Validação visual, só no Windows:** compila a interface em uma pasta temporária e abre `#/consumption` no Edge (ou Chrome) headless e no Electron de `apps/desktop/node_modules`, em claro e escuro, com 1440 e 390 px. Confere números, tabela, gráfico, exportação pelos botões, transbordo, sobreposição, contraste, erros de JavaScript e pedidos externos.
+- **Opções:** `--browser edge` ou `chrome`, `--skip-browser`, `--skip-electron` e `--json`.
+- **Resultado:** capturas e `relatorio.json` em `docs/telas/auditoria/consumo-<data>`, ignorado pelo Git.
+- **Limites:** a janela do Electron aparece por alguns segundos, sem tomar o foco, e não é o aplicativo empacotado. As cotas das contas ficam vazias, porque nenhum provedor é consultado. As capturas ainda precisam de conferência visual.
+
+#### Custos, eficiência e previsões
+
+A mesma resposta traz `insights`, calculado em `src/core/consumption-insights.ts`.
+
+**Preços.** São informados por você, por provedor, modelo e canal (agente ou API), em valor por milhão de tokens. O Eleazar não presume preço, moeda, conversão nem a cobrança da CLI: você escolhe entre API, assinatura e créditos adicionais.
+
+- Cada chamada usa o preço em vigor quando começou. Versões só são acrescentadas.
+- Uma mudança vale de agora em diante. Uma data passada só é aceita antes do primeiro preço do modelo e passa a calcular chamadas que estavam sem custo.
+- Um preço futuro é corrigido com outro na mesma data. Um preço em vigor pode ser encerrado, mas não apagado.
+
+**Estimados e reais.** O custo por token é sempre uma estimativa. Na assinatura, é só um valor equivalente. Os custos reais são as cobranças que você registra; não são divididos entre projetos nem somados às estimativas. Moedas e formas de cobrança diferentes também não se somam.
+
+**Cache e raciocínio.** O cache é calculado à parte da entrada, e o raciocínio já está na saída, como confirmado no [contrato](contrato-consumo.md#o-que-cada-provedor-informa) para Codex e Claude. Nos demais provedores, uma chamada com cache ou raciocínio fica sem custo, porque os campos podem se sobrepor.
+
+**Dados ausentes.** Chamadas sem modelo, data, preço, entrada ou saída aparecem fora do cálculo, com o motivo. Se só o cache estiver sem preço ou medida, o valor é um mínimo.
+
+**Eficiência.** Cada indicador mostra a própria base, e `null` significa sem base:
+
+- **Tarefa concluída:** vale o estado de hoje, com as chamadas do período.
+- **Taxa de sucesso:** concluídas sobre concluídas e com falha. Canceladas e interrompidas ficam à parte.
+- **Retrabalho:** tarefas com mais de uma execução no período, o que inclui continuações pedidas.
+- **Cache:** cache lido sobre entrada, cache lido e cache gravado, só em Codex e Claude.
+
+**Orçamentos.** As barras usam os [orçamentos da 9.3](contrato-consumo.md#leituras-unificadas-e-orçamentos), sem mudar limites, decisões ou envios.
+
+- **Projeção:** ritmo médio desde o início do período até o percentual de bloqueio, sempre como estimativa. Exige 5 chamadas medidas em 3 horas diferentes (diário) ou 3 dias diferentes (semanal e mensal).
+- **Histórico:** primeira vez de cada alerta, bloqueio ou recusa por período, sem preencher o passado. No estágio `history`, aparece como prévia. Uma falha ao gravar o histórico não muda a decisão. A CLI consulta o orçamento em modo somente leitura, então as recusas dela não entram.
+- **Alto consumo:** projeto com 40% ou mais dos tokens conhecidos dos projetos, com ao menos dois projetos e cinco chamadas com total.
+
+**Gravação.** `POST /api/control-room/consumption/prices` recebe `{ "price": … }`, e `POST /api/control-room/consumption/charges` recebe `{ "charge": … }` ou `{ "remove": <id> }`. As tabelas `consumption_prices`, `consumption_charges` e `consumption_budget_events` são criadas na primeira gravação, sem mudar a versão do esquema.
+
 ### Sugestão de edição por seleção
 
 No explorador do projeto ou da tarefa, selecione um trecho já salvo e descreva a edição. O Eleazar envia ao provedor somente o trecho e o pedido, além das instruções de formato. Selecione apenas texto que possa compartilhar. O caminho, o restante do arquivo, a revisão e a conversa da tarefa ficam de fora. A sugestão não altera o arquivo. Revise a substituição no rascunho e use **Salvar** para gravar.

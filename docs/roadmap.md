@@ -728,9 +728,9 @@ Passos 4 e 5 do [plano de migração](contrato-consumo.md#plano-de-migração-se
 - **Validação automatizada,** informada pelo mantenedor: `npm run check:all` aprovou 787 testes do núcleo, incluindo 17 novos em `tests/consumption-history.test.ts`, 366 da interface e os builds.
 - **Validação em cópia isolada do banco real,** informada pelo mantenedor: aprovada nas 11 verificações, incluindo WAL, integridade, interrupção e repetição. O banco original ficou intacto.
 - **Benchmark sintético,** informado pelo mantenedor: 12.500 chamadas, com os [tempos no contrato](contrato-consumo.md#benchmark-sintético). Ele não indica ganho geral de desempenho.
-- **Pendente:** a migração em produção, que não foi executada e depende do operador.
+- **Migração em produção:** não fez parte desta entrada; foi concluída depois, na 9.3.6.
 
-### Entrada 9.3. Leituras unificadas e orçamentos (9.3.1 a 9.3.5 implementadas, validação pendente)
+### Entrada 9.3. Leituras unificadas e orçamentos (concluída, com a 9.3.6 confirmada pelo mantenedor)
 
 Passo 6 do [plano de migração](contrato-consumo.md#plano-de-migração-sem-perda). Tudo fica desligado por padrão. Veja as [regras](contrato-consumo.md#leituras-unificadas-e-orçamentos).
 
@@ -741,4 +741,13 @@ Passo 6 do [plano de migração](contrato-consumo.md#plano-de-migração-sem-per
 - **9.3.5, verificação:** a validação em cópia e o benchmark cobrem as novas leituras, o orçamento e a volta ao legado. Há testes novos do núcleo, da API e da interface.
 - **Segurança:** a ativação é feita só no terminal, um passo por vez, e exige a importação conciliada. A volta não apaga dados.
 - **Validação,** informada pelo mantenedor: `check:all` aprovado, com 813 testes do núcleo, 375 da interface e os builds. A cópia isolada da amostra real da 9.2 passou nas 23 verificações. Veja os [resultados e o benchmark](contrato-consumo.md#benchmark-sintético).
-- **Pendente:** a 9.3.6, a importação e a ativação em produção.
+- **9.3.6, conclusão operacional:** a importação e a ativação em produção foram confirmadas localmente pelo mantenedor. Os números dessa execução não foram registrados aqui.
+
+### Entrada 9.4. Central de Consumo (concluída, com a validação confirmada pelo mantenedor)
+
+- **Lote A:** página própria no menu, com totais do dia, da semana e do mês, gráfico, comparação, composição, distribuição, filtros, agrupamentos e cotas das contas à parte. Veja as [regras](control-room.md#central-de-consumo).
+- **Lote B, 9.4.4 a 9.4.6:** custos com preços informados e vigência, cobranças reais à parte, indicadores de eficiência com a base, barras, histórico de alertas e bloqueios, projeções e recomendações. Veja as [regras](control-room.md#custos-eficiência-e-previsões).
+- **Lote C, 9.4.7:** [exportação](control-room.md#exportação) em CSV protegido contra fórmulas e em JSON versionado, com os filtros da página e todos os grupos; [benchmark e validação visual](control-room.md#benchmark-e-validação-visual) com dados sintéticos e indicadores refeitos em SQL.
+- **Validação visual do lote C,** informada pelo mantenedor: 125 de 125 verificações aprovadas no Edge 159 e no Electron local 45.8.2, nos temas claro e escuro, com 390 e 1440 px.
+- **Benchmark sintético do lote C,** informado pelo mantenedor: 10 mil e 100 mil chamadas, 5 iterações e seis cenários por volume, sem divergências nos indicadores conferidos por SQL. Com 100 mil, a central levou 192,25 ms em 7 dias e 1.431,35 ms em todo o período agrupado por execução, cenário em que o JSON exportado teve 60.225 KiB.
+- **Validação automatizada,** informada pelo mantenedor: depois da correção do teste de exportação em `http-client.test.ts`, `npm run check:all` aprovou 846 testes do núcleo, 393 da interface e os builds.

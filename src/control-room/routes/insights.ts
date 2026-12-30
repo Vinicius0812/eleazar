@@ -1,4 +1,8 @@
 import { parseBudgetSettings } from "../../core/consumption-budget.js";
+import { centerDimensions, type CenterFilter } from "../../core/consumption-center-types.js";
+import { consumptionCenter } from "../../core/consumption-center.js";
+import { consumptionCsv, consumptionExport, consumptionJson, exportFormats } from "../../core/consumption-export.js";
+import { parseCharge, parsePrice } from "../../core/consumption-insights.js";
 import { taskKinds } from "../../core/contracts.js";
 import { statusError } from "../../core/errors.js";
 import { parseRoutingSettings, routingSettings } from "../../core/routing-intelligence.js";
@@ -19,6 +23,59 @@ export function routeUsageHistory({ service, response, method, url }: RouteConte
   const history = usageHistory(service.store, filter as UsageHistoryFilter);
   response.setHeader("cache-control", "no-store");
   return json(response, 200, history);
+}
+
+/** Totals, timeline, comparison and groupings of the consumption center, on the page or in a file. Read only. */
+export function routeConsumptionCenter({ service: { store }, response, method, url }: RouteContext): boolean {
+  const kind = /^\/api\/control-room\/consumption\/(center|export)$/.exec(url.pathname)?.[1];
+  if (method !== "GET" || !kind) return false;
+  const { readConsumptionFacts, consumptionNames, consumptionPlan } = store;
+  if (!readConsumptionFacts || !consumptionNames) throw statusError("Consumo não configurado neste host.", 409);
+  const accepted: readonly string[] = ["period", "from", "to", "groupBy", ...centerDimensions, ...(kind === "export" ? ["format"] : [])];
+  const filter: Record<string, string> = {};
+  for (const [name, value] of url.searchParams) {
+    if (!accepted.includes(name) || !value || Object.hasOwn(filter, name)) throw statusError("Filtro de consumo inválido.", 400);
+    filter[name] = value;
+  }
+  // `consumptionCenter` checks every value. What was removed keeps its consumption, so an unknown id is not an error.
+  const source: Parameters<typeof consumptionCenter>[0] = {
+    readConsumptionFacts: (range) => readConsumptionFacts.call(store, range), consumptionNames: (dimension, ids) => consumptionNames.call(store, dimension, ids),
+    getProject: (id) => store.getProject(id), getArea: (id) => store.getArea(id), getAgentProfile: (id) => store.getAgentProfile(id),
+    ...(consumptionPlan ? { consumptionPlan: (now?: Date) => consumptionPlan.call(store, now) } : {})
+  };
+  response.setHeader("cache-control", "no-store");
+  if (kind === "center") return json(response, 200, consumptionCenter(source, filter as CenterFilter));
+
+  const { format: requested, ...selection } = filter;
+  const format = exportFormats.find((item) => item === requested);
+  if (!format) throw statusError("Escolha o formato da exportação: csv ou json.", 400);
+  const data = consumptionExport(source, selection as CenterFilter);
+  const body = format === "csv" ? consumptionCsv(data) : consumptionJson(data);
+  response.writeHead(200, { "content-type": format === "csv" ? "text/csv; charset=utf-8" : "application/json; charset=utf-8", "x-content-type-options": "nosniff",
+    "content-disposition": `attachment; filename="eleazar-consumo.${format}"` });
+  response.end(body);
+  return true;
+}
+
+/** Prices and real charges typed by the operator. They only feed the consumption center, never a budget, the router or a call. */
+export async function routeConsumptionPlan({ service: { store }, request, response, method, url }: RouteContext): Promise<boolean> {
+  const kind = /^\/api\/control-room\/consumption\/(prices|charges)$/.exec(url.pathname)?.[1];
+  if (!kind || method !== "POST") return false;
+  if (!store.saveConsumptionPrice || !store.saveConsumptionCharge || !store.removeConsumptionCharge) throw statusError("Custos não configurados neste host.", 409);
+  const body = await readBody(request, 4_096);
+  const only = (name: string) => Object.keys(body).length === 1 && Object.hasOwn(body, name);
+  response.setHeader("cache-control", "no-store");
+  if (kind === "prices") {
+    if (!only("price")) throw statusError("Informe somente o campo price.", 400);
+    return json(response, 201, { price: store.saveConsumptionPrice(parsePrice(body.price)) });
+  }
+  if (only("remove")) {
+    if (typeof body.remove !== "number" || !Number.isSafeInteger(body.remove)) throw statusError("Cobrança inválida.", 400);
+    if (!store.removeConsumptionCharge(body.remove)) throw statusError("Cobrança não encontrada.", 404);
+    return json(response, 200, { removed: body.remove });
+  }
+  if (!only("charge")) throw statusError("Informe somente o campo charge ou remove.", 400);
+  return json(response, 201, { charge: store.saveConsumptionCharge(parseCharge(body.charge)) });
 }
 
 /** Stage of the consumption readings and the local budgets. The stage only changes through `eleazar consumption`. */
