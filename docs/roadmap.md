@@ -774,3 +774,29 @@ Passo 6 do [plano de migração](contrato-consumo.md#plano-de-migração-sem-per
 - A suíte final `npm run check:all` aprovou 887 testes do núcleo, 401 da interface e os builds. A repetição no Edge e no Electron aprovou as 120 verificações visuais de roteamento e as 125 de consumo.
 - O benchmark de orçamentos confirmou paridade nos dois volumes. Em cinco iterações com 100 mil chamadas, as medianas foram 745,821 ms sem cache, 323,09 ms na primeira leitura e 0,547 ms com reuso.
 - O [roteiro operacional](contrato-consumo.md#validação-operacional-sintética) descreve os comandos, a comparação de desempenho e os limites dos resultados.
+
+## Etapa 10. Execução contínua de metas (10.0 concluída, 10.1 liberada)
+
+### Entrada 10.0. Diagnóstico técnico e validação operacional (concluída)
+
+- **Diagnóstico:** o [documento da 10.0](diagnostico-10.md) reúne evidências, riscos, reutilização e critérios go/no-go.
+- **Ferramentas:** `validate:recovery`, `validate:endurance` e `smoke:provider`. Veja o [roteiro](diagnostico-10.md#7-roteiro-de-validação).
+- **Validação confirmada:** `check:all` aprovou 897 testes do núcleo, 401 da interface e os builds. Passaram também as 13 verificações operacionais, as 7 de recuperação, o ensaio de 120 minutos no Electron com 3 quedas recuperadas e o smoke real de Codex, Claude Code e Antigravity. Veja os [resultados](diagnostico-10.md#8-resultados).
+- **Decisão:** go para a 10.1. No-go para execução contínua sem acompanhamento até a 10.5 e o tratamento dos riscos R1 a R5.
+- **Limites:** os ensaios longos usam agente simulado e o Electron local. Quedas com CLIs reais, aplicativo instalado e suspensão não foram cobertos.
+- **Sem mudança:** código do produto, banco e interface.
+
+### Próximas entradas (não iniciadas)
+
+| Entrada | Foco | Condição principal |
+| --- | --- | --- |
+| 10.1 | Metas | Contrato, persistência e limites obrigatórios, sem execução |
+| 10.2 | Planejamento | Etapas com critério verificável e limite próprio |
+| 10.3 | Executor contínuo | Uma etapa por vez, em modo restrito e com acompanhamento |
+| 10.4 | Perfis de autonomia | Escrita só em worktree |
+| 10.5 | Checkpoints e recuperação | Tratar processos remanescentes e fila interrompida |
+| 10.6 | Painel | Progresso, pausas e decisões pendentes |
+| 10.7 | Consolidação e entrega | Publicação e merge com aprovação |
+| 10.8 | Validação longa | Ensaio com metas e piloto real limitado |
+
+Os riscos e pré-requisitos de cada entrada estão na [sequência da Etapa 10](diagnostico-10.md#5-sequência-de-101-a-108).
