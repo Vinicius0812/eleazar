@@ -143,7 +143,7 @@ Na tela **Provedores**, cada cartão mostra o estado, o comando oficial de login
 - O modelo padrão só vale para sessões novas e enquanto o provedor o anunciar.
 - `POST /tasks/:id/dispatch` não aceita provedor: só `execute` confirma o login.
 
-A CLI (`plan`, `run`, `doctor`) lê as mesmas preferências e o mesmo `.eleazar/providers.json` da pasta atual, sem gravar no banco.
+A CLI (`plan`, `run`, `doctor`) lê as mesmas preferências e o mesmo `.eleazar/providers.json` da pasta atual. `run`, `probe --send-prompt` e `cross-review` gravam só o [consumo](contrato-consumo.md#pasta-de-dados-da-cli); `plan` e `doctor` não gravam no banco.
 
 Campos de `.eleazar/providers.json`: `id`, `label`, `executable` (comando do PATH ou caminho absoluto), `requiredMode`, `loginCommand` e `loginHint` são obrigatórios. Opcionais: `args`, `versionArgs` (padrão `["--version"]`), `minimumVersion`, `affinity` (0 a 100 por tipo de tarefa), `roles` e `sessionConfirmsLogin`. Use `sessionConfirmsLogin: true` somente para agentes que recusam `session/new` sem login; sem ele o login fica não confirmado e o agente só roda por escolha explícita. Entradas inválidas são ignoradas com aviso no terminal do host.
 
@@ -238,7 +238,7 @@ Cada item traz o plano pendente e a última execução, com estados, dependênci
 - `group`: o total a detalhar em `items`, como `all`, `failed`, `cancelled`, `reported`, `unavailable` ou `tokens:output`.
 - `limit`: de 1 a 1.000, com padrão 50. `count` é o tamanho do grupo inteiro.
 
-`totals` e `items` vêm da mesma leitura. Em `totals.tokens`, `total` é nulo quando nenhuma execução informou o campo. As tarefas vêm de `executions`; os turnos de texto, dos registros da coordenação. O banco não ganha tabelas nem contadores, então dados anteriores são lidos como estão.
+`totals` e `items` vêm da mesma leitura. Em `totals.tokens`, `total` é nulo quando nenhuma execução informou o campo. As tarefas vêm de `executions`; os turnos de texto, dos registros da coordenação. Esta leitura não usa contadores nem a tabela `consumption_records`, então dados anteriores são lidos como estão.
 
 `#/orchestration?view=routing` abre a [Inteligência de roteamento](#inteligência-de-roteamento).
 
@@ -347,7 +347,7 @@ $env:ELEAZAR_CONTROL_ROOM_DATA_DIR = "C:\Recuperacao\Eleazar\.eleazar"
 npm run control-room
 ```
 
-`ELEAZAR_CONTROL_ROOM_DATA_DIR` seleciona dados, backups e worktrees novas do host do Control Room e é respeitada pelo comando `data backup`. O CLI principal, a configuração de provedores da instalação e o MCP continuam usando suas próprias raízes. Remova a variável ao voltar para o banco habitual.
+`ELEAZAR_CONTROL_ROOM_DATA_DIR` seleciona dados, backups e worktrees novas do host do Control Room e é respeitada pelo comando `data backup`. O CLI principal também a usa, mas só para gravar o [consumo](contrato-consumo.md#pasta-de-dados-da-cli). No restante, o CLI principal, a configuração de provedores da instalação e o MCP continuam usando suas próprias raízes. Remova a variável ao voltar para o banco habitual.
 
 **Versão do banco.** O esquema tem um número de versão no próprio arquivo (`PRAGMA user_version`). Ao abrir, o host aplica as migrações que faltam em uma única transação: se uma falhar, tudo é desfeito e a API não inicia. Um banco sem número é tratado como legado e migrado uma vez. Um banco de versão mais nova é recusado antes de qualquer alteração, com uma mensagem que pede a atualização do Eleazar. Essa recusa existe a partir desta versão: um Eleazar anterior não confere o número e abre o banco novo. Faça um backup antes de atualizar e não volte a usar uma versão anterior com os mesmos dados. Novas migrações entram em `src/persistence/control-room-migrations.ts`; as já publicadas não mudam.
 

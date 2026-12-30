@@ -1,3 +1,4 @@
+import type { LateConsumptionStore } from "./consumption.js";
 import { extractJson } from "./conversations.js";
 import type {
   Coordination, CoordinationIndexState, CoordinationParticipant, CoordinationPlan, CoordinationReport, CoordinationResult, CoordinationReview, CoordinationRun, CoordinationStatus,
@@ -25,7 +26,7 @@ export interface CoordinationIndexRow {
   runs: number;
 }
 
-export interface CoordinationStore {
+export interface CoordinationStore extends Partial<LateConsumptionStore> {
   /** One read for every conversation. Active items list the ones in progress first; the rest is newest first. */
   listCoordinationIndex(query: { state: CoordinationIndexState; projectId: string | null; areaId: string | null; limit: number }): CoordinationIndexRow[];
   /** False when the id is already taken. */

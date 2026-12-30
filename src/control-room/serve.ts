@@ -38,6 +38,7 @@ const lock = await claimHost();
 const store = openStore();
 store.recoverInterruptedExecutions("Host local reiniciado; execucao interrompida. Use Retomar para continuar de onde parou.");
 store.failStreamingConversationMessages("O Eleazar foi reiniciado antes de a resposta terminar. Envie a mensagem de novo.", new Date().toISOString());
+store.consumption.interruptOpenCalls(new Date().toISOString());
 // ELEAZAR_CONTROL_ROOM_WORKTREES=off keeps every task running directly in its folder.
 const isolate = process.env.ELEAZAR_CONTROL_ROOM_WORKTREES?.toLowerCase() !== "off";
 const service = createLocalControlRoomService(store, isolate ? { worktreeRoot: join(stateDirectory, "worktrees") } : {});
@@ -90,7 +91,7 @@ const host = new HostMaintenance({
   } } : {})
 });
 const server = createControlRoomApi({ service, executor, providers, actions, pullRequests, terminals,
-  suggestions: new CommitSuggestionService(store, publisher, orchestrator), conversations, host, coordinations, automations });
+  suggestions: new CommitSuggestionService(store, publisher, orchestrator, store.consumption), conversations, host, coordinations, automations });
 if (Number.isFinite(pollSeconds) && pollSeconds > 0) {
   // Not a request: a slow GitHub answer must not refuse a backup or a restart. The pass stops when one begins.
   setInterval(() => {

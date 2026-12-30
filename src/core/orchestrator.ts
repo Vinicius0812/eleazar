@@ -42,6 +42,7 @@ export class Orchestrator {
       throw new Error("O provedor não oferece o escopo exigido pela Área.");
     }
     request.assertCurrentPolicy?.();
+    request.onDispatch?.(route.selected);
     return {
       route,
       result: await this.registry.get(route.selected)!.adapter.run({ ...request, taskKind: route.taskKind })

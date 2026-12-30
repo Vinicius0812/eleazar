@@ -1,3 +1,5 @@
+import type { ConsumptionSink } from "./core/consumption.js";
+import { runAdapterRecorded } from "./core/consumption-recorder.js";
 import type { AgentAdapter } from "./core/contracts.js";
 import { runCrossReview, type CrossReviewPhase, type CrossReviewResult } from "./core/cross-review.js";
 import { openCrossReviewCheckout } from "./cross-review-git.js";
@@ -19,8 +21,9 @@ export async function runCrossReviewCommand(
   input: { cwd: string; prompt: string; files: readonly string[] },
   io: CrossReviewConsole,
   providers: { codex: AgentAdapter; claude: AgentAdapter },
-  openCheckout = openCrossReviewCheckout
-): Promise<CrossReviewResult> {
+  openCheckout = openCrossReviewCheckout,
+  consumption?: ConsumptionSink
+):Promise<CrossReviewResult> {
   const failed = (error: string): CrossReviewResult => ({ status: "failed", rounds: [], error });
   if (!io.interactive) return failed("A revisao cruzada exige entrada e saida de aprovacao em um terminal interativo.");
   if (!input.prompt.trim() || Buffer.byteLength(input.prompt, "utf8") > 16 * 1024) {
@@ -69,14 +72,14 @@ export async function runCrossReviewCommand(
     onPhase({ phase, round }) { io.write(`Rodada ${round}/2 · ${phases[phase]}.\n`); },
     async implement(request) {
       await assertApprovedPatch();
-      return await providers.codex.run({ ...request, prompt: [
+      return await runAdapterRecorded(providers.codex, { ...request, prompt: [
         request.prompt,
         "",
         "Edite exclusivamente os arquivos ja rastreados listados a seguir. Nao crie, exclua ou renomeie arquivos.",
         "Nao faca commit, stage, amend, rebase, reset, clean, checkout destrutivo ou qualquer acao Git destrutiva.",
         "Nao modifique os metadados Git, nao use a rede e nao acesse credenciais.",
         `Escopo de edicao (JSON): ${JSON.stringify(input.files)}`
-      ].join("\n") });
+      ].join("\n") }, { origin: "cross_review" }, consumption);
     },
     async approvedPatch() {
       const patch = await collect();
@@ -88,7 +91,7 @@ export async function runCrossReviewCommand(
       return patch;
     },
     async review(request) {
-      const review = await providers.claude.run(request);
+      const review = await runAdapterRecorded(providers.claude, request, { origin: "cross_review" }, consumption);
       await assertApprovedPatch();
       return review;
     },

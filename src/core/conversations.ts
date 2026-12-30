@@ -6,6 +6,7 @@
 
 import type { AgentImage, ConversationAttachment, ConversationImage } from "./conversation-attachments.js";
 import type { ChatReference } from "./chat-reference-types.js";
+import type { LateConsumptionStore } from "./consumption.js";
 import type { TokenUsage } from "./contracts.js";
 
 /** "chat" only reads files and never creates tasks; "coordinator" proposes tasks and never runs them. */
@@ -95,7 +96,7 @@ export interface ConversationEvent {
   createdAt: string;
 }
 
-export interface ConversationStore {
+export interface ConversationStore extends Partial<LateConsumptionStore> {
   createConversation(conversation: Conversation): void;
   getConversation(id: string): Conversation | null;
   listConversations(): Conversation[];

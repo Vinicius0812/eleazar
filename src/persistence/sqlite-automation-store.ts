@@ -6,7 +6,8 @@ import { nullableString, parseUsage, stringValue, type Row } from "./control-roo
 /** Automations and their history, over the connection of the Control Room store. */
 export class SqliteAutomationStore implements AutomationStore {
   readonly #db: Database.Database;
-  constructor(db: Database.Database) { this.#db = db; }
+  /** `onRun` joins the transaction that changed a run in progress. */
+  constructor(db: Database.Database, private readonly onRun?: (run: AutomationRun, projectId: string | null) => void) { this.#db = db; }
 
   create(automation: Automation): void {
     this.#db.prepare(`INSERT INTO automations (id, project_id, directory_id, name, description, prompt, provider, model, lean, schedule_json, limits_json,
@@ -53,7 +54,14 @@ export class SqliteAutomationStore implements AutomationStore {
       this.#db.prepare(`UPDATE automation_runs SET status = @status, reason_code = @reasonCode, reason = @reason, task_id = @taskId, execution_id = @executionId,
         provider = @provider, model = @model, usage_json = @usageJson, quota_json = @quotaJson, finished_at = @finishedAt WHERE id = @id`)
         .run(runValues({ ...current, ...patch }));
-    })();
+      if (current.status === "dispatching" || current.status === "running") this.onRun?.({ ...current, ...patch }, this.get(current.automationId)?.projectId ?? null);
+    }).immediate();
+  }
+  /** The run that started this execution. Before the run names it, the run in progress of the same task. */
+  runOfExecution(taskId: string, executionId: string): { id: string; automationId: string } | null {
+    return this.#db.prepare(`SELECT id, automation_id AS automationId FROM automation_runs WHERE task_id = @taskId
+      AND (execution_id = @executionId OR (execution_id IS NULL AND status IN ('dispatching', 'running'))) LIMIT 1`)
+      .get({ taskId, executionId }) as { id: string; automationId: string } | undefined ?? null;
   }
   getRun(id: string): AutomationRun | null {
     const row = this.#db.prepare("SELECT * FROM automation_runs WHERE id = ?").get(id) as Row | undefined;

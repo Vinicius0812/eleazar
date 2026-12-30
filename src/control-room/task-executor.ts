@@ -1,3 +1,4 @@
+import { consumptionId } from "../core/consumption.js";
 import { supportsAreaExecution, type AgentRunRequest, type AgentRunResult, type AgentUpdate, type EditPolicy, type ProviderConfig, type ProviderName, type RouteDecision } from "../core/contracts.js";
 import { conflict } from "../core/errors.js";
 import { comparablePath } from "../core/paths.js";
@@ -779,6 +780,8 @@ export class ControlRoomTaskExecutor {
     };
     // Running and recording are separate steps: a failure to record never turns a finished turn into a failed one.
     let result: AgentRunResult;
+    // What the provider reported, kept when a check after the turn turns it into a failure.
+    let usage: AgentRunResult["usage"];
     try {
       request.assertCurrentPolicy?.();
       if (request.autonomy?.paths.length && directories) assertSeparateRoots(directories);
@@ -800,6 +803,7 @@ export class ControlRoomTaskExecutor {
       this.assertCurrentSettings(task, selectedProvider, request);
       if (this.runner.router.quotaExhausted?.(selectedProvider)) throw conflict(this.quotaMessage(selectedProvider));
       const outcome = await this.runner.run(request, selectedProvider);
+      usage = outcome.result.usage;
       try { request.assertAreaScope?.(); } catch (error) { snapshot = null; throw error; }
       const problem = coordinated?.turn.finish() ??
         (coordinated?.lingering ? "O agente não confirmou o encerramento. A pasta continua reservada até o processo terminar." : null);
@@ -812,20 +816,23 @@ export class ControlRoomTaskExecutor {
         status: "error",
         response: "",
         error: detail ?? describeError(error),
-        durationMs: Date.now() - startedAt
+        durationMs: Date.now() - startedAt,
+        ...(usage ? { usage } : {})
       };
     }
     if (coordinated) coordinated.result = result;
     const collected = await collect();
-    this.record(task, result, collected);
+    this.record(task, result, collected, executionId);
     this.active.delete(executionId);
     this.releasePermissions(executionId);
   }
 
   /** Records how a turn ended. Never throws: what the database refuses is simplified, reported and tried again later. */
-  private record(task: ControlRoomTask, result: AgentRunResult, { files, warnings }: Collected = { files: [], warnings: [] }): void {
+  private record(task: ControlRoomTask, result: AgentRunResult, { files, warnings }: Collected = { files: [], warnings: [] }, executionId?: string): void {
     const save = (value: AgentRunResult, savedFiles: Collected["files"], savedWarnings: string[]) => {
       if (this.service.getTask(task.id)) this.service.finishProviderRun(task.id, task.dispatchLease!, value, savedFiles, savedWarnings);
+      // The task was removed while its cancelled turn was ending: only the consumption record is left to complete.
+      else if (executionId && value.usage) this.service.store.addConsumptionUsage?.(consumptionId("execution", executionId), value.usage);
     };
     const complete = () => save(result, files, warnings);
     this.unsaved.record(`tarefa ${task.id}, reserva ${task.dispatchLease}`, [

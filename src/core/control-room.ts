@@ -1,4 +1,5 @@
 import type { AgentVerification, ProviderDescriptor, ProviderName, ProviderPreferences, TaskKind, TokenUsage } from "./contracts.js";
+import type { LateConsumptionStore } from "./consumption.js";
 import type { ProjectMemoryStore } from "./project-memory-types.js";
 import type { ExecutionFeedback, RoutingRecord, RoutingStore } from "./routing-intelligence-types.js";
 import type { UsageHistoryStore } from "./usage-history-types.js";
@@ -531,7 +532,7 @@ export interface TaskImageInput {
   images: readonly import("./conversation-attachments.js").AgentImage[];
 }
 
-export interface ControlRoomStore extends ProjectMemoryStore, UsageHistoryStore, RoutingStore {
+export interface ControlRoomStore extends ProjectMemoryStore, UsageHistoryStore, RoutingStore, Partial<LateConsumptionStore> {
   createArea(area: import("./project-area.js").StoredProjectArea): void;
   listAreas(projectId: string): import("./project-area.js").StoredProjectArea[];
   getArea(id: string): import("./project-area.js").StoredProjectArea | null;

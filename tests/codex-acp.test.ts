@@ -188,6 +188,13 @@ describe("Codex ACP stdio", () => {
     expect(await client().run({ cwd: process.cwd(), prompt: "EXIT", timeoutMs: 2000 })).toMatchObject({ status: "error", error: expect.stringContaining("encerrou") });
   });
 
+  it("guarda o consumo que o agente informa ao ser cancelado, inclusive o cache gravado", async () => {
+    const controller = new AbortController();
+    const result = await client().run({ cwd: process.cwd(), prompt: "CANCELUSAGE", signal: controller.signal,
+      onUpdate: ({ kind }) => { if (kind === "session_ready") setTimeout(() => controller.abort(), 100); } });
+    expect(result).toMatchObject({ status: "error", error: "Execucao ACP cancelada.", usage: { input: 8, output: 0, cacheWrite: 5, total: 13 } });
+  });
+
   // This fixture starts a real subprocess. Leave room for Windows startup under suite load,
   // then prove the exact event that should suspend the inactivity watchdog.
   const idleWindowMs = 750;

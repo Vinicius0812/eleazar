@@ -28,6 +28,8 @@ export interface TokenUsage {
   output?: number;
   thinking?: number;
   cacheRead?: number;
+  /** Input written to the cache. Only the consumption record uses it; the usage history keeps its own fields. */
+  cacheWrite?: number;
   total?: number;
 }
 
@@ -139,6 +141,8 @@ export interface AgentRunRequest {
   autonomy?: import("./autonomy.js").EffectiveAutonomy;
   /** Final host check after asynchronous routing, before handing the turn to an adapter. */
   assertCurrentPolicy?(): void;
+  /** Called by the orchestrator once routing is over, immediately before the chosen adapter receives the turn. */
+  onDispatch?(provider: ProviderName): void;
   /** Binary context explicitly supplied for this run, never inferred from local paths. */
   images?: readonly import("./conversation-attachments.js").AgentImage[];
   editPolicy?: EditPolicy;

@@ -691,7 +691,7 @@ Os lotes 8.5.1 a 8.5.6 estão implementados e passaram na [validação de 29/12/
 
 **Migração 5 do banco:** acrescenta às automações a opção de contexto reduzido, desligada nas existentes. Ela roda na primeira abertura e não tem caminho de volta: um Eleazar anterior não deve usar o banco migrado. Faça o [backup](INSTALACAO.md#backup-antes-de-atualizar) antes.
 
-## Etapa 9. Gestão de orçamento e consumo (entrada 9.0 concluída, 9.1 pendente)
+## Etapa 9. Gestão de orçamento e consumo (entrada 9.0 concluída, 9.1 implementada com validação automatizada concluída, 9.2 pendente)
 
 Já existem o orçamento diário por provedor, a cota da conta do Codex, a reserva das automações e o consumo por execução. O orçamento diário considera só as rodadas de tarefas.
 
@@ -699,13 +699,23 @@ Já existem o orçamento diário por provedor, a cota da conta do Codex, a reser
 
 O [contrato de consumo](contrato-consumo.md) reúne o inventário, as lacunas, as decisões e o plano de migração.
 
-- **Inventário:** o chat individual grava o consumo, mas fica fora do histórico e do orçamento. Grupos, sugestões do editor e de commit e a CLI não gravam. Planejamento, texto, revisão e consolidação aparecem no histórico, mas não no orçamento.
+- **Inventário, antes da 9.1:** o chat individual grava o consumo, mas fica fora do histórico e do orçamento. Grupos, sugestões do editor e de commit e a CLI não gravam. Planejamento, texto, revisão e consolidação aparecem no histórico, mas não no orçamento.
 - **Contrato:** `src/core/consumption.ts` define um registro por chamada, com identidade estável e sem contar cópias. Valor não informado continua desconhecido, nunca zero, e um total ausente não é calculado.
 - **Decisões do mantenedor:** chat e automações entram no orçamento; escopos global, provedor, projeto e automação; períodos diário, semanal e mensal; alertas em 70% e 85%; bloqueio em 90%, com reserva de 10%. Os limites serão configuráveis, sem enfraquecer a reserva de 15% das automações, sem créditos extras por padrão e sem preços presumidos.
 - **Regras preservadas:** cota da conta e orçamento local são medidas separadas; nenhuma troca silenciosa de provedor; nenhuma chamada a modelo só para medir.
-- **Fora desta entrada:** gravação nova, migração efetiva, telas, bloqueios e mudanças de rota. O contrato ainda não é usado pelo aplicativo.
+- **Fora desta entrada:** gravação nova, migração efetiva, telas, bloqueios e mudanças de rota.
 - **Validação,** informada pelo mantenedor: `npm run check:all` aprovou 743 testes do núcleo, incluindo 19 novos em `tests/consumption.test.ts`, 366 da interface e os builds. Nenhuma chamada real foi feita para medir consumo.
 
-**Pendente, entrada 9.1:** persistência do consumo, com captura das lacunas e gravação. Ainda não implementada.
+### Entrada 9.1. Persistência do consumo (implementada, validação automatizada concluída)
 
-**Entradas seguintes,** na ordem do [plano de migração](contrato-consumo.md#plano-de-migração-sem-perda): importação do histórico com conferência e, por último, orçamentos, alertas e bloqueios.
+- **Captura:** tarefas, automações, chat, grupos, coordenação, sugestões e CLI gravam cada chamada nova em `consumption_records`, com cache gravado e o uso disponível em falhas, cancelamentos e interrupções.
+- **Migração 6 do banco:** cria a tabela vazia, sem exclusão em cascata. Ela roda na primeira abertura e não tem caminho de volta. Faça o [backup](INSTALACAO.md#backup-antes-de-atualizar) antes.
+- **CLI:** segue `ELEAZAR_CONTROL_ROOM_DATA_DIR`, nunca migra o banco e pode ser desligada. Veja as [regras](contrato-consumo.md#pasta-de-dados-da-cli).
+- **Sem mudança:** colunas e JSON antigos, leituras do histórico, rotas e interface. Os efeitos indiretos e os limites estão no [contrato](contrato-consumo.md#limites-desta-entrega).
+- **Correções da revisão:** a API da OpenAI passa a informar o cache gravado, descontado da entrada. Contagens inválidas ou contraditórias deixam a entrada desconhecida, também no SDK do Codex, e a CLI do Claude não apresenta mais uma soma parcial como total.
+- **Validação automatizada,** informada pelo mantenedor: depois dessas correções, `npm run check:all` aprovou 770 testes do núcleo, incluindo 19 em `tests/consumption-recording.test.ts`, 366 da interface e os builds.
+- **Não validado:** primeira abertura sobre uma cópia de um banco real da versão 5 e conferência do uso em uma resposta real, paga, de cada API do grupo.
+
+### Entrada 9.2. Importação e reconciliação do histórico (pendente)
+
+Passos 4 e 5 do [plano de migração](contrato-consumo.md#plano-de-migração-sem-perda): importar o histórico e conferir a leitura antiga com a nova. Orçamentos, alertas e bloqueios ficam por último.

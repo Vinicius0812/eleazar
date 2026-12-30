@@ -69,6 +69,39 @@ it("fails closed on a tool call, mixed schema, redirects, invalid content type, 
   expect(fetcher).toHaveBeenCalledTimes(cases.length);
 });
 
+it("reports the usage of each API, also when the text is refused, and keeps what is missing unknown", async () => {
+  const fetcher = vi.fn<typeof fetch>();
+  const group = configureGroupApis(config(), fetcher)!;
+  expect([group.codex.model, group.claude.model]).toEqual(["configured-openai-model", "configured-anthropic-model"]);
+  const answer = async (respond: GroupChatResponder, response: Response, usage: unknown) => {
+    const onUsage = vi.fn();
+    fetcher.mockResolvedValueOnce(json({ ...await response.json() as object, usage }));
+    await respond({ text: "", task: "task", signal: new AbortController().signal, onText: vi.fn(), onUsage }).catch(() => undefined);
+    return onUsage.mock.calls.flat();
+  };
+  const text = () => openAi(say("output_text", "ok"));
+  expect(await answer(group.codex, text(), { input_tokens: 50, input_tokens_details: { cached_tokens: 20 }, output_tokens: 9, output_tokens_details: { reasoning_tokens: 4 }, total_tokens: 59 }))
+    .toEqual([{ input: 30, cacheRead: 20, output: 9, thinking: 4, total: 59 }]);
+  // Official example: 2400 of input, of which 1600 were read from the cache and 400 written to it.
+  const cached = (details: object, input = 2_400) => answer(group.codex, text(), { input_tokens: input, input_tokens_details: details, output_tokens: 300, total_tokens: input + 300 });
+  expect(await cached({ cached_tokens: 1_600, cache_write_tokens: 400 })).toEqual([{ input: 400, cacheRead: 1_600, cacheWrite: 400, output: 300, total: 2_700 }]);
+  expect(await cached({ cached_tokens: 1_600, cache_write_tokens: 0 })).toEqual([{ input: 800, cacheRead: 1_600, cacheWrite: 0, output: 300, total: 2_700 }]);
+  expect(await cached({ cached_tokens: 1_600, cache_write_tokens: 800 })).toEqual([{ input: 0, cacheRead: 1_600, cacheWrite: 800, output: 300, total: 2_700 }]);
+  expect(await cached({ cached_tokens: 1_600, cache_write_tokens: null })).toEqual([{ input: 800, cacheRead: 1_600, output: 300, total: 2_700 }]);
+  expect(await cached({ cache_write_tokens: 400 })).toEqual([{ cacheWrite: 400, output: 300, total: 2_700 }]);
+  // An invalid or contradictory count leaves the input unknown, never zero.
+  for (const invalid of [-1, 1.5, "400"]) {
+    expect(await cached({ cached_tokens: 1_600, cache_write_tokens: invalid })).toEqual([{ cacheRead: 1_600, output: 300, total: 2_700 }]);
+  }
+  expect(await cached({ cached_tokens: 1_600, cache_write_tokens: 801 })).toEqual([{ cacheRead: 1_600, cacheWrite: 801, output: 300, total: 2_700 }]);
+  // Without the cached count, the input outside the cache is unknown.
+  expect(await answer(group.codex, text(), { input_tokens: 50, output_tokens: 0 })).toEqual([{ output: 0 }]);
+  expect(await answer(group.codex, text(), { input_tokens: -1, output_tokens: 1.5, total_tokens: "9" })).toEqual([]);
+  expect(await answer(group.codex, text(), undefined)).toEqual([]);
+  expect(await answer(group.claude, anthropic([{ type: "tool_use", name: "never" }]), { input_tokens: 3, output_tokens: 2, cache_read_input_tokens: 0, cache_creation_input_tokens: 8 }))
+    .toEqual([{ input: 3, output: 2, cacheRead: 0, cacheWrite: 8 }]);
+});
+
 it("separates and confirms live API requests, never falls back, and isolates HTTP failures, timeout and cancel", async () => {
   const directory = await mkdtemp(join(tmpdir(), "eleazar-group-api-test-"));
   const db = new SqliteControlRoomStore(join(directory, "control-room.sqlite"));

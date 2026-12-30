@@ -7,7 +7,9 @@ import { parseArgs } from "node:util";
 import { builtInProviderIds } from "./adapters/built-in-providers.js";
 import { ClaudeAdapter } from "./adapters/claude.js";
 import { CodexAdapter } from "./adapters/codex.js";
+import { cliConsumption } from "./cli-consumption.js";
 import { createLocalEleazar } from "./create-eleazar.js";
+import { runRecorded } from "./core/consumption-recorder.js";
 import type { ProviderName } from "./core/contracts.js";
 import { escapeTerminal, runCrossReviewCommand, safeResultJson } from "./cross-review-cli.js";
 import { createProbeRepository, describeProbe, probeProviders } from "./provider-probe.js";
@@ -34,6 +36,7 @@ const parsed = parseArgs({
 const [command = "help", ...positionals] = parsed.positionals;
 const eleazar = await createLocalEleazar(process.cwd(), (message) => console.error(message));
 const providerNames = eleazar.registry.ids();
+const consumption = cliConsumption(process.cwd());
 
 try {
   switch (command) {
@@ -116,7 +119,8 @@ async function probe(): Promise<void> {
   try {
     const report = await probeProviders(eleazar.registry, {
       providers: single ? [provider] : builtInProviderIds, sendPrompt, signal: controller.signal, ...(model ? { model } : {})
-    }, { createWorkspace: () => createProbeRepository(process.cwd()), quotaExhausted: (id) => eleazar.router.quotaExhausted(id) });
+    }, { createWorkspace: () => createProbeRepository(process.cwd()), quotaExhausted: (id) => eleazar.router.quotaExhausted(id),
+      ...(consumption ? { consumption } : {}) });
     console.log(parsed.values.json ? JSON.stringify(report, null, 2) : escapeTerminal(describeProbe(report)));
     if (!report.ok) process.exitCode = 1;
   } finally { process.removeListener("SIGINT", interrupt); }
@@ -152,17 +156,25 @@ async function run(): Promise<void> {
     throw new Error("Claude Code opera sem retomada de sessao.");
   }
   const cwd = resolve(parsed.values.cwd ?? process.cwd());
-  const execution = await eleazar.run(
+  // The first Ctrl+C cancels the turn, so what it consumed can still be recorded. The second one ends the process.
+  const controller = new AbortController();
+  const interrupt = () => controller.abort();
+  process.once("SIGINT", interrupt);
+  const execution = await runRecorded(
+    eleazar,
     {
       prompt,
       cwd,
+      signal: controller.signal,
       ...(parsed.values.model ? { model: parsed.values.model } : {}),
       ...(parsed.values.effort ? { thoughtLevel: parsed.values.effort } : {}),
       ...(parsed.values.restricted ? { restricted: true as const } : {}),
       ...(parsed.values.session ? { sessionId: parsed.values.session } : {})
     },
-    preferredProvider
-  );
+    preferredProvider,
+    { origin: "cli_run" },
+    consumption
+  ).finally(() => process.removeListener("SIGINT", interrupt));
 
   if (parsed.values.json) {
     console.log(JSON.stringify(execution, null, 2));
@@ -213,7 +225,7 @@ async function crossReview(): Promise<void> {
           reader.removeListener("close", abort);
         }
       }
-    }, { codex: new CodexAdapter("cross-review"), claude: new ClaudeAdapter(undefined, "cross-review") });
+    }, { codex: new CodexAdapter("cross-review"), claude: new ClaudeAdapter(undefined, "cross-review") }, undefined, consumption);
     if (parsed.values.json) console.log(safeResultJson(result));
     else {
       console.log(`Revisao cruzada: ${result.status} (${result.rounds.length} rodada(s) revisada(s)).`);
@@ -268,5 +280,9 @@ Opcoes:
   -C, --cwd         Diretorio de trabalho
       --file        Arquivo rastreado no escopo da revisao cruzada (repetivel)
       --json        Saida JSON
+
+Ambiente:
+  ELEAZAR_CONTROL_ROOM_DATA_DIR  Pasta do banco onde run, probe e cross-review registram o consumo (padrao: .eleazar)
+  ELEAZAR_CLI_CONSUMPTION=off    Nao registra o consumo; use em simulacoes e benchmarks
 `);
 }

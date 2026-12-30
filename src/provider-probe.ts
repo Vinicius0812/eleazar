@@ -5,6 +5,8 @@ import { providerCompatibility, versionNumber, type ProviderCompatibility } from
 import { findOnPath } from "./adapters/executable-path.js";
 import { runProcess } from "./adapters/process-runner.js";
 import { operationalEnvironment } from "./adapters/runtime-environment.js";
+import type { ConsumptionSink } from "./core/consumption.js";
+import { runAdapterRecorded } from "./core/consumption-recorder.js";
 import type { AgentRunResult, ProviderName, TokenUsage } from "./core/contracts.js";
 import type { ProviderRegistration, ProviderRegistry } from "./core/provider-registry.js";
 
@@ -85,6 +87,8 @@ export function chooseProbeModel<T extends { id: string; name: string }>(models:
 export async function probeProviders(registry: ProviderRegistry, options: ProbeOptions, deps: {
   createWorkspace: () => Promise<ProbeWorkspace>;
   quotaExhausted?: (provider: ProviderName) => boolean;
+  /** Where each prompt sent is recorded. A diagnosis without prompts writes nothing. */
+  consumption?: ConsumptionSink;
 }): Promise<ProbeReport> {
   const providers: ProviderProbe[] = [];
   for (const id of options.providers) {
@@ -147,7 +151,7 @@ async function probeOne({ descriptor, adapter }: ProviderRegistration, enabled: 
     let unchanged = false;
     let removed = false;
     try {
-      result = await adapter.run({
+      result = await runAdapterRecorded(adapter, {
         cwd: workspace.cwd, prompt: probePrompt, taskKind: "planning", model: model.id, acceptModel: ({ id }) => id === model.id,
         restricted: true, ...(deniesTools ? { tools: "deny" as const } : {}),
         thoughtLevel: "low", thoughtLevelOptional: true,
@@ -159,7 +163,8 @@ async function probeOne({ descriptor, adapter }: ProviderRegistration, enabled: 
           else if (kind !== "tool_call_update") return;
           stop.abort(); // a text answer needs no tool: end the turn instead of spending more quota
         }
-      });
+        // Only the operator cancels: a turn stopped for using a tool is recorded as failed.
+      }, { origin: "cli_probe" }, deps.consumption, options.signal ?? new AbortController().signal);
       unchanged = await workspace.unchanged().catch(() => false);
     } finally {
       removed = await workspace.remove().catch(() => false);

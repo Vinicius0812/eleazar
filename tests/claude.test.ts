@@ -104,7 +104,7 @@ describe("Claude Code adapter", () => {
     await expect(access(options!.cwd!)).rejects.toMatchObject({ code: "ENOENT" });
     expect(outcome).toEqual({
       provider: "claude", status: "success", response: "Revisão concluída.", durationMs: 8,
-      usage: { input: 5, output: 3, cacheRead: 2, total: 11 }
+      usage: { input: 5, output: 3, cacheRead: 2, cacheWrite: 1, total: 11 }
     });
   });
 
@@ -115,6 +115,25 @@ describe("Claude Code adapter", () => {
       await expect(adapter.run({ ...request, ...values })).resolves.toMatchObject({ status: "error", response: "" });
     }
     expect(runner).not.toHaveBeenCalled();
+  });
+
+  it("so calcula o total quando nenhuma contagem falta ou e invalida", async () => {
+    const usageOf = async (usage: object) => (await new ClaudeAdapter(vi.fn<typeof runProcess>().mockResolvedValue(result({
+      stdout: JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "ok", usage })
+    })), "cross-review").run(request)).usage;
+    expect(await usageOf({ input_tokens: 5, output_tokens: 3 })).toEqual({ input: 5, output: 3, total: 8 });
+    expect(await usageOf({ input_tokens: 5 })).toEqual({ input: 5 });
+    expect(await usageOf({ input_tokens: 5, output_tokens: 3, cache_read_input_tokens: -1 })).toEqual({ input: 5, output: 3 });
+    expect(await usageOf({ input_tokens: 5, output_tokens: 3, cache_creation_input_tokens: 1.5 })).toEqual({ input: 5, output: 3 });
+  });
+
+  it("preserva o consumo informado por uma execucao que falhou, sem expor o texto", async () => {
+    const stdout = JSON.stringify({ type: "result", subtype: "error_max_turns", is_error: true, result: "credencial privada", usage: { input_tokens: 5, output_tokens: 0 } });
+    for (const failed of [result({ stdout }), result({ stdout, exitCode: 1 }), result({ stdout, timedOut: true })]) {
+      const outcome = await new ClaudeAdapter(vi.fn<typeof runProcess>().mockResolvedValue(failed), "cross-review").run(request);
+      expect(outcome).toMatchObject({ status: "error", response: "", usage: { input: 5, output: 0 } });
+      expect(JSON.stringify(outcome)).not.toContain("credencial privada");
+    }
   });
 
   it("mantem falhas de processo e de protocolo genericas e sem tentativas alternativas", async () => {

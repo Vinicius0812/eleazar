@@ -5,7 +5,7 @@ import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { migrateSchema, NewerDatabaseError, type Migration } from "../src/persistence/control-room-migrations.js";
+import { currentSchemaVersion, migrateSchema, NewerDatabaseError, type Migration } from "../src/persistence/control-room-migrations.js";
 import { SqliteControlRoomStore } from "../src/persistence/sqlite-control-room-store.js";
 import { downgradeToUnversioned } from "./helpers.js";
 
@@ -79,7 +79,7 @@ describe("banco do Control Room", () => {
       expect(store.getExecution("sem-provedor")).toMatchObject({ transport: null });
     } finally { store.close(); }
     const migrated = withDatabase((db) => ({ schema: schema(db), version: version(db) }));
-    expect(migrated.version).toBe(5);
+    expect(migrated.version).toBe(currentSchemaVersion);
     new SqliteControlRoomStore(path).close();
     expect(withDatabase((db) => ({ schema: schema(db), version: version(db) }))).toEqual(migrated);
   });
@@ -99,7 +99,7 @@ describe("banco do Control Room", () => {
       store.saveExecutionSettings("p", { mode: "restricted" });
     } finally { store.close(); }
     withDatabase((db) => {
-      expect(version(db)).toBe(5);
+      expect(version(db)).toBe(currentSchemaVersion);
       // An unreadable record must stop the task, never run it without the restriction.
       db.prepare("UPDATE execution_preferences SET settings_json = ?").run('{"mode":"futuro"}');
     });
@@ -125,7 +125,7 @@ describe("banco do Control Room", () => {
       expect(store.isAutomationTask("t")).toBe(false);
       expect(store.getExecution("com-provedor")).toMatchObject({ summary: "ok" });
     } finally { store.close(); }
-    expect(withDatabase(version)).toBe(5);
+    expect(withDatabase(version)).toBe(currentSchemaVersion);
   });
 
   it("mantém com contexto completo as automações de um banco da versão 4", () => {
@@ -139,7 +139,40 @@ describe("banco do Control Room", () => {
     });
     const store = new SqliteControlRoomStore(path);
     try { expect(store.automations.get("a")).toMatchObject({ name: "Antiga", lean: false }); } finally { store.close(); }
-    expect(withDatabase(version)).toBe(5);
+    expect(withDatabase(version)).toBe(currentSchemaVersion);
+  });
+
+  it("cria o registro de consumo vazio em um banco da versão 5, sem importar nem alterar o que existia", () => {
+    oldestDatabase();
+    new SqliteControlRoomStore(path).close();
+    const legacy = (db: Database.Database) => db.prepare("SELECT * FROM executions ORDER BY id").all();
+    const before = withDatabase((db) => {
+      db.prepare("UPDATE executions SET usage_json = ? WHERE id = 'com-provedor'").run('{"total":42}');
+      // The index of the last scope is taken by a table, so the step fails after it already created the records.
+      db.exec("DROP TABLE consumption_records; CREATE TABLE consumption_by_automation (id TEXT)");
+      db.pragma("user_version = 5");
+      return { schema: schema(db), rows: legacy(db) };
+    });
+    expect(() => new SqliteControlRoomStore(path)).toThrow("consumption_by_automation");
+    withDatabase((db) => {
+      expect({ schema: schema(db), rows: legacy(db) }).toEqual(before);
+      expect(version(db)).toBe(5);
+      db.exec("DROP TABLE consumption_by_automation");
+    });
+    for (let opening = 0; opening < 2; opening += 1) {
+      const store = new SqliteControlRoomStore(path);
+      try {
+        expect(store.consumption.list()).toEqual([]);
+        expect(store.getExecution("com-provedor")).toMatchObject({ usage: { total: 42 } });
+      } finally { store.close(); }
+    }
+    withDatabase((db) => {
+      expect(version(db)).toBe(currentSchemaVersion);
+      expect(legacy(db)).toEqual(before.rows);
+      expect(db.pragma("foreign_key_list(consumption_records)")).toEqual([]);
+      expect((db.pragma("index_list(consumption_records)") as Array<{ name: string }>).map(({ name }) => name)).toEqual(expect.arrayContaining([
+        "consumption_by_time", "consumption_by_provider", "consumption_by_project", "consumption_by_area", "consumption_by_automation"]));
+    });
   });
 
   it("não rotula de novo execuções interrompidas antes de ter transporte", () => {

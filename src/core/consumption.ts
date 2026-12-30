@@ -1,5 +1,5 @@
 import type { AutomationRun, AutomationRunStatus } from "./automations.js";
-import type { AgentRunResult, ProviderName } from "./contracts.js";
+import type { AgentRunResult, ProviderName, TokenUsage } from "./contracts.js";
 import type { Conversation, ConversationMessage } from "./conversations.js";
 import type { CoordinationTurn } from "./coordination-types.js";
 import { consolidationOf, executionState, turnState } from "./usage-history.js";
@@ -64,7 +64,28 @@ type RecordFacts = Omit<ConsumptionRecord, "at" | "durationMs" | "tokens" | "cov
 interface RecordExtras { usage: unknown; recordedAt?: string | null; durationMs?: number; /** Overrides what the start time suggests. */ sent?: boolean }
 
 const key = (...parts: string[]) => parts.map(encodeURIComponent).join(":");
+/** Id of the record of one call, from the ids of the original record. */
+export function consumptionId(kind: "execution" | "planning" | "text" | "review" | "consolidation" | "message" | "call", ...ids: string[]): string {
+  return key(kind, ...ids);
+}
+
+/** Where the calls without a record of their own are written. Without a sink nothing is recorded. */
+export interface ConsumptionSink { record(records: readonly ConsumptionRecord[]): void }
+/** Figures that arrive after the call was closed. They only complete a record that has none. */
+export interface LateConsumptionStore { addConsumptionUsage(id: string, usage: TokenUsage): boolean }
+
 const isCount = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+
+/**
+ * Input outside the cache, for providers that count the cache inside the input. Undefined when the counts are missing,
+ * invalid or contradictory, never zero. An omitted cache write is not discounted, so the result may still include it.
+ */
+export function uncachedInput(input: unknown, cacheRead: unknown, cacheWrite: unknown): number | undefined {
+  const written = cacheWrite ?? 0;
+  if (!isCount(input) || !isCount(cacheRead) || !isCount(written)) return undefined;
+  const rest = input - cacheRead - written;
+  return rest >= 0 ? rest : undefined;
+}
 
 /** Keeps only valid counts. Anything else, including a negative or fractional number, is unknown. */
 export function consumptionTokens(value: unknown): ConsumptionTokens {
@@ -76,7 +97,7 @@ export function consumptionTokens(value: unknown): ConsumptionTokens {
   return { total: read("total"), input: read("input"), output: read("output"), thinking: read("thinking"), cacheRead: read("cacheRead"), cacheWrite: read("cacheWrite") };
 }
 
-const hasTokens = (tokens: ConsumptionTokens) => consumptionTokenFields.some((field) => tokens[field] !== null);
+export const hasTokens = (tokens: ConsumptionTokens) => consumptionTokenFields.some((field) => tokens[field] !== null);
 
 function record(facts: RecordFacts, { usage, recordedAt = null, durationMs, sent }: RecordExtras): ConsumptionRecord {
   const { state, startedAt, finishedAt } = facts;
@@ -155,8 +176,11 @@ export function coordinationRunConsumption(row: UsageRunRow): ConsumptionRecord[
 
 const messageState: Record<ConversationMessage["status"], UsageState> = { streaming: "running", done: "completed", failed: "failed", cancelled: "cancelled" };
 
-/** One answer of the chat or of a group participant. Null for what the operator wrote and for demonstration replies. */
-export function messageConsumption(message: ConversationMessage, conversation: Pick<Conversation, "projectId" | "areaId">): ConsumptionRecord | null {
+/**
+ * One answer of the chat or of a group participant. Null for what the operator wrote and for demonstration replies.
+ * `interrupted`: closed by the host at startup, which the message itself only shows as a failure.
+ */
+export function messageConsumption(message: ConversationMessage, conversation: Pick<Conversation, "projectId" | "areaId">, interrupted = false): ConsumptionRecord | null {
   if (message.role !== "assistant") return null;
   const group = /^(codex|claude|antigravity)-(cli|api|demo)$/.exec(message.provider ?? "");
   if (group?.[2] === "demo") return null;
@@ -166,7 +190,7 @@ export function messageConsumption(message: ConversationMessage, conversation: P
     id: key("message", message.id), origin: group ? "group_chat" : message.mode === "coordinator" ? "chat_coordinator" : "chat",
     provider: group?.[1] ?? message.provider ?? null, channel: group?.[2] === "api" ? "api" : "agent", model: message.model ?? null,
     projectId: conversation.projectId, areaId: conversation.areaId ?? null, links: { conversationId: message.conversationId, messageId: message.id },
-    state: messageState[message.status], startedAt: message.createdAt, finishedAt
+    state: interrupted ? "interrupted" : messageState[message.status], startedAt: message.createdAt, finishedAt
   }, { usage: message.usage });
 }
 
@@ -183,6 +207,14 @@ export interface ConsumptionCall {
   cancelled?: boolean;
   /** False when the call was refused before reaching the provider. */
   sent?: boolean;
+}
+
+/** The same call while it is in progress, written before sending so that a crash still leaves it on record. */
+export function startedCallConsumption(call: Omit<ConsumptionCall, "finishedAt" | "cancelled" | "sent">, provider: ProviderName): ConsumptionRecord {
+  return record({
+    id: key("call", call.callId), origin: call.origin, provider, model: call.model, projectId: call.projectId ?? null, areaId: call.areaId ?? null,
+    links: call.links ?? {}, state: "running", startedAt: call.startedAt, finishedAt: null
+  }, { usage: null });
 }
 
 export function callConsumption(call: ConsumptionCall, result: Pick<AgentRunResult, "provider" | "status" | "durationMs" | "usage">): ConsumptionRecord {

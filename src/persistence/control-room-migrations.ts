@@ -81,6 +81,32 @@ export const automationLeanContext: Migration = {
   }
 };
 
+/**
+ * One row per call to a model (docs/contrato-consumo.md). No foreign keys on purpose: removing a task, a conversation,
+ * an automation or a project never removes what was consumed. It starts empty and has no column for texts or paths.
+ */
+export const consumptionRecords: Migration = {
+  version: 6,
+  up: (db) => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS consumption_records (id TEXT PRIMARY KEY, origin TEXT NOT NULL, source TEXT NOT NULL CHECK (source IN ('primary', 'mirror')),
+        provider TEXT, channel TEXT NOT NULL CHECK (channel IN ('agent', 'api')), model TEXT, project_id TEXT, area_id TEXT,
+        task_id TEXT, execution_id TEXT, automation_id TEXT, automation_run_id TEXT, conversation_id TEXT, message_id TEXT,
+        coordination_id TEXT, coordination_run_id TEXT, subtask_id TEXT,
+        state TEXT NOT NULL, at TEXT, started_at TEXT, finished_at TEXT, duration_ms INTEGER,
+        total_tokens INTEGER, input_tokens INTEGER, output_tokens INTEGER, thinking_tokens INTEGER, cache_read_tokens INTEGER, cache_write_tokens INTEGER,
+        coverage TEXT NOT NULL CHECK (coverage IN ('reported', 'unavailable', 'pending', 'not_started')));
+      CREATE INDEX IF NOT EXISTS consumption_by_time ON consumption_records(at);
+      CREATE INDEX IF NOT EXISTS consumption_by_provider ON consumption_records(provider, at);
+      CREATE INDEX IF NOT EXISTS consumption_by_project ON consumption_records(project_id, at);
+      CREATE INDEX IF NOT EXISTS consumption_by_area ON consumption_records(area_id, at);
+      CREATE INDEX IF NOT EXISTS consumption_by_automation ON consumption_records(automation_id, at);
+    `);
+  }
+};
+/** Version of the schema this release writes. */
+export const currentSchemaVersion = 6;
+
 /** Restricted mode and reasoning levels by scope. `execution_settings` already holds the execution limits. */
 export const executionPreferences: Migration = {
   version: 3,

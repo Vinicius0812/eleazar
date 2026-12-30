@@ -1,3 +1,5 @@
+import { uncachedInput } from "../core/consumption.js";
+import type { TokenUsage } from "../core/contracts.js";
 import type { GroupChatResponder, GroupProvider } from "../core/group-chat.js";
 
 const openAiUrl = "https://api.openai.com/v1/responses";
@@ -35,19 +37,19 @@ export function configureGroupApis(env: NodeJS.ProcessEnv, fetcher: typeof fetch
 
   const secrets = [openAiKey, anthropicKey];
   return {
-    codex: responder(openAiUrl, { authorization: `Bearer ${openAiKey}` }, (task) => ({
+    codex: Object.assign(responder(openAiUrl, { authorization: `Bearer ${openAiKey}` }, (task) => ({
       model: openAiModel, input: task, store: false, max_output_tokens: maxOutputTokens, stream: false
-    }), openAiText, fetcher, secrets),
-    claude: responder(anthropicUrl, { "x-api-key": anthropicKey, "anthropic-version": "2026-10-21" }, (task) => ({
+    }), openAiText, openAiUsage, fetcher, secrets), { model: openAiModel }),
+    claude: Object.assign(responder(anthropicUrl, { "x-api-key": anthropicKey, "anthropic-version": "2026-10-21" }, (task) => ({
       model: anthropicModel, max_tokens: maxOutputTokens, stream: false,
       messages: [{ role: "user", content: task }]
-    }), anthropicText, fetcher, secrets)
+    }), anthropicText, anthropicUsage, fetcher, secrets), { model: anthropicModel })
   };
 }
 
 function responder(url: string, headers: Record<string, string>, body: (task: string) => object,
-  text: (json: unknown) => string, fetcher: typeof fetch, secrets: readonly string[]): GroupChatResponder {
-  return async ({ task, signal, onText }) => {
+  text: (json: unknown) => string, usage: (json: unknown) => TokenUsage | undefined, fetcher: typeof fetch, secrets: readonly string[]): GroupChatResponder {
+  return async ({ task, signal, onText, onUsage }) => {
     try {
       signal.throwIfAborted();
       if (secrets.some((secret) => task.includes(secret))) throw new Error();
@@ -59,7 +61,11 @@ function responder(url: string, headers: Record<string, string>, body: (task: st
         void response.body?.cancel().catch(() => undefined);
         throw new Error();
       }
-      const result = text(await readBoundedJson(response));
+      const json = await readBoundedJson(response);
+      // Before the text is checked: an answer that is refused here was already charged.
+      const reported = usage(json);
+      if (reported) onUsage?.(reported);
+      const result = text(json);
       signal.throwIfAborted();
       if (!result.trim() || result.length > maxResponseChars || secrets.some((secret) => result.includes(secret))) throw new Error();
       onText(result);
@@ -95,6 +101,29 @@ async function readBoundedJson(response: Response): Promise<unknown> {
 function object(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error();
   return value as Record<string, unknown>;
+}
+
+type Counts = Partial<Record<keyof TokenUsage, number | undefined>>;
+const fieldsOf = (value: unknown) => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+/** Only valid counts leave the answer; anything else is unknown, never zero. */
+const count = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+function known(counts: Counts): TokenUsage | undefined {
+  const entries = Object.entries(counts).filter(([, value]) => value !== undefined);
+  return entries.length ? Object.fromEntries(entries) as TokenUsage : undefined;
+}
+
+/** The input includes what was read from and written to the cache. The write is only reported when available. */
+function openAiUsage(json: unknown): TokenUsage | undefined {
+  const raw = fieldsOf(fieldsOf(json).usage);
+  const { cached_tokens: cacheRead, cache_write_tokens: cacheWrite } = fieldsOf(raw.input_tokens_details);
+  return known({ input: uncachedInput(raw.input_tokens, cacheRead, cacheWrite), output: count(raw.output_tokens),
+    thinking: count(fieldsOf(raw.output_tokens_details).reasoning_tokens), cacheRead: count(cacheRead), cacheWrite: count(cacheWrite), total: count(raw.total_tokens) });
+}
+
+/** This API reports no total. It stays unknown instead of being calculated. */
+function anthropicUsage(json: unknown): TokenUsage | undefined {
+  const raw = fieldsOf(fieldsOf(json).usage);
+  return known({ input: count(raw.input_tokens), output: count(raw.output_tokens), cacheRead: count(raw.cache_read_input_tokens), cacheWrite: count(raw.cache_creation_input_tokens) });
 }
 
 function textParts(value: unknown, type: "text" | "output_text"): string {

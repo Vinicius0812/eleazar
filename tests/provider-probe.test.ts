@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { ClaudeAcpClient } from "../src/adapters/claude-acp.js";
 import { providerCompatibility, versionNumber } from "../src/adapters/compatibility.js";
+import { mergeConsumption, type ConsumptionRecord } from "../src/core/consumption.js";
 import { taskKinds, type AgentAdapter, type AgentRunRequest, type AgentRunResult, type AgentVerification } from "../src/core/contracts.js";
 import { chooseProbeModel, createProbeRepository, describeProbe, isEconomicalModel, probeProviders, type ProbeOptions } from "../src/provider-probe.js";
 import { preferences, registryOf } from "./helpers.js";
@@ -59,6 +60,23 @@ describe("eleazar probe", () => {
     expect(JSON.stringify(report) + describeProbe(report)).not.toContain("pessoa");
     expect(Object.keys(report.providers[0]!)).toEqual(["provider", "status", "reason", "action", "cliVersion", "compatibility", "connected",
       "authenticated", "models", "defaultModel", "communication"]);
+  });
+
+  it("registra o consumo só dos prompts enviados e não chama de cancelada a parada por ferramenta", async () => {
+    const written: ConsumptionRecord[] = [];
+    const deps = () => ({ ...workspace(), consumption: { record: (records: readonly ConsumptionRecord[]) => { written.push(...records); } } });
+    await probe([setup("codex").adapter], {}, deps());
+    expect(written).toEqual([]);
+    const tool = setup("claude", { run: async ({ onUpdate }) => {
+      onUpdate?.({ sessionId: "s", kind: "tool_call", payload: {} });
+      return { provider: "claude", status: "error", response: "", durationMs: 1, error: secret };
+    } });
+    await probe([setup("codex").adapter, tool.adapter], { sendPrompt: true }, deps());
+    expect(mergeConsumption(written)).toMatchObject([
+      { origin: "cli_probe", provider: "codex", model: "x-mini", state: "completed", tokens: { total: 12, input: null } },
+      { origin: "cli_probe", provider: "claude", state: "failed", coverage: "unavailable" }
+    ]);
+    expect(JSON.stringify(written)).not.toContain("pessoa");
   });
 
   it("não envia prompt sem login, cota, modelo conhecido ou provedor ativo", async () => {

@@ -13,6 +13,7 @@ let ignoreCancel = false; // prompt "SLOW": keep running when the client cancels
 let buffer = "";
 let nextId = 100;
 let pendingPrompt;
+let cancelledPrompt;
 let sendQueue = Promise.resolve();
 const model = { id: "model", name: "Model", category: "model", type: "select", currentValue: "base",
   options: [{ value: "base", name: "Base" }, { value: "gpt-6.1-sol", name: "GPT 6.1 Sol" }] };
@@ -76,6 +77,8 @@ function handle(message) {
     const text = message.params.prompt[0].text;
     if (text === "EXIT") { process.exit(3); return; }
     if (text === "HANG") return;
+    // Answers the cancel as the protocol asks, with what the turn consumed until then.
+    if (text === "CANCELUSAGE") { cancelledPrompt = message.id; return; }
     // A command started by the agent, as a build or a test would be. The agent ignores the cancel, so only
     // ending the whole tree stops both. A task prompt wraps the request, hence the suffix.
     if (text.endsWith("TREE")) {
@@ -97,7 +100,8 @@ function handle(message) {
       options: [{ optionId: "allow", name: "Permitir", kind: "allow_once" }, { optionId: "deny", name: "Negar", kind: "reject_once" }]
     } });
   } else if (message.method === "session/cancel") {
-    if (!ignoreCancel) process.exit(0);
+    if (cancelledPrompt !== undefined) reply(cancelledPrompt, { stopReason: "cancelled", usage: { inputTokens: 8, outputTokens: 0, cachedWriteTokens: 5, totalTokens: 13 } });
+    else if (!ignoreCancel) process.exit(0);
   } else if (message.id === 100 && pendingPrompt?.slow) {
     writeReport("slow-report.json", message.result?.outcome?.outcome);
   } else if (message.id === 100 && pendingPrompt) {

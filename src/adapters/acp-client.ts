@@ -212,10 +212,14 @@ export class AcpClient {
         try {
           const blocks: acp.ContentBlock[] = [{ type: "text", text: request.prompt }];
           for (const item of request.images ?? []) blocks.push({ type: "image", mimeType: item.mimeType, data: item.data });
-          const prompt = await agent.request(acp.methods.agent.session.prompt, {
+          const sent = agent.request(acp.methods.agent.session.prompt, {
             sessionId, prompt: blocks
           });
-          return { stopReason: prompt.stopReason, usage: parseUsage((prompt as acp.PromptResponse & { usage?: unknown }).usage) };
+          // Kept in the turn, so an interruption that comes first can still report what the agent answers to the cancel.
+          turn.answered = sent.then((answer) => { turn.usage = parseUsage((answer as acp.PromptResponse & { usage?: unknown }).usage); }, () => undefined);
+          const prompt = await sent;
+          await turn.answered;
+          return { stopReason: prompt.stopReason };
         } finally {
           turn.active = false;
         }
@@ -257,12 +261,12 @@ export class AcpClient {
       }, turn, warnings);
       return { provider: this.provider, status: result.stopReason === "end_turn" ? "success" : "error", response: response.text,
         durationMs: Date.now() - startedAt, ...(sessionId ? { sessionId } : {}),
-        ...(result.usage ? { usage: result.usage } : {}),
+        ...(turn.usage ? { usage: turn.usage } : {}),
         ...(warnings.length ? { warnings } : {}),
         ...(result.stopReason === "end_turn" ? {} : { error: `Turno ACP encerrado: ${result.stopReason}` }) };
     } catch (error) {
       return { provider: this.provider, status: "error", response: response.text, durationMs: Date.now() - startedAt,
-        ...(sessionId ? { sessionId } : {}), ...(warnings.length ? { warnings } : {}), error: error instanceof Error ? error.message : String(error) };
+        ...(sessionId ? { sessionId } : {}), ...(turn.usage ? { usage: turn.usage } : {}), ...(warnings.length ? { warnings } : {}), error: error instanceof Error ? error.message : String(error) };
     }
   }
 
@@ -476,7 +480,9 @@ export class AcpClient {
       turn.active = false; // interruption: close the window before cancelling and tearing down
       if (activeSession) {
         let limit: ReturnType<typeof setTimeout> | undefined;
-        await Promise.race([connection.agent.notify(acp.methods.agent.session.cancel, { sessionId: activeSession }).catch(() => {}),
+        // A cancelled turn may still answer with its usage, within the same limit. After undue activity nothing is waited for.
+        await Promise.race([connection.agent.notify(acp.methods.agent.session.cancel, { sessionId: activeSession }).catch(() => {})
+          .then(() => turn.violation ? undefined : turn.answered),
           new Promise<void>((resolve) => { limit = setTimeout(resolve, cancelNoticeMs); })]);
         clearTimeout(limit);
       }
@@ -552,6 +558,10 @@ interface TurnState {
   active: boolean;
   /** Tool of each call the host granted, by call id. */
   approved: Map<string, string | null>;
+  /** Settles, without failing, when the agent answers the prompt or can no longer do it. Absent before the prompt. */
+  answered?: Promise<void>;
+  /** What the agent reported for this turn, whatever its outcome. */
+  usage?: TokenUsage | undefined;
   /** Undue tool activity that ended the turn. */
   violation?: Error;
   /** Interrupts the connection of this turn. */
@@ -714,10 +724,11 @@ function parseUsage(value: unknown): TokenUsage | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const raw = value as Record<string, unknown>;
   const count = (name: string) => typeof raw[name] === "number" && Number.isSafeInteger(raw[name]) && (raw[name] as number) >= 0 ? raw[name] as number : undefined;
-  const input = count("inputTokens"), output = count("outputTokens"), thinking = count("thoughtTokens"), cacheRead = count("cachedReadTokens"), total = count("totalTokens");
-  if ([input, output, thinking, cacheRead, total].every((item) => item === undefined)) return undefined;
+  const input = count("inputTokens"), output = count("outputTokens"), thinking = count("thoughtTokens"), cacheRead = count("cachedReadTokens"), cacheWrite = count("cachedWriteTokens"), total = count("totalTokens");
+  if ([input, output, thinking, cacheRead, cacheWrite, total].every((item) => item === undefined)) return undefined;
   return { ...(input === undefined ? {} : { input }), ...(output === undefined ? {} : { output }),
-    ...(thinking === undefined ? {} : { thinking }), ...(cacheRead === undefined ? {} : { cacheRead }), ...(total === undefined ? {} : { total }) };
+    ...(thinking === undefined ? {} : { thinking }), ...(cacheRead === undefined ? {} : { cacheRead }),
+    ...(cacheWrite === undefined ? {} : { cacheWrite }), ...(total === undefined ? {} : { total }) };
 }
 
 async function openSession(agent: acp.ClientContext, capabilities: acp.AgentCapabilities, cwd: string, sessionId?: string, additionalDirectories: string[] = [], sessionMeta?: Record<string, unknown>, instructions?: string): Promise<acp.NewSessionResponse> {

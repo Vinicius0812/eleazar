@@ -16,7 +16,7 @@ export type UsageRole = "task" | "write" | "text" | "planning" | "review" | "con
 export type UsageState = "waiting" | "running" | "completed" | "failed" | "cancelled" | "interrupted";
 /** "unavailable": started and ended without figures. It is not zero, which only a provider can report. */
 export type UsageCoverage = "reported" | "unavailable" | "pending" | "not_started";
-export type TokenField = keyof TokenUsage;
+export type TokenField = Exclude<keyof TokenUsage, "cacheWrite">;
 
 export const usageGroups = ["all", "completed", "failed", "cancelled", "interrupted", "active", "reported", "unavailable", "not_started", "duration",
   "tokens:total", "tokens:input", "tokens:output", "tokens:thinking", "tokens:cacheRead"] as const;

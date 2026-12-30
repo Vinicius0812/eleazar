@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { agentImage, attachmentMetadata, parseImages, type ConversationImage } from "./conversation-attachments.js";
 import type { ChatReference } from "./chat-reference-types.js";
+import { consumptionId } from "./consumption.js";
+import type { TokenUsage } from "./contracts.js";
 import { statusError as failure } from "./errors.js";
 import type { ProjectArea } from "./project-area.js";
 import { describeError, PendingWrites } from "./pending-writes.js";
@@ -347,7 +349,8 @@ export class ConversationService {
       if (!agents) throw failure("Este modo de chat em grupo não está habilitado.", 409);
       for (const { provider, task } of assignments) {
         const label = mode === "live" ? (provider === "codex" ? "OpenAI API" : "Anthropic API") : groupProviders.find(item => item.id === provider)!.label;
-        participants.push({ provider: `${provider}-${mode === "live" ? "api" : "demo"}`, label, task, respond: agents[provider] });
+        const respond = agents[provider];
+        participants.push({ provider: `${provider}-${mode === "live" ? "api" : "demo"}`, label, task, respond, ...(respond.model ? { model: respond.model } : {}) });
       }
     }
     this.#assertOpen();
@@ -384,6 +387,13 @@ export class ConversationService {
     let content = "";
     let finished = false;
     let status: ConversationMessage["status"] = "done";
+    let usage: TokenUsage | undefined;
+    const onUsage = (reported: TokenUsage) => {
+      if (!finished) { usage = reported; return; }
+      // A cancelled participant may still say what it consumed. The reply is closed, so only its consumption record changes.
+      try { this.store.addConsumptionUsage?.(consumptionId("message", reply.id), reported); }
+      catch (error) { console.error("Falha ao gravar o consumo de uma resposta encerrada:", describeError(error)); }
+    };
     const onText = (chunk: string) => {
       if (finished || controller.signal.aborted || !chunk) return;
       content += chunk;
@@ -399,7 +409,7 @@ export class ConversationService {
     const timer = setTimeout(() => controller.abort(groupReplyTimeout), this.deps.groupReplyTimeoutMs ?? (reply.provider?.endsWith("-cli") ? 120_000 : 30_000));
     timer.unref();
     try {
-      if (!signal.aborted) await Promise.race([aborted, responder({ ...input, signal, onText })]);
+      if (!signal.aborted) await Promise.race([aborted, responder({ ...input, signal, onText, onUsage })]);
     } catch {
       status = "failed";
     } finally {
@@ -410,7 +420,7 @@ export class ConversationService {
       if (!active.size) this.#groupActive.delete(reply.conversationId);
       const timedOut = signal.reason === groupReplyTimeout;
       if (signal.aborted) status = timedOut || this.#closing ? "failed" : "cancelled";
-      this.#finish({ ...reply, content, status, error: this.#closing && signal.aborted ? this.#closing : timedOut ? "O tempo desta resposta acabou." :
+      this.#finish({ ...reply, content, ...(usage ? { usage } : {}), status, error: this.#closing && signal.aborted ? this.#closing : timedOut ? "O tempo desta resposta acabou." :
         status === "failed" ? "A resposta deste participante não chegou." : null });
     }
   }

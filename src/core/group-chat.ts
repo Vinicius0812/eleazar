@@ -4,7 +4,12 @@ import type { ConversationMessage } from "./conversations.js";
 export const groupProviders = [{ id: "claude", label: "Claude" }, { id: "codex", label: "Codex" }] as const;
 export type GroupChatMode = "demo" | "live" | "cli";
 export type GroupProvider = typeof groupProviders[number]["id"];
-export type GroupChatResponder = (input: { text: string; task: string; signal: AbortSignal; onText(text: string): void }) => Promise<void>;
+export interface GroupChatResponder {
+  /** `onUsage` receives what the provider reported for this turn, also when the turn fails. It may never be called. */
+  (input: { text: string; task: string; signal: AbortSignal; onText(text: string): void; onUsage?(usage: TokenUsage): void }): Promise<void>;
+  /** Model fixed by the host configuration, for participants the operator does not choose a model for. */
+  readonly model?: string;
+}
 export type GroupCliProvider = GroupProvider | "antigravity";
 export interface GroupCliOption {
   id: GroupCliProvider;
@@ -15,8 +20,7 @@ export interface GroupCliOption {
 }
 export interface GroupAcp {
   options(): Promise<GroupCliOption[]>;
-  /** `onUsage` receives what the provider reported for this turn, also when the turn fails. It may never be called. */
-  respond(input: Parameters<GroupChatResponder>[0] & { provider: GroupCliProvider; model: string; onUsage?(usage: TokenUsage): void }): Promise<void>;
+  respond(input: Parameters<GroupChatResponder>[0] & { provider: GroupCliProvider; model: string }): Promise<void>;
 }
 export function blockedGroupCli(reason: string): GroupCliOption[] {
   return [...groupProviders, { id: "antigravity" as const, label: "Antigravity" }]

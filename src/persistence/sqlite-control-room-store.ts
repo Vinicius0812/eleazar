@@ -27,7 +27,10 @@ import type {
   TaskWorktree,
   TaskTransition
 } from "../core/control-room.js";
-import type { ProviderPreferences } from "../core/contracts.js";
+import type { ProviderPreferences, TokenUsage } from "../core/contracts.js";
+import {
+  automationConsumption, consumptionId, coordinationRunConsumption, executionConsumption, messageConsumption, planningConsumption, type ConsumptionLinks, type LateConsumptionStore
+} from "../core/consumption.js";
 import { comparablePath } from "../core/paths.js";
 import type { PurposeDefaults } from "../core/purpose-defaults.js";
 import { parseAutonomy, type AutonomyPolicy } from "../core/autonomy.js";
@@ -44,7 +47,8 @@ import type { ExecutionFeedback, RoutingDecision, RoutingDecisionFilter, Routing
 import type { UsageExecutionRow, UsagePlanningRow, UsageRunRow, UsageScope } from "../core/usage-history-types.js";
 import { scopesOverlap, type WriteScope } from "../core/write-scope.js";
 import { SqliteAutomationStore } from "./sqlite-automation-store.js";
-import { assertSupportedSchema, automationLeanContext, automationTables, executionPreferences, lookupIndexes, migrateSchema, type Migration } from "./control-room-migrations.js";
+import { SqliteConsumptionStore } from "./sqlite-consumption-store.js";
+import { assertSupportedSchema, automationLeanContext, automationTables, consumptionRecords, executionPreferences, lookupIndexes, migrateSchema, type Migration } from "./control-room-migrations.js";
 import {
   groupRows, isPresent, mapAgentProfile, mapConversation, mapConversationMessage, mapDelegation, mapDirectory, mapEvent, mapExecution, mapExecutionFileChange, mapExecutionSummary,
   mapFeedback, mapLog, mapOutboundAction, mapPermission, mapPreferences, mapProject, mapSkill, mapTask, mapTransition, nullableString, parseUsage, stringValue, type Row
@@ -62,17 +66,23 @@ export function readProviderPreferences(databasePath: string): Map<string, Provi
 }
 
 /** SQLite persistence for the local Control Room. Database paths normally live under .eleazar/. */
-export class SqliteControlRoomStore implements ControlRoomStore, ConversationStore, CoordinationStore {
+export class SqliteControlRoomStore implements ControlRoomStore, ConversationStore, CoordinationStore, LateConsumptionStore {
   readonly #db: Database.Database;
   #closed = false;
   readonly automations: SqliteAutomationStore;
+  /** Written together with each result. The usage history, the routing and the budget do not read it yet. */
+  readonly consumption: SqliteConsumptionStore;
 
   constructor(databasePath: string) {
     mkdirSync(dirname(databasePath), { recursive: true });
     this.#db = new Database(databasePath);
-    this.automations = new SqliteAutomationStore(this.#db);
+    this.consumption = new SqliteConsumptionStore(this.#db);
+    this.automations = new SqliteAutomationStore(this.#db, (run, projectId) => {
+      const mirror = automationConsumption(run, projectId);
+      if (mirror) this.consumption.record([mirror]);
+    });
     try {
-      const migrations: Migration[] = [{ version: 1, up: () => this.#createBaseSchema() }, lookupIndexes, executionPreferences, automationTables, automationLeanContext];
+      const migrations: Migration[] = [{ version: 1, up: () => this.#createBaseSchema() }, lookupIndexes, executionPreferences, automationTables, automationLeanContext, consumptionRecords];
       assertSupportedSchema(this.#db, migrations);
       this.#db.pragma("journal_mode = WAL");
       this.#db.pragma("foreign_keys = ON");
@@ -97,6 +107,32 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
   }
 
   isAutomationTask(taskId: string): boolean { return this.automations.ownsTask(taskId); }
+
+  addConsumptionUsage(id: string, usage: TokenUsage): boolean { return this.consumption.addUsage(id, usage); }
+
+  /** Reads the attempt as it is now. Called inside the transaction that changed it. */
+  #recordExecution(executionId: string): void {
+    const row = this.#db.prepare(`${usageExecutionSql} WHERE e.id = ?`).get(executionId) as Row | undefined;
+    if (!row) return;
+    const taskId = stringValue(row, "task_id");
+    const coordinationRunId = nullableString(row, "coordination_run_id");
+    const automation = this.automations.runOfExecution(taskId, executionId);
+    const links: ConsumptionLinks = { taskId, ...(coordinationRunId ? { coordinationRunId } : {}),
+      ...(automation ? { automationId: automation.automationId, automationRunId: automation.id } : {}) };
+    this.consumption.record([executionConsumption(mapUsageExecution(row), links)]);
+  }
+  #conversationScope(conversationId: string): { projectId: string | null; areaId: string | null } {
+    const row = this.#db.prepare("SELECT project_id, area_id FROM conversations WHERE id = ?").get(conversationId) as Row | undefined;
+    return { projectId: row ? nullableString(row, "project_id") : null, areaId: row ? nullableString(row, "area_id") : null };
+  }
+  #recordMessage(message: ConversationMessage, interrupted = false): void {
+    const { projectId, areaId } = this.#conversationScope(message.conversationId);
+    const item = messageConsumption(message, { projectId, ...(areaId ? { areaId } : {}) }, interrupted);
+    if (item) this.consumption.record([item]);
+  }
+  #recordPlanning({ id, conversationId, planning }: Coordination): void {
+    if (planning) this.consumption.record([planningConsumption({ coordinationId: id, conversationId, ...this.#conversationScope(conversationId), turn: planning })]);
+  }
 
   hasActiveTasks(): boolean {
     return Boolean(this.#db.prepare("SELECT 1 FROM tasks WHERE dispatch_lease IS NOT NULL OR status IN ('planning', 'running') LIMIT 1").get());
@@ -386,11 +422,12 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
       if (result.changes !== 1) return null;
       this.recordTransition(transition);
       if (previous.dispatchLease && previous.dispatchLease !== task.dispatchLease) {
-        this.#db.prepare(`UPDATE executions SET status = 'cancelled', finished_at = @finishedAt, summary = 'tentativa substituida'
+        const replaced = this.#db.prepare(`UPDATE executions SET status = 'cancelled', finished_at = @finishedAt, summary = 'tentativa substituida'
           WHERE task_id = @taskId AND lease_id = @leaseId AND status = 'planned'`).run({ taskId: task.id, leaseId: previous.dispatchLease, finishedAt: transition.createdAt });
+        if (replaced.changes) this.#recordExecution(this.#executionIdFor(task.id, previous.dispatchLease));
       }
       return task;
-    })();
+    }).immediate();
   }
   getExecutionLimits(): import("../core/control-room.js").ExecutionLimits {
     const row = this.#db.prepare("SELECT limits_json FROM execution_settings WHERE id = 1").get() as Row | undefined;
@@ -456,9 +493,11 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
         WHERE task_id = @taskId AND lease_id = @leaseId AND status = 'planned'`).run({ taskId, leaseId, startedAt });
       if (execution.changes !== 1) throw new Error("Execucao reservada nao encontrada.");
       this.recordTransition(transition);
-      this.#insertEvent(this.#executionIdFor(taskId, leaseId), "started", {});
+      const executionId = this.#executionIdFor(taskId, leaseId);
+      this.#insertEvent(executionId, "started", {});
+      this.#recordExecution(executionId);
       return completed;
-    })();
+    }).immediate();
   }
   failDispatchAttempt(taskId: string, leaseId: string, transition: TaskTransition, executionSummary: string, log: ExecutionLog): ControlRoomTask | null {
     return this.#db.transaction(() => {
@@ -473,19 +512,27 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
       if (execution.changes !== 1) throw new Error("Execucao reservada nao encontrada.");
       this.recordTransition(transition);
       this.appendLog(log);
-      this.#insertEvent(this.#executionIdFor(taskId, leaseId), "failed", { summary: executionSummary });
+      const executionId = this.#executionIdFor(taskId, leaseId);
+      this.#insertEvent(executionId, "failed", { summary: executionSummary });
+      this.#recordExecution(executionId);
       return failed;
-    })();
+    }).immediate();
   }
   createExecution(execution: TaskExecution): void {
-    this.#db.prepare(`INSERT INTO executions (id, task_id, lease_id, provider, status, started_at, finished_at, summary, output, usage_json, prompt)
-      VALUES (@id, @taskId, @leaseId, @provider, @status, @startedAt, @finishedAt, @summary, @output, @usageJson, @prompt)`).run({ ...execution, output: execution.output ?? null, usageJson: execution.usage ? JSON.stringify(execution.usage) : null, prompt: execution.prompt ?? null });
+    this.#db.transaction(() => {
+      this.#db.prepare(`INSERT INTO executions (id, task_id, lease_id, provider, status, started_at, finished_at, summary, output, usage_json, prompt)
+        VALUES (@id, @taskId, @leaseId, @provider, @status, @startedAt, @finishedAt, @summary, @output, @usageJson, @prompt)`).run({ ...execution, output: execution.output ?? null, usageJson: execution.usage ? JSON.stringify(execution.usage) : null, prompt: execution.prompt ?? null });
+      this.#recordExecution(execution.id);
+    }).immediate();
   }
   getExecution(id: string): TaskExecution | null { return mapExecution(this.#db.prepare("SELECT * FROM executions WHERE id = ?").get(id)); }
   updateExecution(execution: TaskExecution): void {
-    const result = this.#db.prepare(`UPDATE executions SET lease_id = @leaseId, provider = @provider, status = @status, started_at = @startedAt,
-      finished_at = @finishedAt, summary = @summary, output = @output, usage_json = @usageJson WHERE id = @id`).run({ ...execution, output: execution.output ?? null, usageJson: execution.usage ? JSON.stringify(execution.usage) : null });
-    if (result.changes !== 1) throw new Error("Execucao nao encontrada para atualizacao.");
+    this.#db.transaction(() => {
+      const result = this.#db.prepare(`UPDATE executions SET lease_id = @leaseId, provider = @provider, status = @status, started_at = @startedAt,
+        finished_at = @finishedAt, summary = @summary, output = @output, usage_json = @usageJson WHERE id = @id`).run({ ...execution, output: execution.output ?? null, usageJson: execution.usage ? JSON.stringify(execution.usage) : null });
+      if (result.changes !== 1) throw new Error("Execucao nao encontrada para atualizacao.");
+      this.#recordExecution(execution.id);
+    }).immediate();
   }
   listExecutions(taskId: string): TaskExecution[] {
     return this.#db.prepare("SELECT * FROM executions WHERE task_id = ? ORDER BY rowid DESC").all(taskId).map(mapExecution).filter(isPresent);
@@ -519,10 +566,13 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
   }
 
   setExecutionMetadata(executionId: string, leaseId: string, transport: TaskExecution["transport"], model: string | null, sessionId: string | null = null): boolean {
-    const result = this.#db.prepare(`UPDATE executions SET transport = @transport, model = COALESCE(@model, model),
-      session_id = COALESCE(@sessionId, session_id) WHERE id = @executionId AND lease_id = @leaseId
-      AND status IN ('planned', 'running')`).run({ executionId, leaseId, transport: transport ?? null, model, sessionId });
-    return result.changes === 1;
+    return this.#db.transaction(() => {
+      const result = this.#db.prepare(`UPDATE executions SET transport = @transport, model = COALESCE(@model, model),
+        session_id = COALESCE(@sessionId, session_id) WHERE id = @executionId AND lease_id = @leaseId
+        AND status IN ('planned', 'running')`).run({ executionId, leaseId, transport: transport ?? null, model, sessionId });
+      if (result.changes === 1) this.#recordExecution(executionId);
+      return result.changes === 1;
+    }).immediate();
   }
   appendExecutionEvent(executionId: string, leaseId: string, kind: string, payload: Record<string, unknown>): ExecutionEvent | null {
     return this.#db.transaction(() => {
@@ -602,8 +652,9 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
       this.recordTransition({ id: randomUUID(), taskId: task.id, fromStatus: task.status, fromDispatchLease: execution.leaseId,
         toStatus: "cancelled", actor: "local-operator", reason, createdAt: at });
       const event = this.#insertEvent(executionId, "cancelled", { reason });
+      this.#recordExecution(executionId);
       return { execution: { ...execution, status: "cancelled" as const, finishedAt: at, summary: reason }, event };
-    })();
+    }).immediate();
   }
   recoverInterruptedExecutions(reason: string, actor: "startup" | "shutdown" = "startup"): number {
     return this.#db.transaction(() => {
@@ -622,9 +673,10 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
         this.#db.prepare("UPDATE execution_permissions SET status = 'cancelled', resolved_at = ? WHERE execution_id = ? AND status = 'pending'")
           .run(at, execution.id);
         this.#insertEvent(execution.id, "interrupted", { reason });
+        this.#recordExecution(execution.id);
       }
       return active.length;
-    })();
+    }).immediate();
   }
 
   listTaskWorktrees(taskId: string): TaskWorktree[] { return this.#checkouts("task_worktrees", taskId); }
@@ -978,7 +1030,12 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
   finishExecution(taskId: string, leaseId: string, provider: import("../core/contracts.js").ProviderName, status: "completed" | "failed", transition: TaskTransition, summary: string, output: string, files: readonly ExecutionFileChange[], log: ExecutionLog, usage: import("../core/contracts.js").TokenUsage | undefined = undefined): ControlRoomTask | null {
     return this.#db.transaction(() => {
       const current = this.getTask(taskId);
-      if (!current || !["running", "waiting_approval"].includes(current.status) || current.dispatchLease !== leaseId) return null;
+      if (!current || !["running", "waiting_approval"].includes(current.status) || current.dispatchLease !== leaseId) {
+        // Cancelled or interrupted before: the result is refused as always, and only what it consumed is kept, in the new record.
+        const closed = usage && this.#db.prepare("SELECT id FROM executions WHERE task_id = ? AND lease_id = ?").get(taskId, leaseId) as Row | undefined;
+        if (closed && usage) this.addConsumptionUsage(consumptionId("execution", stringValue(closed, "id")), usage);
+        return null;
+      }
       const finished = { ...current, status, dispatchLease: null, updatedAt: transition.createdAt };
       const task = this.#db.prepare(`UPDATE tasks SET status = @status, dispatch_lease = NULL, updated_at = @updatedAt
         WHERE id = @id AND status IN ('running', 'waiting_approval') AND dispatch_lease = @leaseId`).run({ ...finished, leaseId });
@@ -996,8 +1053,9 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
       this.#db.prepare("UPDATE execution_permissions SET status = 'cancelled', resolved_at = ? WHERE execution_id = ? AND status = 'pending'")
         .run(transition.createdAt, executionId);
       this.#insertEvent(executionId, status, { summary });
+      this.#recordExecution(executionId);
       return finished;
-    })();
+    }).immediate();
   }
 
   #directoriesFor(projectId: string): LocalProjectDirectory[] {
@@ -1084,6 +1142,14 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
     }
   }
   saveConversationMessage(message: ConversationMessage): void {
+    this.#db.transaction(() => {
+      const previous = this.#db.prepare("SELECT status FROM conversation_messages WHERE id = ?").get(message.id) as { status: string } | undefined;
+      this.#writeConversationMessage(message);
+      // Partial text changes nothing, and a later click on an answer that already ended is not a call.
+      if (!previous || (previous.status === "streaming" && message.status !== "streaming")) this.#recordMessage(message);
+    }).immediate();
+  }
+  #writeConversationMessage(message: ConversationMessage): void {
     this.#db.prepare(`INSERT INTO conversation_messages (id, conversation_id, role, mode, kind, content, proposals_json, status, error, created_at, updated_at, context_json, model, provider, usage_json)
       VALUES (@id, @conversationId, @role, @mode, @kind, @content, @proposalsJson, @status, @error, @createdAt, @updatedAt, @contextJson, @model, @provider, @usageJson)
       ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, content = excluded.content, proposals_json = excluded.proposals_json,
@@ -1149,13 +1215,22 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
     return (this.#db.prepare("SELECT COALESCE(MAX(sequence), 0) AS last FROM conversation_events WHERE conversation_id = ?").get(conversationId) as { last: number }).last;
   }
   failStreamingConversationMessages(reason: string, at: string): number {
-    return this.#db.prepare("UPDATE conversation_messages SET status = 'failed', error = ?, updated_at = ? WHERE status = 'streaming'").run(reason, at).changes;
+    return this.#db.transaction(() => {
+      const open = this.#db.prepare("SELECT * FROM conversation_messages WHERE status = 'streaming'").all().map(mapConversationMessage).filter(isPresent);
+      const { changes } = this.#db.prepare("UPDATE conversation_messages SET status = 'failed', error = ?, updated_at = ? WHERE status = 'streaming'").run(reason, at);
+      for (const message of open) this.#recordMessage({ ...message, status: "failed", updatedAt: at }, true);
+      return changes;
+    }).immediate();
   }
 
   createCoordination(item: Coordination): boolean {
-    return this.#db.prepare(`INSERT INTO coordinations (id, conversation_id, revision, status, data_json, created_at)
-      VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`)
-      .run(item.id, item.conversationId, item.revision, item.status, JSON.stringify(item), item.createdAt).changes === 1;
+    return this.#db.transaction(() => {
+      const created = this.#db.prepare(`INSERT INTO coordinations (id, conversation_id, revision, status, data_json, created_at)
+        VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`)
+        .run(item.id, item.conversationId, item.revision, item.status, JSON.stringify(item), item.createdAt).changes === 1;
+      if (created) this.#recordPlanning(item);
+      return created;
+    }).immediate();
   }
   getCoordination(id: string): Coordination | null {
     return this.#documents<Coordination>("SELECT data_json FROM coordinations WHERE id = ?", id)[0] ?? null;
@@ -1167,19 +1242,35 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
     return this.#documents("SELECT data_json FROM coordinations WHERE status IN ('planning', 'running') ORDER BY created_at, rowid");
   }
   updateCoordination(item: Coordination, expected: { revision: number; status: CoordinationStatus }): boolean {
-    return this.#db.prepare("UPDATE coordinations SET revision = ?, status = ?, data_json = ? WHERE id = ? AND revision = ? AND status = ?")
-      .run(item.revision, item.status, JSON.stringify(item), item.id, expected.revision, expected.status).changes === 1;
+    return this.#db.transaction(() => {
+      const updated = this.#db.prepare("UPDATE coordinations SET revision = ?, status = ?, data_json = ? WHERE id = ? AND revision = ? AND status = ?")
+        .run(item.revision, item.status, JSON.stringify(item), item.id, expected.revision, expected.status).changes === 1;
+      // Only the end of a planning in progress: editing or running an older plan does not import its history.
+      if (updated && expected.status === "planning") this.#recordPlanning(item);
+      return updated;
+    }).immediate();
   }
   startCoordinationRun(item: Coordination, run: CoordinationRun): boolean {
     return this.#db.transaction(() => {
       if (!this.updateCoordination(item, { revision: run.revision, status: "draft" })) return false;
       this.#db.prepare("INSERT INTO coordination_runs (id, coordination_id, revision, data_json) VALUES (?, ?, ?, ?)")
         .run(run.id, run.coordinationId, run.revision, JSON.stringify(run));
+      this.#recordRun(item.conversationId, run);
       return true;
     }).immediate();
   }
   saveCoordinationRun(run: CoordinationRun): void {
-    this.#db.prepare("UPDATE coordination_runs SET data_json = ? WHERE id = ?").run(JSON.stringify(run), run.id);
+    this.#db.transaction(() => {
+      const previous = this.#db.prepare(`SELECT json_extract(r.data_json, '$.status') AS status, c.conversation_id
+        FROM coordination_runs r JOIN coordinations c ON c.id = r.coordination_id WHERE r.id = ?`).get(run.id) as { status: string; conversation_id: string } | undefined;
+      if (!previous) return;
+      this.#db.prepare("UPDATE coordination_runs SET data_json = ? WHERE id = ?").run(JSON.stringify(run), run.id);
+      // A decision about a run that already ended is not a call.
+      if (previous.status === "running" || previous.status === "consolidating") this.#recordRun(previous.conversation_id, run);
+    }).immediate();
+  }
+  #recordRun(conversationId: string, run: CoordinationRun): void {
+    this.consumption.record(coordinationRunConsumption({ coordinationId: run.coordinationId, conversationId, ...this.#conversationScope(conversationId), run }));
   }
   listCoordinationRuns(coordinationId: string): CoordinationRun[] {
     return this.#documents("SELECT data_json FROM coordination_runs WHERE coordination_id = ? ORDER BY revision DESC", coordinationId);
@@ -1211,17 +1302,10 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
   }
 
   listUsageExecutions(scope: UsageScope): UsageExecutionRow[] {
-    // A restart closes an execution as failed; only its event tells that the provider did not end it.
-    const rows = this.#db.prepare(`SELECT e.id, e.provider, e.model, e.status, e.started_at, e.finished_at, e.usage_json,
-        t.title, t.project_id, t.area_id, t.updated_at, t.coordination_run_id IS NOT NULL AS coordinated,
-        EXISTS (SELECT 1 FROM execution_events v WHERE v.execution_id = e.id AND v.kind = 'interrupted') AS interrupted
-      FROM executions e JOIN tasks t ON t.id = e.task_id
+    const rows = this.#db.prepare(`${usageExecutionSql}
       WHERE (@projectId IS NULL OR t.project_id = @projectId) AND (@areaId IS NULL OR t.area_id = @areaId)
         AND (@since IS NULL OR COALESCE(e.started_at, e.finished_at, t.updated_at) >= @since)`).all({ ...scope }) as Row[];
-    return rows.map((row) => ({ id: stringValue(row, "id"), title: stringValue(row, "title"), projectId: stringValue(row, "project_id"), areaId: nullableString(row, "area_id"),
-      coordinated: row.coordinated === 1, provider: nullableString(row, "provider"), model: nullableString(row, "model"), status: stringValue(row, "status") as UsageExecutionRow["status"],
-      interrupted: row.interrupted === 1, startedAt: nullableString(row, "started_at"), finishedAt: nullableString(row, "finished_at"), updatedAt: stringValue(row, "updated_at"),
-      usage: parseUsage(nullableString(row, "usage_json")) }));
+    return rows.map(mapUsageExecution);
   }
   listUsagePlannings({ since, projectId }: Omit<UsageScope, "areaId">): UsagePlanningRow[] {
     const rows = this.#db.prepare(`SELECT c.id, c.conversation_id, v.project_id, v.area_id, json_extract(c.data_json, '$.planning') AS turn_json
@@ -1361,6 +1445,15 @@ interface ResolvedFolder { id: string; path: string; canonical: string }
 /** Everything of an execution except `output`, which can be megabytes and only the detail shows. */
 const executionSummaryColumns = `e.id, e.task_id, e.lease_id, e.provider, e.status, e.started_at, e.finished_at, e.summary, e.prompt,
   e.usage_json, e.transport, e.model, e.session_id`;
+/** A restart closes an execution as failed; only its event tells that the provider did not end it. */
+const usageExecutionSql = `SELECT e.id, e.task_id, e.provider, e.model, e.status, e.started_at, e.finished_at, e.usage_json,
+    t.title, t.project_id, t.area_id, t.updated_at, t.coordination_run_id, t.coordination_run_id IS NOT NULL AS coordinated,
+    EXISTS (SELECT 1 FROM execution_events v WHERE v.execution_id = e.id AND v.kind = 'interrupted') AS interrupted
+  FROM executions e JOIN tasks t ON t.id = e.task_id`;
+const mapUsageExecution = (row: Row): UsageExecutionRow => ({ id: stringValue(row, "id"), title: stringValue(row, "title"), projectId: stringValue(row, "project_id"),
+  areaId: nullableString(row, "area_id"), coordinated: row.coordinated === 1, provider: nullableString(row, "provider"), model: nullableString(row, "model"),
+  status: stringValue(row, "status") as UsageExecutionRow["status"], interrupted: row.interrupted === 1, startedAt: nullableString(row, "started_at"),
+  finishedAt: nullableString(row, "finished_at"), updatedAt: stringValue(row, "updated_at"), usage: parseUsage(nullableString(row, "usage_json")) });
 /** Texts of a coordination run that no listing needs. */
 const largeRunFields = ["$.references", "$.memories", ...Array.from({ length: maxCoordinationSubtasks }, (_, index) => [`$.results[${index}].content`, `$.results[${index}].review.patch`]).flat()];
 const jsonPaths = (paths: readonly string[]) => paths.map((path) => `'${path}'`).join(", ");

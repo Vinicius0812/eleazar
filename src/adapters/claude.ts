@@ -97,17 +97,18 @@ export class ClaudeAdapter implements AgentAdapter {
       const { result: processResult } = await inTemporaryDirectory((cwd) => this.start(args, {
         cwd, stdin: request.prompt, timeoutMs: runTimeoutMs
       }));
-      if (processResult.timedOut) return this.failure("Claude Code excedeu o limite local de cinco minutos.", processResult.durationMs);
-      if (processResult.exitCode !== 0) {
-        return this.failure("Claude Code encerrou sem concluir. Verifique a autenticacao e a compatibilidade da CLI.", processResult.durationMs);
-      }
-
+      // A failed run may still print the envelope with what it consumed. Only the counts are taken from it.
       const envelope = readObject(processResult.stdout);
-      if (envelope?.type !== "result" || envelope.subtype !== "success" || envelope.is_error !== false || typeof envelope.result !== "string") {
-        return this.failure("Claude Code nao retornou um resultado valido.", processResult.durationMs);
+      const usage = envelope?.type === "result" ? toTokenUsage(envelope.usage) : undefined;
+      if (processResult.timedOut) return this.failure("Claude Code excedeu o limite local de cinco minutos.", processResult.durationMs, usage);
+      if (processResult.exitCode !== 0) {
+        return this.failure("Claude Code encerrou sem concluir. Verifique a autenticacao e a compatibilidade da CLI.", processResult.durationMs, usage);
       }
 
-      const usage = toTokenUsage(envelope.usage);
+      if (envelope?.type !== "result" || envelope.subtype !== "success" || envelope.is_error !== false || typeof envelope.result !== "string") {
+        return this.failure("Claude Code nao retornou um resultado valido.", processResult.durationMs, usage);
+      }
+
       return {
         provider: this.provider,
         status: "success",
@@ -130,8 +131,8 @@ export class ClaudeAdapter implements AgentAdapter {
     }
   }
 
-  private failure(error: string, durationMs: number): AgentRunResult {
-    return { provider: this.provider, status: "error", response: "", durationMs, error };
+  private failure(error: string, durationMs: number, usage?: TokenUsage): AgentRunResult {
+    return { provider: this.provider, status: "error", response: "", durationMs, error, ...(usage ? { usage } : {}) };
   }
 }
 
@@ -158,11 +159,14 @@ function toTokenUsage(value: unknown): TokenUsage | undefined {
   const cacheRead = tokenCount(usage?.cache_read_input_tokens);
   const cacheCreation = tokenCount(usage?.cache_creation_input_tokens);
   if ([input, output, cacheRead, cacheCreation].every((count) => count === undefined)) return undefined;
-  const total = (input ?? 0) + (output ?? 0) + (cacheRead ?? 0) + (cacheCreation ?? 0);
+  // A partial sum would pass for the whole call. Only an omitted cache count is taken as no cache.
+  const total = input === undefined || output === undefined ? undefined
+    : input + output + (tokenCount(usage?.cache_read_input_tokens ?? 0) ?? Number.NaN) + (tokenCount(usage?.cache_creation_input_tokens ?? 0) ?? Number.NaN);
   return {
     ...(input !== undefined ? { input } : {}),
     ...(output !== undefined ? { output } : {}),
     ...(cacheRead !== undefined ? { cacheRead } : {}),
-    ...(Number.isSafeInteger(total) ? { total } : {})
+    ...(cacheCreation !== undefined ? { cacheWrite: cacheCreation } : {}),
+    ...(total !== undefined && Number.isSafeInteger(total) ? { total } : {})
   };
 }

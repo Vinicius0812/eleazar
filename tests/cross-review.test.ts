@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
+import { mergeConsumption, type ConsumptionRecord, type ConsumptionSink } from "../src/core/consumption.js";
 import type { AgentAdapter, AgentRunResult } from "../src/core/contracts.js";
 import { escapeTerminal, runCrossReviewCommand, safeResultJson } from "../src/cross-review-cli.js";
 
@@ -31,7 +32,7 @@ function harness() {
     run: vi.fn(async () => result("claude", '{"verdict":"approved","findings":[]}')),
   };
   const io = { interactive: true, write: vi.fn(), confirm: vi.fn<() => Promise<boolean>>().mockResolvedValue(true) };
-  const run = () => runCrossReviewCommand(input, io, { codex, claude }, open);
+  const run = (consumption?: ConsumptionSink) => runCrossReviewCommand(input, io, { codex, claude }, open, consumption);
   return { collect, open, codex, claude, io, run };
 }
 
@@ -87,6 +88,19 @@ describe("cross-review command", () => {
     noCorrection.io.confirm.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
     expect((await noCorrection.run()).status).toBe("changes_requested");
     expect(noCorrection.codex.run).toHaveBeenCalledTimes(1);
+  });
+
+  it("registra o consumo de cada chamada sem o objetivo, o diff ou as respostas", async () => {
+    const { codex, claude, run } = harness();
+    vi.mocked(claude.run).mockResolvedValue({ ...result("claude"), status: "error", error: "ERRO_PRIVADO", usage: { input: 4, output: 0 } });
+    const written: ConsumptionRecord[] = [];
+    expect((await run({ record: (records) => { written.push(...records); } })).status).toBe("failed");
+    expect(codex.run).toHaveBeenCalledTimes(1);
+    expect(mergeConsumption(written)).toMatchObject([
+      { origin: "cross_review", provider: "codex", state: "completed", coverage: "unavailable", projectId: null },
+      { origin: "cross_review", provider: "claude", state: "failed", coverage: "reported", tokens: { input: 4, output: 0, total: null } }
+    ]);
+    expect(JSON.stringify(written)).not.toMatch(/validação|diff --git|retorno interno|ERRO_PRIVADO/);
   });
 
   it("falha fechada se o diff mudou durante a aprovação ou revisão", async () => {

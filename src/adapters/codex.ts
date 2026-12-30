@@ -1,12 +1,14 @@
-import { Codex, type ThreadOptions } from "@openai/codex-sdk";
+import { Codex, type ThreadOptions, type Usage } from "@openai/codex-sdk";
 import { createRequire } from "node:module";
 
+import { uncachedInput } from "../core/consumption.js";
 import type {
   AgentAdapter,
   AgentHealth,
   AgentRunRequest,
   AgentRunResult,
-  TaskKind
+  TaskKind,
+  TokenUsage
 } from "../core/contracts.js";
 import { runProcess } from "./process-runner.js";
 import { CodexAcpClient } from "./codex-acp.js";
@@ -52,6 +54,20 @@ const crossReviewConfig = [
   "sandbox_workspace_write.exclude_slash_tmp=true",
   ...(process.platform === "win32" ? ['windows.sandbox="unelevated"'] : [])
 ];
+
+/** The SDK counts the cache inside the input and reports no total, which stays unknown instead of being calculated. */
+function sdkUsage(raw: Partial<Usage> | null | undefined): TokenUsage | undefined {
+  const count = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+  const input = uncachedInput(raw?.input_tokens, raw?.cached_input_tokens, raw?.cache_write_input_tokens);
+  const [cacheRead, cacheWrite, output, thinking] = [count(raw?.cached_input_tokens), count(raw?.cache_write_input_tokens),
+    count(raw?.output_tokens), count(raw?.reasoning_output_tokens)];
+  const usage: TokenUsage = {
+    ...(input !== undefined ? { input } : {}),
+    ...(output !== undefined ? { output } : {}), ...(thinking !== undefined ? { thinking } : {}),
+    ...(cacheRead !== undefined ? { cacheRead } : {}), ...(cacheWrite !== undefined ? { cacheWrite } : {})
+  };
+  return Object.keys(usage).length ? usage : undefined;
+}
 
 export class CodexAdapter implements AgentAdapter {
   readonly provider = "codex" as const;
@@ -122,13 +138,15 @@ export class CodexAdapter implements AgentAdapter {
       const result = crossReview
         ? await thread.run(request.prompt, { signal: AbortSignal.timeout(5 * 60_000) })
         : await thread.run(request.prompt);
+      const usage = sdkUsage(result.usage);
 
       return {
         provider: this.provider,
         status: "success",
         response: result.finalResponse,
         durationMs: Date.now() - startedAt,
-        ...(thread.id ? { sessionId: thread.id } : {})
+        ...(thread.id ? { sessionId: thread.id } : {}),
+        ...(usage ? { usage } : {})
       };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
