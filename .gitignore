@@ -4,6 +4,7 @@ apps/desktop/release/
 dist/
 coverage/
 .eleazar/
+validacao-local/
 eleazar.config.json
 .env
 .env.*

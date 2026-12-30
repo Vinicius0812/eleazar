@@ -5,6 +5,7 @@ import type Database from "better-sqlite3";
 import {
   consumptionTokens, hasTokens, mergeConsumption, type ConsumptionLinks, type ConsumptionRecord, type ConsumptionSink, type ConsumptionTokenField
 } from "../core/consumption.js";
+import { importedConsumption } from "../core/consumption-history.js";
 import type { TokenUsage } from "../core/contracts.js";
 import { nullableString, stringValue, type Row } from "./control-room-rows.js";
 
@@ -51,6 +52,25 @@ export class SqliteConsumptionStore implements ConsumptionSink {
         // The progress of a coordination is saved several times per second and rarely changes a call.
         if (!stored || !isDeepStrictEqual(stored, merged)) this.#db.prepare(upsert).run(toRow(merged));
       }
+    }).immediate();
+  }
+
+  /**
+   * One batch of the history, whole or not at all. What was recorded with the call is only completed, so repeating a
+   * batch, or running it while another process records, changes nothing else.
+   */
+  importHistory(records: readonly ConsumptionRecord[]): { inserted: number; completed: number; unchanged: number } {
+    return this.#db.transaction(() => {
+      const write = this.#db.prepare(upsert);
+      const result = { inserted: 0, completed: 0, unchanged: 0 };
+      for (const item of mergeConsumption(records)) {
+        const stored = this.get(item.id);
+        const next = importedConsumption(stored, item);
+        if (stored && isDeepStrictEqual(stored, next)) { result.unchanged += 1; continue; }
+        write.run(toRow(next));
+        result[stored ? "completed" : "inserted"] += 1;
+      }
+      return result;
     }).immediate();
   }
 

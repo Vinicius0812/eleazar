@@ -8,6 +8,7 @@ import { builtInProviderIds } from "./adapters/built-in-providers.js";
 import { ClaudeAdapter } from "./adapters/claude.js";
 import { CodexAdapter } from "./adapters/codex.js";
 import { cliConsumption } from "./cli-consumption.js";
+import { runConsumptionCommand } from "./consumption-cli.js";
 import { createLocalEleazar } from "./create-eleazar.js";
 import { runRecorded } from "./core/consumption-recorder.js";
 import type { ProviderName } from "./core/contracts.js";
@@ -21,6 +22,7 @@ const parsed = parseArgs({
   allowPositionals: true,
   options: {
     cwd: { type: "string", short: "C" },
+    "dry-run": { type: "boolean", default: false },
     effort: { type: "string" },
     restricted: { type: "boolean", default: false },
     "send-prompt": { type: "boolean", default: false },
@@ -34,6 +36,12 @@ const parsed = parseArgs({
 });
 
 const [command = "help", ...positionals] = parsed.positionals;
+// Before any provider is loaded: this command only reads and writes the local database.
+if (command === "consumption") await consumptionHistory();
+if (parsed.values["dry-run"]) {
+  console.error("--dry-run só vale em: eleazar consumption migrate --dry-run");
+  process.exit(1);
+}
 const eleazar = await createLocalEleazar(process.cwd(), (message) => console.error(message));
 const providerNames = eleazar.registry.ids();
 const consumption = cliConsumption(process.cwd());
@@ -69,6 +77,20 @@ try {
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error));
   process.exitCode = 1;
+}
+
+/** `eleazar consumption`: ends the process here, after the output was written. */
+async function consumptionHistory(): Promise<never> {
+  const { json, "dry-run": dryRun, provider, restricted, "send-prompt": sendPrompt, ...others } = parsed.values;
+  const foreign = provider !== "auto" || restricted || sendPrompt || Object.values(others).some((value) => value !== undefined);
+  // The first Ctrl+C stops between two batches. The second one ends the process; SQLite undoes an open batch.
+  const controller = new AbortController();
+  process.once("SIGINT", () => controller.abort());
+  const { exitCode, stdout, stderr } = await runConsumptionCommand({ args: foreign ? [] : positionals, json, dryRun, root: process.cwd(), signal: controller.signal });
+  const write = (stream: NodeJS.WriteStream, text: string) => new Promise<void>((done) => { if (text) stream.write(`${text}\n`, () => done()); else done(); });
+  await write(process.stdout, stdout);
+  await write(process.stderr, stderr);
+  process.exit(exitCode);
 }
 
 /** `eleazar skills import`: copies the operator's Claude and Codex skills into this folder's Control Room. */
@@ -267,6 +289,8 @@ Uso:
   eleazar plan <tarefa> [--provider auto|${providerNames.join("|")}]
   eleazar run <tarefa> [--provider auto|${providerNames.join("|")}] [--cwd <pasta>]
   eleazar cross-review <tarefa> --cwd <raiz-git> --file <caminho-relativo> [--file <caminho-relativo>] [--json]
+  eleazar consumption inspect|reconcile [--json]
+  eleazar consumption migrate [--dry-run] [--json]   (importa o consumo antigo; feche o Eleazar antes)
   eleazar skills import [--json]   (copia as skills do Claude e do Codex para o Control Room desta pasta)
 
 Opcoes:
@@ -282,7 +306,7 @@ Opcoes:
       --json        Saida JSON
 
 Ambiente:
-  ELEAZAR_CONTROL_ROOM_DATA_DIR  Pasta do banco onde run, probe e cross-review registram o consumo (padrao: .eleazar)
+  ELEAZAR_CONTROL_ROOM_DATA_DIR  Pasta do banco onde run, probe e cross-review registram o consumo e que consumption usa (padrao: .eleazar)
   ELEAZAR_CLI_CONSUMPTION=off    Nao registra o consumo; use em simulacoes e benchmarks
 `);
 }

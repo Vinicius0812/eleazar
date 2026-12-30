@@ -691,7 +691,7 @@ Os lotes 8.5.1 a 8.5.6 estão implementados e passaram na [validação de 29/12/
 
 **Migração 5 do banco:** acrescenta às automações a opção de contexto reduzido, desligada nas existentes. Ela roda na primeira abertura e não tem caminho de volta: um Eleazar anterior não deve usar o banco migrado. Faça o [backup](INSTALACAO.md#backup-antes-de-atualizar) antes.
 
-## Etapa 9. Gestão de orçamento e consumo (entrada 9.0 concluída, 9.1 implementada com validação automatizada concluída, 9.2 pendente)
+## Etapa 9. Gestão de orçamento e consumo (entrada 9.0 concluída, 9.1 implementada com validação automatizada concluída, 9.2 validada em cópia isolada, sem importação em produção)
 
 Já existem o orçamento diário por provedor, a cota da conta do Codex, a reserva das automações e o consumo por execução. O orçamento diário considera só as rodadas de tarefas.
 
@@ -716,6 +716,18 @@ O [contrato de consumo](contrato-consumo.md) reúne o inventário, as lacunas, a
 - **Validação automatizada,** informada pelo mantenedor: depois dessas correções, `npm run check:all` aprovou 770 testes do núcleo, incluindo 19 em `tests/consumption-recording.test.ts`, 366 da interface e os builds.
 - **Não validado:** primeira abertura sobre uma cópia de um banco real da versão 5 e conferência do uso em uma resposta real, paga, de cada API do grupo.
 
-### Entrada 9.2. Importação e reconciliação do histórico (pendente)
+### Entrada 9.2. Importação e reconciliação do histórico (validada em cópia isolada, sem importação em produção)
 
-Passos 4 e 5 do [plano de migração](contrato-consumo.md#plano-de-migração-sem-perda): importar o histórico e conferir a leitura antiga com a nova. Orçamentos, alertas e bloqueios ficam por último.
+Passos 4 e 5 do [plano de migração](contrato-consumo.md#plano-de-migração-sem-perda).
+
+- **CLI:** `eleazar consumption inspect`, `migrate [--dry-run]` e `reconcile`, em texto ou JSON. Veja as [regras](contrato-consumo.md#importação-e-reconciliação).
+- **Importação:** tarefas, automações, chat, grupos e coordenações, com backup antes, lotes que podem ser retomados e sem alterar as fontes antigas.
+- **Reconciliação:** chamada a chamada, com as diferenças de escopo, data e espelhos explicadas por código.
+- **Ferramentas:** `npm run validate:consumption`, que testa tudo em uma [cópia isolada](contrato-consumo.md#validar-em-uma-cópia-do-banco-real) do banco real, e `npm run benchmark:consumption-history`.
+- **Sem mudança:** leituras do produto, orçamentos, rotas, telas e esquema do banco.
+- **Validação automatizada,** informada pelo mantenedor: `npm run check:all` aprovou 787 testes do núcleo, incluindo 17 novos em `tests/consumption-history.test.ts`, 366 da interface e os builds.
+- **Validação em cópia isolada do banco real,** informada pelo mantenedor: aprovada nas 11 verificações, incluindo WAL, integridade, interrupção e repetição. O banco original ficou intacto.
+- **Benchmark sintético,** informado pelo mantenedor: 12.500 chamadas, com os [tempos no contrato](contrato-consumo.md#benchmark-sintético). Ele não indica ganho geral de desempenho.
+- **Pendente:** a migração em produção, que não foi executada e depende do operador.
+
+A troca das leituras é a próxima etapa. Orçamentos, alertas e bloqueios ficam por último.

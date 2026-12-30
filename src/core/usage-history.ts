@@ -8,7 +8,8 @@ import {
 
 export type * from "./usage-history-types.js";
 
-type Entry = Omit<UsageItem, "areaName">;
+export type UsageEntry = Omit<UsageItem, "areaName">;
+type Entry = UsageEntry;
 
 const hourMs = 3_600_000;
 const periodMs: Record<Exclude<UsagePeriod, "all">, number> = { "24h": 24 * hourMs, "7d": 7 * 24 * hourMs, "30d": 30 * 24 * hourMs, "90d": 90 * 24 * hourMs };
@@ -77,6 +78,11 @@ function runEntries(row: UsageRunRow): Entry[] {
   return consolidation ? [...turns, turnEntry(row, `${run.id}:consolidation`, "consolidation", consolidation)] : turns;
 }
 
+/** Every execution behind the history, one entry each, before any filter by period, provider or model. */
+export function usageEntries(rows: { executions: readonly UsageExecutionRow[]; plannings: readonly UsagePlanningRow[]; runs: readonly UsageRunRow[] }): Entry[] {
+  return [...rows.executions.map(executionEntry), ...rows.plannings.map((row) => turnEntry(row, `${row.coordinationId}:planning`, "planning", row.turn)), ...rows.runs.flatMap(runEntries)];
+}
+
 const active = (item: Entry) => item.state === "waiting" || item.state === "running";
 function inGroup(item: Entry, group: UsageGroup): boolean {
   switch (group) {
@@ -119,11 +125,9 @@ export function usageHistory(store: UsageHistoryStore & Pick<ControlRoomStore, "
 
   const since = period === "all" ? null : new Date(now.getTime() - periodMs[period]).toISOString();
   const scope = { since, projectId: projectId ?? null };
-  const scoped = [
-    ...store.listUsageExecutions({ ...scope, areaId: areaId ?? null }).map(executionEntry),
-    ...store.listUsagePlannings(scope).map((row) => turnEntry(row, `${row.coordinationId}:planning`, "planning", row.turn)),
-    ...store.listUsageRuns(scope).flatMap(runEntries)
-  ].filter((item) => (since === null || item.at >= since) && (areaId === undefined || item.areaId === areaId));
+  const scoped = usageEntries({
+    executions: store.listUsageExecutions({ ...scope, areaId: areaId ?? null }), plannings: store.listUsagePlannings(scope), runs: store.listUsageRuns(scope)
+  }).filter((item) => (since === null || item.at >= since) && (areaId === undefined || item.areaId === areaId));
   const ofProvider = scoped.filter((item) => matches(item.provider, provider));
   const selected = ofProvider.filter((item) => matches(item.model, model));
   const listed = selected.filter((item) => inGroup(item, group)).sort((a, b) => a.at === b.at ? (a.id < b.id ? 1 : -1) : a.at < b.at ? 1 : -1);

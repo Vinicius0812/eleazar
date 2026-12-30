@@ -77,6 +77,13 @@ export class SqliteAutomationStore implements AutomationStore {
     return (this.#db.prepare(`SELECT * FROM automation_runs WHERE status IN ('dispatching', 'running')
       AND (@automationId IS NULL OR automation_id = @automationId) ORDER BY rowid`).all({ automationId: automationId ?? null }) as Row[]).map(mapRun);
   }
+  /** Every run that started an execution, without the texts and the quota it recorded. */
+  listExecutedRuns(): Array<{ run: AutomationRun; projectId: string | null }> {
+    const rows = this.#db.prepare(`SELECT r.id, r.automation_id, r.trigger, r.scheduled_at, r.missed_count, r.status, r.reason_code, NULL AS reason, r.task_id, r.execution_id,
+        r.provider, r.model, r.usage_json, NULL AS quota_json, r.created_at, r.finished_at, a.project_id
+      FROM automation_runs r LEFT JOIN automations a ON a.id = r.automation_id WHERE r.execution_id IS NOT NULL ORDER BY r.rowid`).all() as Row[];
+    return rows.map((row) => ({ run: mapRun(row), projectId: nullableString(row, "project_id") }));
+  }
   countRuns(automationId: string, since: string): number {
     return (this.#db.prepare(`SELECT COUNT(*) AS total FROM automation_runs WHERE automation_id = ? AND created_at >= ?
       AND status NOT IN ('skipped', 'missed')`).get(automationId, since) as { total: number }).total;

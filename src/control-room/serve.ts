@@ -6,6 +6,7 @@ import { createControlRoomApi } from "./local-api.js";
 import { createLocalControlRoomService } from "./local-service.js";
 import { ControlRoomTaskExecutor } from "./task-executor.js";
 import { ProviderStatusService } from "./provider-status.js";
+import { restartedAnswerError } from "../core/consumption-history.js";
 import { OutboundActionService } from "../core/outbound-actions.js";
 import { GitRepositoryPublisher } from "../adapters/git-publisher.js";
 import { PullRequestService } from "../core/pull-requests.js";
@@ -37,7 +38,7 @@ const databasePath = join(stateDirectory, "control-room.sqlite");
 const lock = await claimHost();
 const store = openStore();
 store.recoverInterruptedExecutions("Host local reiniciado; execucao interrompida. Use Retomar para continuar de onde parou.");
-store.failStreamingConversationMessages("O Eleazar foi reiniciado antes de a resposta terminar. Envie a mensagem de novo.", new Date().toISOString());
+store.failStreamingConversationMessages(restartedAnswerError, new Date().toISOString());
 store.consumption.interruptOpenCalls(new Date().toISOString());
 // ELEAZAR_CONTROL_ROOM_WORKTREES=off keeps every task running directly in its folder.
 const isolate = process.env.ELEAZAR_CONTROL_ROOM_WORKTREES?.toLowerCase() !== "off";
