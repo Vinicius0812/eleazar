@@ -122,6 +122,7 @@ export function entryConsumptionId(entry: Pick<UsageEntry, "id" | "role">): stri
     case "consolidation": return consumptionId("consolidation", entry.id.slice(0, -":consolidation".length));
     case "text": return consumptionId("text", first, rest.join(":"));
     case "review": return consumptionId("review", first, rest.slice(0, -1).join(":"));
+    default: throw new Error("Esta origem não existe no histórico anterior.");
   }
 }
 
@@ -153,7 +154,7 @@ function outOfScope(origin: ConsumptionOrigin): DifferenceCode {
 }
 
 /** Codes such as `project-1`, numbered in a stable order. */
-function labels(values: Iterable<string | null>, prefix: string, known: readonly string[] = []): (value: string | null) => string {
+export function labels(values: Iterable<string | null>, prefix: string, known: readonly string[] = []): (value: string | null) => string {
   const codes = new Map([...new Set(values)].filter((value): value is string => value !== null && !known.includes(value)).sort().map((value, index) => [value, `${prefix}-${index + 1}`]));
   return (value) => value === null ? "unknown" : codes.get(value) ?? value;
 }

@@ -141,7 +141,7 @@ async function probe(): Promise<void> {
   try {
     const report = await probeProviders(eleazar.registry, {
       providers: single ? [provider] : builtInProviderIds, sendPrompt, signal: controller.signal, ...(model ? { model } : {})
-    }, { createWorkspace: () => createProbeRepository(process.cwd()), quotaExhausted: (id) => eleazar.router.quotaExhausted(id),
+    }, { createWorkspace: () => createProbeRepository(process.cwd()), quotaExhausted: (id) => eleazar.router.quotaExhausted(id) || Boolean(consumption?.refusal?.({ provider: id, projectId: null })),
       ...(consumption ? { consumption } : {}) });
     console.log(parsed.values.json ? JSON.stringify(report, null, 2) : escapeTerminal(describeProbe(report)));
     if (!report.ok) process.exitCode = 1;
@@ -289,7 +289,9 @@ Uso:
   eleazar plan <tarefa> [--provider auto|${providerNames.join("|")}]
   eleazar run <tarefa> [--provider auto|${providerNames.join("|")}] [--cwd <pasta>]
   eleazar cross-review <tarefa> --cwd <raiz-git> --file <caminho-relativo> [--file <caminho-relativo>] [--json]
-  eleazar consumption inspect|reconcile [--json]
+  eleazar consumption inspect|reconcile|compare [--json]
+  eleazar consumption activate history|budget [--json]   (usa o registro unificado; exige importacao conciliada)
+  eleazar consumption deactivate [budget] [--json]   (volta ao legado, ou so desliga os orcamentos unificados)
   eleazar consumption migrate [--dry-run] [--json]   (importa o consumo antigo; feche o Eleazar antes)
   eleazar skills import [--json]   (copia as skills do Claude e do Codex para o Control Room desta pasta)
 
@@ -307,6 +309,6 @@ Opcoes:
 
 Ambiente:
   ELEAZAR_CONTROL_ROOM_DATA_DIR  Pasta do banco onde run, probe e cross-review registram o consumo e que consumption usa (padrao: .eleazar)
-  ELEAZAR_CLI_CONSUMPTION=off    Nao registra o consumo; use em simulacoes e benchmarks
+  ELEAZAR_CLI_CONSUMPTION=off    Nao registra o consumo nem aplica orcamentos locais; use em simulacoes e benchmarks
 `);
 }

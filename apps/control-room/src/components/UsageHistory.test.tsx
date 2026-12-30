@@ -66,6 +66,27 @@ it("never shows numbers of another scope and explains an outdated host", async (
   expect(await screen.findByRole("alert")).toHaveTextContent("Reinicie o Control Room");
 });
 
+it("says that the unified reading includes the chat and shows entries without project, date or page", async () => {
+  const base = await history({});
+  const { container } = render(page({ projectId: "", areaId: "", view: "usage" }));
+  await screen.findByText(/Cobertura/);
+  expect(screen.queryByText("Consumo unificado.")).toBeNull();
+  expect(container).not.toHaveTextContent("gravados no cache");
+
+  const unified = vi.fn(async (): Promise<UsageHistory> => ({ ...base, reading: "unified", count: 2, totals: { ...base.totals, tokens: [...base.totals.tokens, { field: "cacheWrite", total: 4, reported: 1 }] },
+    items: [item("m1", { role: "chat", title: null, usage: { total: 3, cacheWrite: 4 }, coverage: "reported", source: { kind: "conversation", conversationId: "c1" } }),
+      item("c1", { role: "cli", title: null, projectId: null, at: "", startedAt: null, finishedAt: null, durationMs: null, source: { kind: "none" } })] }));
+  const view = render(page({ projectId: "", areaId: "", view: "usage" }, { ...client, getUsageHistory: unified } as unknown as ControlRoomClient));
+  const shown = within(view.container);
+  expect(await shown.findByRole("note")).toHaveTextContent("Os totais agora incluem chat, chat em grupo, sugestões e comandos do terminal");
+  expect(shown.getByRole("button", { name: /Tokens gravados no cache/ })).toHaveTextContent("4");
+  const [chat, cli] = within(shown.getByRole("region", { name: "Detalhes: execuções" })).getAllByRole("listitem");
+  expect(chat).toHaveTextContent("3 tokens no total, 4 tokens gravados no cache");
+  expect(within(chat!).getByRole("link", { name: /Abrir na conversa: Chat/ })).toHaveAttribute("href", "#/chat/c1");
+  expect(cli).toHaveTextContent("Sem projeto · Registro em data não informada");
+  expect(within(cli!).queryByRole("link")).toBeNull();
+});
+
 it("keeps the view in the address and formats durations", () => {
   expect(orchestrationRoute(orchestrationHash("p1", "a1", "usage"))).toEqual({ projectId: "p1", areaId: "a1", view: "usage" });
   expect(orchestrationHash("p1")).toBe("#/orchestration?project=p1");

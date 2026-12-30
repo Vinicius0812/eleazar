@@ -330,6 +330,10 @@ describe("validação em cópia", () => {
     const output = join(temp, "saida");
     const report = await validateConsumption({ source: data, output, keepCopy: true });
     expect(report.checks).toEqual(Object.fromEntries(Object.keys(report.checks).map((name) => [name, true])));
+    // The new readings and the budgets were exercised in the copy, and it went back to the original ones.
+    expect(Object.keys(report.checks)).toEqual(expect.arrayContaining(["activationWaitedForImport", "historyMatchesRegistry", "filtersPreserved", "cardsMatchRegistry", "budgetMatchesRegistry",
+      "budgetBlocks", "rollbackRestoresLegacy", "readingsPreservedTables"]));
+    expect(report.metrics).toMatchObject({ legacyHistoryCalls: 9, unifiedHistoryCalls: 12, budgetSimulated: 1 });
     expect(report).toMatchObject({ ok: true, metrics: { schemaBefore: 5, schemaAfter: 6, historyCalls: 12, registryBefore: 0, registryAfter: 12, repeatedChanges: 0 } });
     expect(files()).toEqual(before);
 

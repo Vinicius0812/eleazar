@@ -240,6 +240,10 @@ Cada item traz o plano pendente e a última execução, com estados, dependênci
 
 `totals` e `items` vêm da mesma leitura. Em `totals.tokens`, `total` é nulo quando nenhuma execução informou o campo. As tarefas vêm de `executions`; os turnos de texto, dos registros da coordenação. Esta leitura não usa contadores nem a tabela `consumption_records`, então dados anteriores são lidos como estão.
 
+Depois da [ativação das leituras unificadas](contrato-consumo.md#leituras-unificadas-e-orçamentos), a mesma rota lê `consumption_records` e acrescenta `reading: "unified"`, o campo `cacheWrite`, o grupo `tokens:cacheWrite` e os itens de chat, grupo, sugestão e CLI. Os filtros não mudam.
+
+`#/orchestration?view=budgets` abre os orçamentos locais. `GET /api/control-room/consumption` retorna `{ stage, changedAt, budget, budgets }`, e `POST /api/control-room/consumption/budget` recebe `{ budget: { alerts, blockPercent, rules } }` e substitui a configuração inteira. Nenhuma rota ativa ou desativa as leituras.
+
 `#/orchestration?view=routing` abre a [Inteligência de roteamento](#inteligência-de-roteamento).
 
 ### Sugestão de edição por seleção
@@ -370,7 +374,7 @@ npm run control-room
 ### Cota e Automático
 
 - `POST /providers/:id/settings` também aceita `dailyTokenBudget` (inteiro positivo ou `null`), salvo em `provider_settings.daily_token_budget`.
-- `usage.quota` em `GET /providers/status` traz `{ usedPercent, source, dailyTokenBudget, todayTokens, state }`: o limite da conta quando o provedor o informa (Codex), ou os tokens das execuções encerradas hoje contra o orçamento, valendo o mais apertado.
+- `usage.quota` em `GET /providers/status` traz `{ usedPercent, source, dailyTokenBudget, todayTokens, state }`: o limite da conta quando o provedor o informa (Codex), ou os tokens das execuções encerradas hoje contra o orçamento, valendo o mais apertado. Com as [leituras unificadas](contrato-consumo.md#leituras-unificadas-e-orçamentos) ativas, `usage` também traz `local` e `credits` e, no estágio `budget`, `budgets`; o orçamento passa a incluir o chat e a bloquear qualquer novo envio no percentual configurado, 90% por padrão.
 - O roteador lê a cota sem abrir processos: a partir de 80% o provedor perde 40 pontos e, com 100%, o Automático deixa de escolhê-lo. A escolha explícita também é bloqueada com a cota esgotada: o pedido é recusado com o motivo, sem trocar de provedor. A cota é conferida de novo ao sair da fila e antes de chamar o agente; se tiver acabado, a execução falha com a mesma mensagem. Aguarde a renovação ou revise o orçamento diário. Entre 80% e 99%, a escolha explícita continua valendo.
 
 ### Inteligência de roteamento

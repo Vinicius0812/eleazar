@@ -90,7 +90,12 @@ export interface ProviderPreferences {
  * How much of a provider's allowance is spent: the account's own limit when the provider reports it,
  * otherwise the tokens the Eleazar saw today against the operator's daily budget.
  */
-export interface ProviderQuotaSignal { usedPercent: number; source: "account" | "budget"; }
+export interface ProviderQuotaSignal {
+  usedPercent: number;
+  source: "account" | "budget";
+  /** A local budget refuses new calls, whatever the percentage above. */
+  blocked?: true;
+}
 export type ProviderQuotaReader = (provider: ProviderName) => ProviderQuotaSignal | null;
 
 export interface AgentHealth {

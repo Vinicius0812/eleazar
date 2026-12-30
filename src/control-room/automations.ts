@@ -22,7 +22,7 @@ export interface AutomationDeps {
   service: ControlRoomService;
   executor: Pick<ControlRoomTaskExecutor, "startUnattended" | "registry">;
   /** Fresh account reading; it must never come from an old cache. */
-  quota(provider: ProviderName): Promise<ProviderQuotaReading>;
+  quota(provider: ProviderName, scope: { projectId: string; automationId: string }): Promise<ProviderQuotaReading>;
   /** True during maintenance and shutdown: nothing starts and nothing is written. */
   blocked(): boolean;
   now?(): Date;
@@ -221,23 +221,27 @@ export class AutomationService {
   }
 
   #turn(automation: Automation, run: AutomationRun): UnattendedTurn & { check(provider: ProviderName): Promise<{ code: "quota" | "quota_unverified"; reason: string } | null> } {
-    const { store, executor, quota } = this.#deps;
+    const { store, service, executor, quota } = this.#deps;
     const { limits } = automation;
+    const scope = { projectId: automation.projectId, automationId: automation.id };
     const readings = new Map<ProviderName, { at: number; reading: ProviderQuotaReading }>();
     const check = async (provider: ProviderName) => {
       let known = readings.get(provider);
       if (!known || Math.abs(this.#now().getTime() - known.at) > quotaFreshMs) {
         // A reading that failed is an unknown quota, never a free one.
-        const reading = await quota(provider).catch((): ProviderQuotaReading => ({ windows: null, budgetUsedPercent: null }));
+        const reading = await quota(provider, scope).catch((): ProviderQuotaReading => ({ windows: null, budgetUsedPercent: null }));
         known = { at: this.#now().getTime(), reading };
         readings.set(provider, known);
       }
       const { reading } = known;
       store.updateRun(run.id, { quota: { provider, verified: Boolean(reading.windows?.length), windows: reading.windows ?? [], budgetUsedPercent: reading.budgetUsedPercent } });
-      return assessQuota(executor.registry.label(provider), reading, limits);
+      // The block of the budget and the reserve of the automation both apply, so the stricter one always wins.
+      const refusal = service.store.budgetRefusal?.({ provider, ...scope });
+      return refusal ? { code: "quota" as const, reason: refusal } : assessQuota(executor.registry.label(provider), reading, limits);
     };
     return {
       check,
+      automationId: automation.id,
       ...(automation.lean ? { lean: true as const } : {}),
       permissionTimeoutMs: limits.permissionTimeoutMinutes * 60_000,
       admit: async (provider, stage) => {

@@ -1,10 +1,10 @@
 # Contrato de consumo
 
-Inventário do consumo, contrato único em `src/core/consumption.ts` e plano de migração (etapa 9.0), com a gravação das chamadas novas na tabela `consumption_records` (etapa 9.1) e a [importação do histórico](#importação-e-reconciliação) pela CLI (etapa 9.2). O histórico, as rotas e o orçamento ainda usam as fontes antigas, e nada bloqueia chamadas.
+Inventário do consumo, contrato único em `src/core/consumption.ts` e plano de migração (etapa 9.0), com a gravação das chamadas novas na tabela `consumption_records` (etapa 9.1) e a [importação do histórico](#importação-e-reconciliação) pela CLI (etapa 9.2). As [leituras unificadas](#leituras-unificadas-e-orçamentos) da etapa 9.3 usam essa tabela no histórico, nos cartões e nos orçamentos, mas só depois de uma ativação explícita. Sem ela, tudo continua nas fontes antigas.
 
 ## Inventário por operação
 
-Toda operação abaixo que envia prompt também grava em `consumption_records`, exceto o benchmark e os smokes. A tabela mostra as fontes antigas, que continuam valendo para as leituras atuais.
+Toda operação abaixo que envia prompt também grava em `consumption_records`, exceto o benchmark e os smokes. A tabela mostra as fontes antigas, que valem enquanto as leituras unificadas não forem ativadas.
 
 | Operação | Fonte anterior do consumo | No histórico | No orçamento diário |
 | --- | --- | --- | --- |
@@ -42,7 +42,7 @@ Não enviam prompt: `doctor`, `plan`, verificação de conexão, catálogo de mo
 - Na API da OpenAI e no SDK do Codex, se o cache gravado for omitido, ele continua desconhecido e a entrada desconta só o cache lido, podendo ainda incluir o gravado. Se uma contagem for inválida ou os caches passarem da entrada, a entrada fica desconhecida, nunca zero.
 - A ponte ACP do Codex troca por zero uma entrada contraditória antes de enviá-la. O Eleazar recebe esse zero e não tem como distingui-lo.
 - Os campos da API da Anthropic ainda não foram conferidos na documentação, e nenhuma das duas APIs foi conferida em uma resposta real.
-- O histórico atual ainda não mostra o cache gravado. Por isso, nele, entrada, saída e cache lido podem somar menos que o total.
+- O histórico legado não mostra o cache gravado; o unificado mostra. Por isso, no legado, entrada, saída e cache lido podem somar menos que o total.
 - A ponte do Claude conta só o agente principal no uso do turno. O consumo de subagentes pode ficar de fora.
 - Só o Codex informa a cota da conta.
 
@@ -84,9 +84,9 @@ Não enviam prompt: `doctor`, `plan`, verificação de conexão, catálogo de mo
 - `withoutTotal` conta as chamadas que podem ter consumido sem total conhecido. Se for maior que zero, a soma é um mínimo.
 - `channel: "api"` separa o grupo por API, cobrado por chave, da conta usada pelo agente.
 
-## Decisões aprovadas para as próximas entradas
+## Decisões aprovadas
 
-Nenhuma está implementada: a 9.1 só grava, e a 9.2 só importa e compara.
+Implementadas na 9.3 e válidas a partir do estágio `budget`:
 
 | Tema | Decisão |
 | --- | --- |
@@ -103,7 +103,12 @@ Nenhuma está implementada: a 9.1 só grava, e a 9.2 só importa e compara.
 
 Continua valendo: nenhuma chamada a modelo só para medir.
 
-**A definir antes dos bloqueios:** fuso e início da semana e do mês, data que vale para o período (início ou fim da chamada) e tratamento de chamadas sem total. Os limites atuais do roteador, 80% e 100%, também precisam ser conciliados com os novos.
+Pontos que estavam em aberto e foram definidos na implementação da 9.3:
+
+- **Calendário:** o do computador do host. O dia começa à meia-noite, a semana na segunda-feira e o mês no dia 1.
+- **Data da chamada:** no orçamento, o fim; sem ele, a data do registro. O histórico continua usando a data do registro, em geral o início.
+- **Sem total:** nunca é estimado nem bloqueia sozinho. A tela mostra a soma como mínimo e a quantidade sem total.
+- **Roteador:** a preferência por outros provedores a partir de 80% continua. No orçamento unificado, o bloqueio ocorre no percentual configurado, não em 100%. A cota da conta continua esgotando em 100%.
 
 ## Gravação
 
@@ -161,6 +166,55 @@ A comparação é feita chamada a chamada, com as mesmas funções do histórico
 
 `missing` (ausente) e `divergent` (divergente) não têm explicação e reprovam a conferência, assim como qualquer importação pendente. `dates` conta as chamadas que o histórico e o orçamento põem em dias ou meses diferentes. `withoutTotal` conta as que não têm total conhecido.
 
+## Leituras unificadas e orçamentos
+
+### Inventário das leituras
+
+| Leitura | Fonte legada | Unificada a partir de |
+| --- | --- | --- |
+| Execuções e consumo | `executions` e os JSON da coordenação | `history` |
+| Consumo local nos cartões de provedores | `executions` | `history` |
+| Orçamento diário do cartão e Automático | `executions` encerradas hoje | `budget` |
+| Reserva das automações | Cota da conta e orçamento diário do cartão | `budget` |
+| Alertas e bloqueios por escopo | Não existiam | `budget` |
+
+A cota da conta e os créditos vêm sempre do provedor, em qualquer estágio. `eleazar consumption inspect --json` lista este inventário com o estágio atual.
+
+### Estágios
+
+| Estágio | O que muda |
+| --- | --- |
+| `legacy` (padrão) | Nada. Nenhuma tabela é criada e nenhuma leitura muda |
+| `history` | O histórico e os cartões leem `consumption_records`. Os orçamentos aparecem como prévia e não bloqueiam |
+| `budget` | Orçamentos, alertas e bloqueios também usam o registro, com o chat incluído |
+
+```powershell
+eleazar consumption compare             # leitura antiga e nova, por período, sem alterar nada
+eleazar consumption activate history    # 1º passo
+eleazar consumption activate budget     # 2º passo
+eleazar consumption deactivate budget   # volta ao estágio history
+eleazar consumption deactivate          # volta ao legado
+```
+
+- **Condições para ativar:** Eleazar fechado, nenhuma importação pendente e reconciliação aprovada, conferida de novo na mesma transação da ativação. Senão, o comando recusa com `data_in_use`, `not_reconciled` ou `stage_order`.
+- **Só pelo terminal:** a tela e a API leem o estágio e editam orçamentos, mas não ativam nada.
+- **Volta:** só troca o estágio. Registros, orçamentos e fontes antigas ficam como estão, e as leituras legadas voltam a valer.
+- **Esquema:** continua na versão 6. O estágio e os orçamentos ficam em `consumption_settings`, criada na primeira ativação ou no primeiro orçamento salvo.
+- **Configuração ilegível:** os envios são recusados, em vez de liberados. `deactivate` a substitui e descarta os orçamentos ilegíveis.
+
+### Orçamentos
+
+Ficam em **Orquestração → Orçamentos** (`#/orchestration?view=budgets`), com aviso de que o chat está incluído. Um alerta aparece em todas as telas quando um limite é atingido.
+
+- **Orçamento do cartão:** o limite diário de cada provedor vira um orçamento do escopo provedor. No estágio `budget`, ele inclui o chat e **bloqueia também a escolha manual**, no percentual de bloqueio, e não em 100%.
+- **Antes do envio:** tarefas, automações, coordenações, chat, grupos, sugestões e CLI conferem todos os orçamentos do escopo. A recusa diz qual orçamento bloqueou, e nada é enviado nem trocado de provedor.
+- **Em andamento:** uma chamada iniciada não é interrompida. Na coordenação, os turnos seguintes são recusados.
+- **Automações:** vale o mais restritivo entre o bloqueio e a reserva da automação.
+- **CLI:** `ELEAZAR_CLI_CONSUMPTION=off` não grava e também não confere orçamentos.
+- **Créditos extras:** aparecem no cartão quando a conta do Codex os informa, e nunca entram no orçamento.
+
+## Validação e benchmark
+
 ### Validar em uma cópia do banco real
 
 Feche o Eleazar por completo, inclusive na bandeja, e execute na raiz do repositório:
@@ -173,17 +227,20 @@ npm run validate:consumption -- --source "$env:APPDATA\Eleazar\.eleazar"
 2. Gera, a partir dessa cópia, um backup SQLite completo em `validacao-local\consumo-*\original`, somente leitura e ignorado pelo Git.
 3. Em outra cópia, migra o esquema se preciso, sem a recuperação do host. Depois simula, importa com uma interrupção proposital, retoma, repete e concilia.
 4. Confere a integridade, o conteúdo de todas as tabelas de origem, os registros anteriores, o backup e a origem, e mostra métricas e tempos.
-5. Apaga a cópia de trabalho. Use `--keep-copy` para mantê-la, `--output` para outra pasta privada e `--json` para automação.
+5. Na cópia de trabalho, percorre os estágios: confirma que a ativação é recusada antes da importação, compara histórico, filtros e cartões com o registro, simula um orçamento que bloqueia e volta ao legado, com as leituras iguais às de antes.
+6. Apaga a cópia de trabalho. Use `--keep-copy` para mantê-la, `--output` para outra pasta privada e `--json` para automação.
 
 O backup contém dados privados e fica no disco até você apagá-lo. Os anexos não são copiados, então ele não substitui o [backup completo](INSTALACAO.md#backup-antes-de-atualizar).
 
-**Resultado,** informado pelo mantenedor: aprovada nas 11 verificações, incluindo WAL, integridade, interrupção e repetição. O banco original ficou intacto, e nenhuma migração foi feita em produção.
+**Resultado da 9.2,** informado pelo mantenedor: aprovada nas 11 verificações da época, incluindo WAL, integridade, interrupção e repetição. O banco original ficou intacto, e nenhuma migração foi feita em produção.
+
+**Resultado da 9.3,** informado pelo mantenedor: a cópia isolada da amostra real da 9.2 passou nas 23 verificações. O histórico foi de 7 para 10 chamadas, incluindo 3 do chat. Os 14 filtros, o bloqueio simulado e a reversão foram aprovados. A importação e a ativação em produção (9.3.6) seguem pendentes.
 
 ### Benchmark sintético
 
-`npm run benchmark:consumption-history -- --json` usa só dados sintéticos. Ele mede as leituras antes e depois da importação, e cada passo dela.
+`npm run benchmark:consumption-history -- --json` usa só dados sintéticos. Ele mede as leituras antes e depois da importação, e cada passo dela. Desde a 9.3, mede também as mesmas leituras em cada estágio (`legacy`, `history` e `budget`), a ativação e a volta.
 
-Resultado informado pelo mantenedor, com o conjunto `full` (12.500 chamadas), 10 iterações, Windows e Node v24.14.1:
+Resultado da 9.2, informado pelo mantenedor, com o conjunto `full` (12.500 chamadas), 10 iterações, Windows e Node v24.14.1:
 
 | Medida | Antes | Depois |
 | --- | --- | --- |
@@ -199,11 +256,21 @@ Resultado informado pelo mantenedor, com o conjunto `full` (12.500 chamadas), 10
 | Importação repetida | 450,74 ms |
 | Reconciliação | 570,94 ms |
 
-Os números não indicam ganho geral: o histórico e o orçamento ainda usam as fontes antigas, e o banco cresce com a importação. Em uso real, o backup acrescenta tempo à importação.
+Os números não indicam ganho geral: nessa medição, o histórico e o orçamento usavam as fontes antigas, e o banco cresce com a importação. Em uso real, o backup acrescenta tempo à importação.
+
+Resultado da 9.3, informado pelo mantenedor, com 12.500 chamadas sintéticas:
+
+| Medida | `legacy` | `budget` |
+| --- | --- | --- |
+| Histórico completo | 64,38 ms | 70,20 ms |
+| Cartões | 37,51 ms | 13,81 ms |
+| Verificação antes do envio | 0,03 ms | 2,70 ms |
+
+Nessa medição, os cartões ficaram mais rápidos; o histórico completo e a verificação antes do envio ficaram mais lentos.
 
 ## Plano de migração sem perda
 
-Os passos 1 a 3 foram implementados na etapa 9.1, com [validação automatizada concluída](roadmap.md). Os passos 4 e 5 foram implementados na 9.2, com testes automatizados e [validação em cópia isolada](#validar-em-uma-cópia-do-banco-real) aprovados, mas ainda não executados em produção. A troca das leituras, no passo 6, está pendente. O passo 7 é uma regra permanente desta etapa.
+Os passos 1 a 3 foram implementados na etapa 9.1, com [validação automatizada concluída](roadmap.md). Os passos 4 e 5 foram implementados na 9.2, com testes automatizados e [validação em cópia isolada](#validar-em-uma-cópia-do-banco-real) aprovados, mas ainda não executados em produção. A troca das leituras, no passo 6, foi implementada na 9.3, desligada por padrão, com testes automatizados e validação em cópia isolada aprovados; a ativação em produção (9.3.6) segue pendente. O passo 7 é uma regra permanente desta etapa.
 
 1. **Fechar as lacunas de captura:** passar `onUsage` no grupo, ler o uso das APIs, guardar o das sugestões e da CLI, e ler o cache gravado. Vale só para chamadas novas.
 2. **Criar a tabela:** uma migração aditiva, com `id` como chave única e sem exclusão em cascata a partir de tarefas ou conversas. Exige [backup](INSTALACAO.md#backup-antes-de-atualizar), porque o banco não volta à versão anterior.
@@ -217,9 +284,13 @@ O que já foi apagado ou nunca foi gravado não pode ser recuperado, e não ser�
 
 ## Limites desta entrega
 
-- Nenhuma tela, rota ou orçamento lê `consumption_records`. O histórico anterior só entra quando o operador executa `migrate`.
+- As telas e os orçamentos só leem `consumption_records` depois da ativação. O histórico anterior só entra quando o operador executa `migrate`.
+- O orçamento conta o que já terminou e foi informado. Chamadas simultâneas, em andamento ou sem total podem ultrapassar o limite antes do bloqueio.
+- Um turno de coordenação recusado no meio da rodada é registrado como falha sem consumo informado, embora nada tenha sido enviado, e conta em "sem total".
+- O cartão de provedores pode levar até 60 segundos para refletir um consumo novo. O bloqueio lê o banco na hora.
+- Os créditos do Codex ainda não foram conferidos em uma resposta real. Um formato desconhecido aparece como não informado.
 - Uma resposta antiga cortada por um reinício só é reconhecida como interrompida pelo texto que o host grava. Com outro texto, ela entra como falha.
 - As respostas do grupo passam a ter uso e, na API, modelo. A tela de chat já exibia esses dados quando existiam, então eles aparecem sem mudança na interface.
 - Uma tarefa que falha na conferência feita depois do turno agora mantém o uso também em `executions.usage_json`. Ele entra no orçamento diário, que antes o ignorava.
 - Uma chamada da CLI encerrada à força fica `running` até o próximo início do host. No `run`, o primeiro Ctrl+C cancela e espera o agente; o segundo encerra o processo.
-- Os testes automatizados usam dados simulados e bancos temporários: `tests/consumption.test.ts`, `tests/consumption-recording.test.ts`, `tests/consumption-history.test.ts` e os dos adaptadores. Nenhum deles usa API paga nem banco real. A validação da 9.2 com dados reais ocorreu só em uma cópia isolada.
+- Os testes automatizados usam dados simulados e bancos temporários: `tests/consumption.test.ts`, `tests/consumption-recording.test.ts`, `tests/consumption-history.test.ts`, `tests/consumption-reading.test.ts` e os dos adaptadores. Nenhum deles usa API paga nem banco real. A validação da 9.2 com dados reais ocorreu só em uma cópia isolada.

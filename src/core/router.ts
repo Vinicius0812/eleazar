@@ -21,6 +21,7 @@ const neutralScore = 50;
 /** From this share of the allowance on, Automatico prefers the other providers. */
 export const quotaWarningPercent = 80;
 export const quotaWarningPenalty = 40;
+export const blockedBudgetReason = "orcamento local bloqueado";
 
 export function classifyTask(prompt: string): TaskKind {
   const normalizedPrompt = prompt.normalize("NFD").replace(/\p{Diacritic}/gu, "");
@@ -69,7 +70,10 @@ export class Router {
 
   quota(provider: string): ProviderQuotaSignal | null { return this.#quota(provider); }
 
-  quotaExhausted(provider: string): boolean { return (this.quota(provider)?.usedPercent ?? 0) >= 100; }
+  quotaExhausted(provider: string): boolean {
+    const quota = this.quota(provider);
+    return quota !== null && (quota.blocked === true || quota.usedPercent >= 100);
+  }
 
   async #health({ descriptor, adapter }: ProviderRegistration): Promise<AgentHealth> {
     if (!this.registry.preferences(descriptor.id).enabled) {
@@ -98,7 +102,10 @@ export class Router {
     }
 
     const quota = this.#quota(descriptor.id);
-    if (quota && quota.usedPercent >= 100) {
+    if (quota?.blocked) {
+      score -= 200;
+      reasons.push(blockedBudgetReason);
+    } else if (quota && quota.usedPercent >= 100) {
       score -= 200;
       reasons.push(`cota esgotada (${Math.round(quota.usedPercent)}% ${quota.source === "account" ? "do limite da conta" : "do orcamento diario"})`);
     } else if (quota && quota.usedPercent >= quotaWarningPercent) {

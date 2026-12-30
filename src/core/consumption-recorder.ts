@@ -55,6 +55,12 @@ class CallRecorder {
   }
 }
 
+/** Nothing was sent yet, so a refusal here leaves no record. */
+function assertBudget(sink: ConsumptionSink, provider: ProviderName, call: RecordedCall): void {
+  const refusal = sink.refusal?.({ provider, projectId: call.projectId ?? null });
+  if (refusal) throw new Error(refusal);
+}
+
 /** Routes and runs one turn, recording its consumption when there is a sink. */
 export async function runRecorded(orchestrator: Pick<Orchestrator, "run">, request: AgentRunRequest, provider: ProviderName | undefined,
   call: RecordedCall, sink: ConsumptionSink | undefined, warn: Warn = console.warn): Promise<OrchestratorRun> {
@@ -63,7 +69,7 @@ export async function runRecorded(orchestrator: Pick<Orchestrator, "run">, reque
   const { onUpdate, onDispatch } = request;
   try {
     const outcome = await orchestrator.run({ ...request,
-      onDispatch: (selected) => { recorder.sending(selected); onDispatch?.(selected); },
+      onDispatch: (selected) => { assertBudget(sink, selected, call); recorder.sending(selected); onDispatch?.(selected); },
       onUpdate: (update) => { recorder.observe(update); onUpdate?.(update); }
     }, provider);
     recorder.finished(outcome.result, request.signal?.aborted === true);
@@ -78,6 +84,7 @@ export async function runRecorded(orchestrator: Pick<Orchestrator, "run">, reque
 export async function runAdapterRecorded(adapter: Pick<AgentAdapter, "provider" | "run">, request: AgentRunRequest,
   call: RecordedCall, sink: ConsumptionSink | undefined, cancel: AbortSignal | undefined = request.signal, warn: Warn = console.warn): Promise<AgentRunResult> {
   if (!sink) return adapter.run(request);
+  assertBudget(sink, adapter.provider, call);
   const recorder = new CallRecorder(sink, call, request.model ?? null, warn);
   const { onUpdate } = request;
   recorder.sending(adapter.provider);

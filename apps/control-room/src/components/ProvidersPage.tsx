@@ -2,6 +2,7 @@ import { PathPicker } from "./PathPicker.js";
 import { useState, type FormEvent } from "react";
 import { Copy, PlugZap, TriangleAlert } from "lucide-react";
 
+import { budgetName } from "../../../../src/core/consumption-budget.js";
 import type { ControlRoomClient, ProviderInstallation, ProviderPreferencesPatch, ProviderStatus } from "../services/contracts.js";
 import { AntigravityLogin } from "./AntigravityLogin.js";
 import { AgentGlyph } from "./AgentGlyph.js";
@@ -169,8 +170,10 @@ function QuotaPanel({ status, busy, onChange }: { status: ProviderStatus; busy: 
       </div>
       {quota ? <>
         <progress className={`provider-progress ${quota.state}`} max={100} value={Math.min(quota.usedPercent, 100)} aria-label={`Cota usada do ${label}`} />
-        <small>{quota.usedPercent.toLocaleString("pt-BR")}% {quota.source === "account" ? "do limite informado pela conta" : `do orçamento diário (${(quota.todayTokens ?? 0).toLocaleString("pt-BR")} de ${(quota.dailyTokenBudget ?? 0).toLocaleString("pt-BR")} tokens hoje)`}</small>
+        <small>{quota.usedPercent.toLocaleString("pt-BR")}% {quota.source === "account" ? "do limite informado pela conta" : quota.budget
+          ? `do ${budgetName(quota.budget)} (${quota.budget.used.toLocaleString("pt-BR")} de ${quota.budget.limit.toLocaleString("pt-BR")} tokens)` : `do orçamento diário (${(quota.todayTokens ?? 0).toLocaleString("pt-BR")} de ${(quota.dailyTokenBudget ?? 0).toLocaleString("pt-BR")} tokens hoje)`}</small>
       </> : <small>{usage.todayTokens !== null ? `${usage.todayTokens.toLocaleString("pt-BR")} tokens hoje no Eleazar. ` : ""}Sem limite conhecido: defina um orçamento para o Automático considerar o consumo.</small>}
+      {usage.local && <LocalConsumption usage={usage} local={usage.local} label={label} />}
       <form onSubmit={submit} className="provider-budget">
         <label>
           Orçamento diário do Automático (tokens)
@@ -178,9 +181,29 @@ function QuotaPanel({ status, busy, onChange }: { status: ProviderStatus; busy: 
         </label>
         <button className="secondary" disabled={busy || parsed === saved || (parsed !== null && parsed <= 0)}>Salvar orçamento</button>
       </form>
-      <small>A partir de 80% o Automático prefere os outros provedores; com 100% ele deixa de escolher este até o dia seguinte. Escolher o {label} manualmente continua possível.</small>
+      {usage.budgets ? <small>Este orçamento inclui o chat e todos os usos do {label} no Eleazar. A partir de 80% o Automático prefere os outros provedores; no percentual de bloqueio, qualquer novo envio ao {label} é recusado, mesmo com escolha manual.{" "}
+        <a href="#/orchestration?view=budgets">Ver todos os orçamentos</a></small>
+        : <small>A partir de 80% o Automático prefere os outros provedores; com 100% ele deixa de escolher este até o dia seguinte. Escolher o {label} manualmente continua possível.</small>}
     </section>
   );
+}
+
+const localPeriods = [["daily", "Hoje"], ["weekly", "Nesta semana"], ["monthly", "Neste mês"], ["total", "Em todo o registro"]] as const;
+/** Three different things, never added up: what Eleazar recorded, the quota of the account and its extra credits. */
+function LocalConsumption({ usage, local, label }: { usage: ProviderStatus["usage"]; local: NonNullable<ProviderStatus["usage"]["local"]>; label: string }) {
+  const { credits } = usage;
+  const count = (value: number) => value.toLocaleString("pt-BR");
+  return <dl className="provider-consumption" aria-label={`Consumo local, cota e créditos do ${label}`}>
+    <div><dt>Consumo local no Eleazar, com chat</dt>{localPeriods.map(([period, name]) => {
+      const { tokens, calls, withoutTotal, apiTokens } = local[period];
+      return <dd key={period}>{name}: {tokens === null ? calls ? "tokens não informados" : "nenhuma chamada" : `${count(tokens)} tokens`}
+        {withoutTotal > 0 && ` · mínimo, ${count(withoutTotal)} sem total`}{apiTokens !== null && ` · ${count(apiTokens)} por chave de API`}</dd>;
+    })}</div>
+    <div><dt>Cota da conta</dt><dd>{usage.source === "codex_account" && usage.usedPercent !== null
+      ? `${usage.usedPercent.toLocaleString("pt-BR")}% usada${usage.resetAt ? `, renova em ${new Date(usage.resetAt).toLocaleString("pt-BR")}` : ""}. Inclui usos fora do Eleazar.` : "Não informada pelo provedor."}</dd></div>
+    <div><dt>Créditos extras</dt><dd>{!credits ? "Não informados." : credits.unlimited ? "Ilimitados, segundo a conta." : !credits.hasCredits ? "Nenhum, segundo a conta."
+      : credits.balance === null ? "Disponíveis; saldo não informado." : `Saldo informado pela conta: ${credits.balance}.`} O Eleazar não os usa como orçamento.</dd></div>
+  </dl>;
 }
 
 type SetupStep = "install" | "update" | "login";
@@ -250,7 +273,7 @@ function ExecutableForm({ pickPath, status, busy, onChange }: { status: Provider
 }
 
 function usageText({ usage }: ProviderStatus): string {
-  if (usage.quota?.source === "budget") return `${usage.quota.usedPercent.toLocaleString("pt-BR")}% do orçamento diário`;
+  if (usage.quota?.source === "budget") return `${usage.quota.usedPercent.toLocaleString("pt-BR")}% do ${usage.quota.budget ? budgetName(usage.quota.budget) : "orçamento diário"}`;
   if (usage.usedPercent !== null) return `${usage.usedPercent}% do limite${usage.resetAt ? `, renova em ${new Date(usage.resetAt).toLocaleString("pt-BR")}` : ""}`;
   return usage.totalTokens !== null ? `${usage.totalTokens.toLocaleString("pt-BR")} tokens no Eleazar` : "Não informado";
 }

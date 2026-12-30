@@ -7,6 +7,8 @@ import {
   automationConsumption, coordinationRunConsumption, executionConsumption, mergeConsumption, messageConsumption, planningConsumption, type ConsumptionRecord
 } from "../core/consumption.js";
 import { planImport, reconcileConsumption, restartedAnswerError, type BudgetReading, type ConsumptionReconciliation, type ImportPlan } from "../core/consumption-history.js";
+import { consumptionStages, defaultConsumptionSettings, type ConsumptionSettings, type ConsumptionStage } from "../core/consumption-budget.js";
+import { compareReadings, type ReadingComparison } from "../core/consumption-reading.js";
 import type { ConversationMessage } from "../core/conversations.js";
 import { usageEntries, type UsageEntry } from "../core/usage-history.js";
 import { currentSchemaVersion, schemaVersion } from "./control-room-migrations.js";
@@ -15,7 +17,7 @@ import { SqliteAutomationStore } from "./sqlite-automation-store.js";
 import { SqliteConsumptionStore } from "./sqlite-consumption-store.js";
 import { listUsagePlannings, listUsageRuns, mapUsageExecution, usageExecutionSql } from "./usage-rows.js";
 
-export type ConsumptionHistoryCode = "database_missing" | "schema_outdated" | "schema_newer" | "unreadable_source" | "database_busy";
+export type ConsumptionHistoryCode = "database_missing" | "schema_outdated" | "schema_newer" | "unreadable_source" | "database_busy" | "not_reconciled" | "stage_order" | "settings_unreadable";
 
 /** A refusal whose code and message can be shown anywhere: they never carry a path, an id or a recorded text. */
 export class ConsumptionHistoryError extends Error {
@@ -44,6 +46,8 @@ export function openCurrentDatabase(path: string, readonly: boolean): Database.D
 }
 
 export interface ConsumptionSnapshot {
+  /** Which readings use the registry now. */
+  stage: ConsumptionStage;
   sources: { executions: number; automationRuns: number; answers: number; plannings: number; coordinationRuns: number };
   /** One per call, already with its mirrors. */
   history: ConsumptionRecord[];
@@ -91,6 +95,7 @@ export function readConsumptionSnapshot(db: Database.Database): ConsumptionSnaps
     }
     const history = mergeConsumption(readings);
     return {
+      stage: readSettings(db).stage,
       sources: { executions: executions.length, automationRuns: automationRuns.length, answers: answers.length, plannings: plannings.length, coordinationRuns: runs.length },
       history, mirrors: readings.length - history.length, entries,
       unreadableUsage: count(["executions", "automation_runs", "conversation_messages"].map((table) => `SELECT COUNT(*) AS found FROM ${table} WHERE usage_json IS NOT NULL AND NOT json_valid(usage_json)`)
@@ -103,6 +108,50 @@ export function readConsumptionSnapshot(db: Database.Database): ConsumptionSnaps
       stored: new SqliteConsumptionStore(db).list()
     };
   })();
+}
+
+function readSettings(db: Database.Database): ConsumptionSettings {
+  try { return new SqliteConsumptionStore(db).settings(); }
+  catch { throw new ConsumptionHistoryError("settings_unreadable", "A configuração de consumo está ilegível. Execute: eleazar consumption deactivate"); }
+}
+
+export interface StageChange { changed: boolean; from: ConsumptionStage | null; stage: ConsumptionStage }
+
+/**
+ * Makes the readings of `target` use the registry. The comparison and the change share one transaction, so nothing
+ * recorded meanwhile can pass between them. One step at a time: budgets only after the history was seen working.
+ */
+export function activateConsumption(path: string, target: Exclude<ConsumptionStage, "legacy">, knownProviders: readonly string[], now = new Date()): StageChange {
+  const db = openCurrentDatabase(path, false);
+  try {
+    return db.transaction((): StageChange => {
+      const current = readSettings(db);
+      const [from, to] = [consumptionStages.indexOf(current.stage), consumptionStages.indexOf(target)];
+      if (from >= to) return { changed: false, from: current.stage, stage: current.stage };
+      if (to > from + 1) throw new ConsumptionHistoryError("stage_order", "Ative antes o histórico: eleazar consumption activate history. Nada foi alterado.");
+      if (!reconcileSnapshot(readConsumptionSnapshot(db), knownProviders).ok) {
+        throw new ConsumptionHistoryError("not_reconciled", "As leituras ainda não conciliam. Execute migrate e confira reconcile antes de ativar. Nada foi alterado.");
+      }
+      new SqliteConsumptionStore(db).saveSettings({ ...current, stage: target, changedAt: now.toISOString() });
+      return { changed: true, from: current.stage, stage: target };
+    }).immediate();
+  } finally { db.close(); }
+}
+
+/** Goes back to an earlier stage. Records and budgets stay, and the original records were never changed. Unreadable settings are replaced by the defaults. */
+export function deactivateConsumption(path: string, target: Exclude<ConsumptionStage, "budget"> = "legacy", now = new Date()): StageChange {
+  const db = openCurrentDatabase(path, false);
+  try {
+    return db.transaction((): StageChange => {
+      const store = new SqliteConsumptionStore(db);
+      let current: ConsumptionSettings | null;
+      try { current = store.settings(); } catch { current = null; }
+      if (!current && target !== "legacy") throw new ConsumptionHistoryError("settings_unreadable", "A configuração de consumo está ilegível. Execute: eleazar consumption deactivate");
+      if (current && consumptionStages.indexOf(current.stage) <= consumptionStages.indexOf(target)) return { changed: false, from: current.stage, stage: current.stage };
+      store.saveSettings({ ...(current ?? defaultConsumptionSettings()), stage: target, changedAt: now.toISOString() });
+      return { changed: true, from: current?.stage ?? null, stage: target };
+    }).immediate();
+  } finally { db.close(); }
 }
 
 function answerConsumption(row: Row): ConsumptionRecord | null {
@@ -133,6 +182,8 @@ export function readConsumptionDatabase(path: string): ConsumptionSnapshot {
 export const planSnapshot = (snapshot: ConsumptionSnapshot): ImportPlan => planImport(snapshot.stored, snapshot.history);
 export const reconcileSnapshot = (snapshot: ConsumptionSnapshot, knownProviders: readonly string[]): ConsumptionReconciliation =>
   reconcileConsumption({ ...snapshot, knownProviders });
+export const compareSnapshot = (snapshot: ConsumptionSnapshot, knownProviders: readonly string[], now = new Date()): ReadingComparison =>
+  compareReadings(snapshot, knownProviders, now);
 
 export interface ConsumptionImportOptions {
   /** Runs once, right before the first write, and only when there is something to write. A failure cancels the import. */

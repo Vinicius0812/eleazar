@@ -2,18 +2,20 @@ import type { TokenUsage } from "./contracts.js";
 import type { ControlRoomStore, ExecutionStatus } from "./control-room.js";
 import type { CoordinationResultStatus, CoordinationReviewStatus, CoordinationTurn } from "./coordination-types.js";
 import {
-  maxUsageItems, unreportedFilter, usageGroups, usagePeriods, type TokenField, type UsageExecutionRow, type UsageGroup, type UsageHistory, type UsageHistoryFilter,
-  type UsageHistoryStore, type UsageItem, type UsagePeriod, type UsagePlanningRow, type UsageRunRow, type UsageState, type UsageTotals
+  cacheWriteGroup, maxUsageItems, unreportedFilter, usageGroups, usagePeriods, type TokenField, type UsageEntry, type UsageExecutionRow, type UsageGroup, type UsageHistory,
+  type UsageHistoryFilter, type UsageHistoryStore, type UsagePeriod, type UsagePlanningRow, type UsageRunRow, type UsageState, type UsageTotals
 } from "./usage-history-types.js";
 
 export type * from "./usage-history-types.js";
 
-export type UsageEntry = Omit<UsageItem, "areaName">;
 type Entry = UsageEntry;
 
 const hourMs = 3_600_000;
 const periodMs: Record<Exclude<UsagePeriod, "all">, number> = { "24h": 24 * hourMs, "7d": 7 * 24 * hourMs, "30d": 30 * 24 * hourMs, "90d": 90 * 24 * hourMs };
 const tokenFields: readonly TokenField[] = ["total", "input", "output", "thinking", "cacheRead"];
+const unifiedTokenFields = [...tokenFields, "cacheWrite"] as const;
+/** Start of a period of the history, or null for all of it. */
+export const usagePeriodStart = (period: UsagePeriod, now: Date): string | null => period === "all" ? null : new Date(now.getTime() - periodMs[period]).toISOString();
 export const executionState: Readonly<Record<ExecutionStatus, UsageState>> = { planned: "waiting", running: "running", completed: "completed", failed: "failed", cancelled: "cancelled" };
 export const turnState: Readonly<Record<CoordinationResultStatus | CoordinationReviewStatus, UsageState>> = {
   pending: "waiting", running: "running", done: "completed", failed: "failed", conflict: "failed", blocked: "failed", cancelled: "cancelled", interrupted: "interrupted"
@@ -91,16 +93,16 @@ function inGroup(item: Entry, group: UsageGroup): boolean {
     case "duration": return item.durationMs !== null;
     case "reported": case "unavailable": case "not_started": return item.coverage === group;
     case "completed": case "failed": case "cancelled": case "interrupted": return item.state === group;
-    default: return item.usage?.[group.slice("tokens:".length) as TokenField] !== undefined;
+    default: return item.usage?.[group.slice("tokens:".length) as keyof TokenUsage] !== undefined;
   }
 }
 
-function totalsOf(items: readonly Entry[]): UsageTotals {
+function totalsOf(items: readonly Entry[], fields: ReadonlyArray<UsageTotals["tokens"][number]["field"]>): UsageTotals {
   const count = (group: UsageGroup) => items.filter((item) => inGroup(item, group)).length;
   return {
     executions: items.length, completed: count("completed"), failed: count("failed"), cancelled: count("cancelled"), interrupted: count("interrupted"), active: count("active"),
     reported: count("reported"), unavailable: count("unavailable"), notStarted: count("not_started"),
-    tokens: tokenFields.map((field) => {
+    tokens: fields.map((field) => {
       const values = items.flatMap((item) => item.usage?.[field] ?? []);
       return { field, total: values.length ? values.reduce((sum, value) => sum + value, 0) : null, reported: values.length };
     }),
@@ -112,29 +114,33 @@ const optionsOf = (values: ReadonlyArray<string | null>) => [...new Set(values.m
 const matches = (value: string | null, filter: string | undefined) => filter === undefined || (value ?? unreportedFilter) === filter;
 
 /**
- * Reads the executions already recorded for tasks and coordinations. Totals, options and details come from the same
- * reading. Nothing is stored, so restarts, retries and repeated reads cannot count an execution twice.
+ * Reads the executions already recorded: the original records of tasks and coordinations or, once activated, the unified
+ * registry, never both. Totals, options and details come from the same reading. Nothing is stored, so restarts, retries
+ * and repeated reads cannot count an execution twice.
  */
 export function usageHistory(store: UsageHistoryStore & Pick<ControlRoomStore, "getProject" | "getArea">, filter: UsageHistoryFilter, now = new Date()): UsageHistory {
   const { period = "7d", projectId, areaId, provider, model, group = "all", limit = 50 } = filter;
   if (!usagePeriods.includes(period)) throw failure("Escolha um período válido.");
-  if (!usageGroups.includes(group)) throw failure("Escolha um total válido.");
+  const known: readonly string[] = usageGroups;
+  if (group !== cacheWriteGroup && !known.includes(group)) throw failure("Escolha um total válido.");
   if (!Number.isInteger(limit) || limit < 1 || limit > maxUsageItems) throw failure(`Informe um limite entre 1 e ${maxUsageItems}.`);
   if (projectId !== undefined && !store.getProject(projectId)) throw failure("Projeto não encontrado.", 404);
   if (areaId !== undefined && (projectId === undefined || store.getArea(areaId)?.projectId !== projectId)) throw failure("Área não encontrada neste projeto.", 404);
 
-  const since = period === "all" ? null : new Date(now.getTime() - periodMs[period]).toISOString();
+  const since = usagePeriodStart(period, now);
   const scope = { since, projectId: projectId ?? null };
-  const scoped = usageEntries({
+  const unified = store.readUnifiedUsage?.({ ...scope, areaId: areaId ?? null }) ?? null;
+  if (group === cacheWriteGroup && !unified) throw failure("Este total só existe na leitura unificada.");
+  const scoped = (unified?.entries ?? usageEntries({
     executions: store.listUsageExecutions({ ...scope, areaId: areaId ?? null }), plannings: store.listUsagePlannings(scope), runs: store.listUsageRuns(scope)
-  }).filter((item) => (since === null || item.at >= since) && (areaId === undefined || item.areaId === areaId));
+  })).filter((item) => (since === null || item.at >= since) && (areaId === undefined || item.areaId === areaId));
   const ofProvider = scoped.filter((item) => matches(item.provider, provider));
   const selected = ofProvider.filter((item) => matches(item.model, model));
   const listed = selected.filter((item) => inGroup(item, group)).sort((a, b) => a.at === b.at ? (a.id < b.id ? 1 : -1) : a.at < b.at ? 1 : -1);
   return {
-    period, since, readAt: now.toISOString(), totals: totalsOf(selected),
+    ...(unified ? { reading: "unified" as const } : {}), period, since, readAt: now.toISOString(), totals: totalsOf(selected, unified ? unifiedTokenFields : tokenFields),
     options: { providers: optionsOf(scoped.map((item) => item.provider)), models: optionsOf(ofProvider.map((item) => item.model)) },
     group, count: listed.length,
-    items: listed.slice(0, limit).map((item) => ({ ...item, areaName: item.areaId ? store.getArea(item.areaId)?.name ?? null : null }))
+    items: listed.slice(0, limit).map((item) => ({ ...item, ...unified?.describe(item), areaName: item.areaId ? store.getArea(item.areaId)?.name ?? null : null }))
   };
 }

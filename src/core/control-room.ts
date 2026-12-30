@@ -1,5 +1,6 @@
 import type { AgentVerification, ProviderDescriptor, ProviderName, ProviderPreferences, TaskKind, TokenUsage } from "./contracts.js";
 import type { LateConsumptionStore } from "./consumption.js";
+import type { BudgetStatus, ConsumptionReadingStore, ProviderLocalUsage } from "./consumption-budget.js";
 import type { ProjectMemoryStore } from "./project-memory-types.js";
 import type { ExecutionFeedback, RoutingRecord, RoutingStore } from "./routing-intelligence-types.js";
 import type { UsageHistoryStore } from "./usage-history-types.js";
@@ -268,8 +269,17 @@ export interface ProviderUsageStatus {
   todayTokens: number | null;
   /** What Automatico reads before choosing this provider; null when nothing limits it. */
   quota: ProviderQuotaStatus | null;
+  /** Everything Eleazar recorded with this provider, by calendar period. Only in the unified reading. */
+  local?: ProviderLocalUsage;
+  /** Local budgets of this provider. Only in the unified budgets. */
+  budgets?: BudgetStatus[];
+  /** Extra credits, exactly as the account reported them. They are never added to the quota nor to the tokens. */
+  credits?: ProviderCredits | null;
 }
+export interface ProviderCredits { hasCredits: boolean; unlimited: boolean; balance: string | null }
 export interface ProviderQuotaStatus {
+  /** The local budget behind `source: "budget"`, in the unified budgets. */
+  budget?: BudgetStatus;
   usedPercent: number;
   source: "account" | "budget";
   /** Operator's daily budget, when the quota comes from it. */
@@ -532,7 +542,7 @@ export interface TaskImageInput {
   images: readonly import("./conversation-attachments.js").AgentImage[];
 }
 
-export interface ControlRoomStore extends ProjectMemoryStore, UsageHistoryStore, RoutingStore, Partial<LateConsumptionStore> {
+export interface ControlRoomStore extends ProjectMemoryStore, UsageHistoryStore, RoutingStore, Partial<LateConsumptionStore>, Partial<ConsumptionReadingStore> {
   createArea(area: import("./project-area.js").StoredProjectArea): void;
   listAreas(projectId: string): import("./project-area.js").StoredProjectArea[];
   getArea(id: string): import("./project-area.js").StoredProjectArea | null;

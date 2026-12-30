@@ -144,6 +144,8 @@ export function createHttpControlRoomClient(baseUrl = apiBase): ControlRoomClien
     getUsageHistory(filter) {
       return request(`/usage-history?${filterQuery(filter)}`, { cache: "no-store" });
     },
+    getConsumption() { return request("/consumption", { cache: "no-store" }); },
+    saveBudgets(budget) { return request("/consumption/budget", { method: "POST", body: JSON.stringify({ budget }) }); },
     getRoutingSettings(projectId) { return request("/routing/settings" + scopeQuery(projectId), { cache: "no-store" }); },
     saveRoutingSettings(settings, projectId) { return request("/routing/settings" + scopeQuery(projectId), { method: "POST", body: JSON.stringify({ settings }) }); },
     getRoutingRanking(filter) { return request(`/routing/ranking?${filterQuery(filter)}`, { cache: "no-store" }); },

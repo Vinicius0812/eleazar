@@ -10,7 +10,7 @@ import { SqliteControlRoomStore } from "./persistence/sqlite-control-room-store.
 
 /**
  * Where the terminal commands record what they consume: the Control Room database of the configured data folder.
- * `ELEAZAR_CLI_CONSUMPTION=off` records nothing, for simulations and benchmarks.
+ * `ELEAZAR_CLI_CONSUMPTION=off` records nothing and applies no local budget, for simulations and benchmarks.
  *
  * The database may belong to a host that is running, so it is only opened for each write and never migrated here. Without
  * `ELEAZAR_CONTROL_ROOM_DATA_DIR` a missing database is not created either: the command may be inside any repository.
@@ -21,6 +21,13 @@ export function cliConsumption(root: string, env: NodeJS.ProcessEnv = process.en
   const configured = env.ELEAZAR_CONTROL_ROOM_DATA_DIR;
   const path = join(resolve(root, configured || ".eleazar"), "control-room.sqlite");
   return {
+    // A database that is missing or from another version has no active budget here; `record` tells why it cannot be used.
+    refusal(call) {
+      if (!existsSync(path)) return null;
+      const db = new Database(path, { readonly: true, fileMustExist: true });
+      try { return schemaVersion(db) === currentSchemaVersion ? new SqliteConsumptionStore(db).refusal(call) : null; }
+      finally { db.close(); }
+    },
     record(records) {
       if (!existsSync(path)) {
         if (!configured) throw new Error("esta pasta não tem um banco do Control Room. Defina ELEAZAR_CONTROL_ROOM_DATA_DIR para registrar.");

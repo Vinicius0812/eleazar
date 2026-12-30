@@ -10,13 +10,15 @@ const periods: Array<{ value: UsagePeriod; label: string }> = [
   { value: "24h", label: "Últimas 24 horas" }, { value: "7d", label: "Últimos 7 dias" }, { value: "30d", label: "Últimos 30 dias" },
   { value: "90d", label: "Últimos 90 dias" }, { value: "all", label: "Todo o histórico" }
 ];
-const roleLabel: Record<UsageRole, string> = { task: "Tarefa", write: "Subtarefa de escrita", text: "Subtarefa de texto", planning: "Planejamento", review: "Revisão", consolidation: "Consolidação" };
+const roleLabel: Record<UsageRole, string> = { task: "Tarefa", write: "Subtarefa de escrita", text: "Subtarefa de texto", planning: "Planejamento", review: "Revisão", consolidation: "Consolidação",
+  automation: "Automação", chat: "Chat", group_chat: "Chat em grupo", suggestion: "Sugestão", cli: "Terminal" };
 const stateLabel: Record<UsageState, string> = { waiting: "Aguardando", running: "Em execução", completed: "Concluída", failed: "Falhou", cancelled: "Cancelada", interrupted: "Interrompida" };
 export const usageFields: ReadonlyArray<readonly [TokenField, string]> = [["total", "no total"], ["input", "de entrada"], ["output", "de saída"], ["thinking", "de raciocínio"], ["cacheRead", "lidos do cache"]];
 const groupLabel: Record<UsageGroup, string> = {
   all: "Execuções", completed: "Concluídas", failed: "Com falha", cancelled: "Canceladas", interrupted: "Interrompidas", active: "Em andamento",
   reported: "Com consumo informado", unavailable: "Consumo indisponível", not_started: "Encerradas sem iniciar", duration: "Tempo de execução",
-  "tokens:total": "Tokens no total", "tokens:input": "Tokens de entrada", "tokens:output": "Tokens de saída", "tokens:thinking": "Tokens de raciocínio", "tokens:cacheRead": "Tokens lidos do cache"
+  "tokens:total": "Tokens no total", "tokens:input": "Tokens de entrada", "tokens:output": "Tokens de saída", "tokens:thinking": "Tokens de raciocínio", "tokens:cacheRead": "Tokens lidos do cache",
+  "tokens:cacheWrite": "Tokens gravados no cache"
 };
 const coverageNote = { unavailable: "Consumo indisponível: o provedor não informou.", pending: "Consumo ainda não informado.", not_started: "Encerrada sem iniciar." };
 
@@ -84,6 +86,8 @@ export function UsageHistory({ client, projects, projectId, areaId, revision }: 
         onChange={(value) => filterBy(() => setModel(value))} /></label>
     </div>
     {error && <p role="alert">{error}{data && " A última leitura foi mantida e pode estar desatualizada."}</p>}
+    {data?.reading === "unified" && <p role="note" className="budget-notice"><strong>Consumo unificado.</strong> Os totais agora incluem chat, chat em grupo, sugestões e comandos do terminal,
+      além de tarefas, automações e coordenações. Por isso podem ser maiores que os anteriores.</p>}
     {data ? <Totals data={data} group={group} onOpen={open} /> : !error && <p role="status">Consultando as execuções…</p>}
     {data && <section id="usage-details" aria-labelledby="usage-details-title">
       <h2 id="usage-details-title">Detalhes: {groupLabel[group].toLowerCase()}</h2>
@@ -137,17 +141,21 @@ function Totals({ data, group, onOpen }: { data: History; group: UsageGroup; onO
 function Item({ item, projects }: { item: UsageItem; projects: Project[] }) {
   const { source, usage, coverage } = item;
   const name = item.title ?? roleLabel[item.role];
-  const project = projects.find((entry) => entry.id === item.projectId)?.name ?? "Projeto indisponível";
+  const unlinked = item.role === "chat" || item.role === "group_chat" || item.role === "suggestion" || item.role === "cli";
+  const project = item.projectId === null && unlinked ? "Sem projeto" : projects.find((entry) => entry.id === item.projectId)?.name ?? "Projeto indisponível";
   const area = item.areaId ? ` · ${item.areaName ?? "Área removida"}` : "";
-  const time = <time dateTime={item.at}>{dateTime(item.at)}</time>;
+  const when = item.at ? dateTime(item.at) : "data não informada";
+  const time = item.at ? <time dateTime={item.at}>{when}</time> : when;
+  const cacheWrite = usage?.cacheWrite === undefined ? "" : `${number(usage.cacheWrite)} tokens gravados no cache`;
   return <li>
     <div className="orchestration-heading"><strong>{name}</strong>{item.title && <span className="chat-tag">{roleLabel[item.role]}</span>}<span className="chat-tag">{stateLabel[item.state]}</span></div>
     <p>{item.provider ? providerLabel(item.provider) : "Provedor não informado"} · {item.model ?? "modelo não informado"}</p>
     <p className="orchestration-meta">{project}{area} · {item.startedAt ? "Início em" : "Registro em"} {time} · {item.durationMs !== null ? `Duração: ${formatDuration(item.durationMs)}`
       : item.state === "running" || item.state === "waiting" ? "Sem duração final" : "Duração indisponível"}</p>
-    <p>{coverage === "reported" ? usageSummary(usage) : coverageNote[coverage]}</p>
+    <p>{coverage === "reported" ? [usageSummary(usage), cacheWrite].filter(Boolean).join(", ") : coverageNote[coverage]}</p>
     <div className="orchestration-actions">{source.kind === "execution"
-      ? <a href={`#/executions/${encodeURIComponent(source.executionId)}`} aria-label={`Abrir rodada de ${name}, ${dateTime(item.at)}`}>Abrir rodada</a>
-      : <a href={`#/chat/${encodeURIComponent(source.conversationId)}?coordination=${encodeURIComponent(source.coordinationId)}`} aria-label={`Abrir na conversa: ${name}, ${dateTime(item.at)}`}>Abrir na conversa</a>}</div>
+      ? <a href={`#/executions/${encodeURIComponent(source.executionId)}`} aria-label={`Abrir rodada de ${name}, ${when}`}>Abrir rodada</a>
+      : source.kind !== "none" && <a href={`#/chat/${encodeURIComponent(source.conversationId)}${source.kind === "coordination" ? `?coordination=${encodeURIComponent(source.coordinationId)}` : ""}`}
+        aria-label={`Abrir na conversa: ${name}, ${when}`}>Abrir na conversa</a>}</div>
   </li>;
 }

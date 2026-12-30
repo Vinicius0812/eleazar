@@ -1,4 +1,5 @@
 import type { AutomationRun, AutomationRunStatus } from "./automations.js";
+import type { BudgetCall } from "./consumption-budget.js";
 import type { AgentRunResult, ProviderName, TokenUsage } from "./contracts.js";
 import type { Conversation, ConversationMessage } from "./conversations.js";
 import type { CoordinationTurn } from "./coordination-types.js";
@@ -70,9 +71,17 @@ export function consumptionId(kind: "execution" | "planning" | "text" | "review"
 }
 
 /** Where the calls without a record of their own are written. Without a sink nothing is recorded. */
-export interface ConsumptionSink { record(records: readonly ConsumptionRecord[]): void }
-/** Figures that arrive after the call was closed. They only complete a record that has none. */
-export interface LateConsumptionStore { addConsumptionUsage(id: string, usage: TokenUsage): boolean }
+export interface ConsumptionSink {
+  record(records: readonly ConsumptionRecord[]): void;
+  /** Why a local budget refuses this call, or null. Asked right before sending. */
+  refusal?(call: BudgetCall): string | null;
+}
+export interface LateConsumptionStore {
+  /** Figures that arrive after the call was closed. They only complete a record that has none. */
+  addConsumptionUsage(id: string, usage: TokenUsage): boolean;
+  /** Why a local budget refuses this call, or null. Always null before the unified budgets are activated. */
+  budgetRefusal(call: BudgetCall): string | null;
+}
 
 const isCount = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 

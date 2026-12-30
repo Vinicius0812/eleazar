@@ -101,7 +101,7 @@ Limites:
 - Coordenações anteriores a esta versão aparecem sem consumo nos turnos de texto. Os planejamentos delas não aparecem, porque não eram registrados, e a consolidação não tem duração.
 - Um cancelamento costuma impedir o provedor de informar o consumo, mesmo que ele tenha ocorrido.
 - Excluir uma tarefa ou conversa remove as execuções dela do histórico. As escritas de uma conversa excluída continuam, porque pertencem às tarefas.
-- Mensagens do chat, chat em grupo, sugestões do editor e de commit não entram. O orçamento diário em Provedores continua considerando só as rodadas de tarefas.
+- Mensagens do chat, chat em grupo, sugestões do editor e de commit não entram. O orçamento diário em Provedores considera só as rodadas de tarefas. Isso muda, com aviso na tela, depois da [ativação das leituras unificadas](contrato-consumo.md#leituras-unificadas-e-orçamentos).
 - A lista mostra até 1.000 execuções por consulta, e os totais incluem todas. A consulta não se atualiza sozinha: mude um filtro ou use **Atualizar**.
 - Custos não são estimados. Pedidos, respostas, motivos de falha e diffs não fazem parte do histórico; os títulos de tarefas e subtarefas aparecem.
 

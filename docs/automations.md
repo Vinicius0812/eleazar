@@ -127,7 +127,7 @@ Informados pelo mantenedor, no Windows:
 
 ## Limites conhecidos
 
-- Só o Codex informa a cota da conta. Claude e Antigravity são pulados até que `allowUnverifiedQuota` seja ligado. O orçamento diário, quando existe, também precisa respeitar a reserva.
+- Só o Codex informa a cota da conta. Claude e Antigravity são pulados até que `allowUnverifiedQuota` seja ligado. O orçamento diário, quando existe, também precisa respeitar a reserva. Com os [orçamentos unificados](contrato-consumo.md#orçamentos) ativos, isso vale para todos os que alcançam a automação, e prevalece a regra mais restritiva.
 - No Claude, o Eleazar limita as ferramentas à leitura. No Codex e no Antigravity, a garantia é o modo restrito do próprio agente (`read-only` e `plan`), confirmado pela sessão.
 - O adaptador ACP recusa na hora qualquer permissão em turno restrito. O prazo de 5 minutos é uma segunda barreira, para adaptadores que encaminhem o pedido.
 - Não há exclusão de automações. O resultado aparece no histórico em até 15 segundos depois do fim da tarefa.

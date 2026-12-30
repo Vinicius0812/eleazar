@@ -6,6 +6,7 @@ import { providerState } from "./ProvidersPage.js";
 import { AgentGlyph } from "./AgentGlyph.js";
 import { taskStatusLabel } from "../services/labels.js";
 import { lastChatHash } from "../services/startup.js";
+import { budgetName } from "../../../../src/core/consumption-budget.js";
 import type { Conversation, ControlRoomClient, ControlRoomSnapshot, ProviderStatus } from "../services/contracts.js";
 import type { InboxItem } from "../services/inbox.js";
 
@@ -97,7 +98,7 @@ export function HomePage({ client, snapshot, inbox, providers, providersLoading,
         {providersError ? <p role="status">Consumo indisponível. {providersError}</p> : providers.length ? <ul className="home-usage-list">
           {providers.map(({ label, provider, usage }) => {
             const percent = usage.quota?.usedPercent ?? usage.usedPercent;
-            const source = usage.quota?.source === "budget" ? "do orçamento diário" : "do limite da conta";
+            const source = usage.quota?.source === "budget" ? usage.quota.budget ? `do ${budgetName(usage.quota.budget)}` : "do orçamento diário" :"do limite da conta";
             return <li key={provider}>
               <AgentGlyph provider={provider} size={20} />
               <div><strong>{label}</strong>

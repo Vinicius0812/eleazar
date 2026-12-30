@@ -107,6 +107,15 @@ describe("HTTP Control Room client", () => {
     await createHttpControlRoomClient("/api/control-room").getUsageHistory!({ period: "7d", projectId: "a/b", model: "x&y", group: "tokens:total", limit: 50 });
     expect(fetch.mock.calls[0]?.[0]).toBe("/api/control-room/usage-history?period=7d&projectId=a%2Fb&model=x%26y&group=tokens%3Atotal&limit=50");
   });
+  it("reads the consumption stage and saves only the budgets", async () => {
+    const fetch = vi.fn(async (..._input: unknown[]) => Response.json({}));
+    stubApi(fetch as unknown as typeof globalThis.fetch);
+    const api = createHttpControlRoomClient("/api/control-room");
+    await api.getConsumption!();
+    await api.saveBudgets!({ alerts: [70, 85], blockPercent: 90, rules: [] });
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual(["/api/control-room/consumption", "/api/control-room/consumption/budget"]);
+    expect(fetch.mock.calls[1]?.[1]).toMatchObject({ method: "POST", body: '{"budget":{"alerts":[70,85],"blockPercent":90,"rules":[]}}' });
+  });
   it("addresses the routing settings, ranking and ratings", async () => {
     const fetch = vi.fn(async (..._input: unknown[]) => Response.json({}));
     stubApi(fetch as unknown as typeof globalThis.fetch);

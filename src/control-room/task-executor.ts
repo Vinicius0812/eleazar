@@ -1,6 +1,7 @@
 import { consumptionId } from "../core/consumption.js";
 import { supportsAreaExecution, type AgentRunRequest, type AgentRunResult, type AgentUpdate, type EditPolicy, type ProviderConfig, type ProviderName, type RouteDecision } from "../core/contracts.js";
 import { conflict } from "../core/errors.js";
+import { blockedBudgetReason } from "../core/router.js";
 import { comparablePath } from "../core/paths.js";
 import { realpathSync } from "node:fs";
 import { prepareAreaTurn } from "./area-turn.js";
@@ -85,6 +86,8 @@ export interface UnattendedTurn {
   admit(provider: ProviderName, stage: "route" | "run"): Promise<string | null>;
   permissionTimeoutMs: number;
   permissionExpired(title: string): void;
+  /** The automation behind the turn, whose local budget also applies. */
+  automationId?: string;
   /** Smaller context, for this turn only. A provider that does not offer it is refused. */
   lean?: true;
 }
@@ -255,9 +258,10 @@ export class ControlRoomTaskExecutor {
           passedOver.push(entry.task);
           continue;
         }
-        if (this.runner.router.quotaExhausted?.(entry.provider)) {
+        const refusal = this.consumptionRefusal(entry.task, entry.provider);
+        if (refusal) {
           this.queue.delete(id);
-          entry.reject(conflict(this.quotaMessage(entry.provider)));
+          entry.reject(conflict(refusal));
           continue;
         }
         if (!this.service.store.admitDispatch(entry.task.id, entry.task.dispatchLease!)) {
@@ -296,8 +300,16 @@ export class ControlRoomTaskExecutor {
       this.service.store.hasActiveDispatchForDirectories(task.directoryIds, task.id);
   }
 
+  /** Local budgets of the whole scope of the task, and then the quota of the provider. Null when the turn may consume. */
+  private consumptionRefusal(task: Pick<ControlRoomTask, "id" | "projectId">, provider: ProviderName): string | null {
+    const automationId = this.unattended.get(task.id)?.automationId ?? null;
+    return this.service.store.budgetRefusal?.({ provider, projectId: task.projectId, automationId }) ??
+      (this.runner.router.quotaExhausted?.(provider) ? this.quotaMessage(provider) : null);
+  }
+
   private quotaMessage(provider: ProviderName): string {
-    return this.registry.label(provider) + ": cota esgotada. Aguarde a renovacao da cota ou revise o orcamento em Configuracoes.";
+    const budget = this.service.store.budgetRefusal?.({ provider, projectId: null });
+    return budget ? `${this.registry.label(provider)}: ${budget}` : this.registry.label(provider) + ": cota esgotada. Aguarde a renovacao da cota ou revise o orcamento em Configuracoes.";
   }
 
   async providerConfig(provider: ProviderName, directoryId: string): Promise<ProviderConfig> {
@@ -644,7 +656,8 @@ export class ControlRoomTaskExecutor {
     checkPolicy();
     this.assertCurrentSettings(task, provider, request);
     this.assertOpen();
-    if (this.runner.router.quotaExhausted?.(provider)) throw conflict(this.quotaMessage(provider));
+    const noQuota = this.consumptionRefusal(task, provider);
+    if (noQuota) throw conflict(noQuota);
     // Nobody is there to try again when the folder is free, so an unattended run waits for it in the queue.
     const queued = this.mustWait(task, provider, isolates) ||
       (unattended !== undefined && this.service.store.hasActiveDispatchForDirectories(task.directoryIds, task.id));
@@ -801,7 +814,8 @@ export class ControlRoomTaskExecutor {
       request.signal?.throwIfAborted();
       request.assertCurrentPolicy?.();
       this.assertCurrentSettings(task, selectedProvider, request);
-      if (this.runner.router.quotaExhausted?.(selectedProvider)) throw conflict(this.quotaMessage(selectedProvider));
+      const noQuota = this.consumptionRefusal(task, selectedProvider);
+      if (noQuota) throw conflict(noQuota);
       const outcome = await this.runner.run(request, selectedProvider);
       usage = outcome.result.usage;
       try { request.assertAreaScope?.(); } catch (error) { snapshot = null; throw error; }
@@ -968,5 +982,7 @@ function toDelegationCandidate(candidate: RouteDecision["candidates"][number]): 
 
 function routeReason(route: RouteDecision): string {
   const selected = route.candidates.find((candidate) => candidate.provider === route.selected);
-  return selected ? selected.reasons.join("; ") : "provedor selecionado pelo roteador";
+  // Automatico may pass over a provider without budget, but the decision always says so.
+  const blocked = route.candidates.filter(({ provider, reasons }) => provider !== route.selected && reasons.includes(blockedBudgetReason)).map(({ provider }) => provider);
+  return [selected ? selected.reasons.join("; ") : "provedor selecionado pelo roteador", ...(blocked.length ? [`fora por orcamento local bloqueado: ${blocked.join(", ")}`] : [])].join("; ");
 }

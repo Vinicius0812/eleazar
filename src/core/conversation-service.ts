@@ -212,6 +212,7 @@ export class ConversationService {
     if (this.isActive(conversationId)) throw failure("Aguarde a resposta anterior terminar.", 409);
     const choice = conversation.space === "code" && conversation.areaId === undefined
       ? this.deps.codeChoice?.(conversation.projectId, options.choice) ?? options.choice : undefined;
+    this.#assertBudget("claude", conversation.projectId);
     const previous = this.store.listConversationMessages(conversationId);
     const user = this.#message(conversationId, "user", mode, content, "done");
     if (images.length) {
@@ -354,6 +355,8 @@ export class ConversationService {
       }
     }
     this.#assertOpen();
+    // One blocked participant stops the whole round: a smaller group would not be what the operator sent.
+    if (mode !== "demo") for (const { provider } of participants) this.#assertBudget(provider.replace(/-(cli|api)$/, ""), conversation.projectId);
     const prompt = mode === "cli" ? groupContext(previous, text) : mode === "live" ? "" : text;
     const display = [text, ...participants.map(({ label, task }) => `${label}: ${task}`)].join("\n\n");
     const user = { ...this.#message(conversationId, "user", "general", display, "done"), contextRequiresReview: true,
@@ -467,6 +470,12 @@ export class ConversationService {
     for (const group of this.#groupActive.values()) for (const controller of group.values()) controller.abort();
     await Promise.allSettled([...this.#answers]);
     this.#pending.close();
+  }
+
+  /** Asked before the message is saved, so a refusal leaves the conversation as it was. */
+  #assertBudget(provider: string, projectId: string | null): void {
+    const refusal = this.store.budgetRefusal?.({ provider, projectId });
+    if (refusal) throw failure(refusal, 409);
   }
 
   #assertOpen(): void {

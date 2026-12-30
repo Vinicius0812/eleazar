@@ -105,11 +105,16 @@ export interface AutomationStore {
 
 export interface QuotaWindow { name: string; usedPercent: number; resetAt: string | null; durationMinutes: number | null }
 /** `windows` is null when the provider does not report its account, or the answer could not be fully understood. */
-export interface ProviderQuotaReading { windows: QuotaWindow[] | null; budgetUsedPercent: number | null }
+export interface ProviderQuotaReading {
+  windows: QuotaWindow[] | null;
+  budgetUsedPercent: number | null;
+  /** What `budgetUsedPercent` measures, when it is not the daily budget of the provider card. */
+  budgetName?: string;
+}
 
 /** Decides whether an unattended run may consume. Any doubt refuses, unless the operator allowed an unverified quota. */
-export function assessQuota(label: string, { windows, budgetUsedPercent }: ProviderQuotaReading, limits: AutomationLimits): { code: "quota" | "quota_unverified"; reason: string } | null {
-  const measured = [...(windows ?? []), ...(budgetUsedPercent === null ? [] : [{ name: "orçamento diário", usedPercent: budgetUsedPercent }])];
+export function assessQuota(label: string, { windows, budgetUsedPercent, budgetName = "orçamento diário" }: ProviderQuotaReading, limits: AutomationLimits): { code: "quota" | "quota_unverified"; reason: string } | null {
+  const measured = [...(windows ?? []), ...(budgetUsedPercent === null ? [] : [{ name: budgetName, usedPercent: budgetUsedPercent }])];
   const short = measured.filter(({ usedPercent }) => !(100 - usedPercent >= limits.minQuotaPercent));
   if (short.length) {
     return { code: "quota", reason: `${label}: reserva mínima de ${limits.minQuotaPercent}% atingida (${short.map(({ name, usedPercent }) =>

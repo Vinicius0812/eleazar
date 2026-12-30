@@ -75,6 +75,7 @@ import { TaskSidePanel } from "./components/TaskSidePanel.js";
 import { SkillsPage } from "./components/SkillsPage.js";
 import { SettingsNavigation, SettingsPage, settingsSection } from "./components/SettingsPage.js";
 import { GitPage } from "./components/GitPage.js";
+import { BudgetAlerts } from "./components/Budgets.js";
 import { OrchestrationPage } from "./components/OrchestrationPage.js";
 import { AutomationsPage } from "./components/AutomationsPage.js";
 import { HomePage } from "./components/HomePage.js";
@@ -949,6 +950,7 @@ export function App({ client }: { client: ControlRoomClient }) {
           </button>
         </header>
         {(setting.id !== "diagnostics" || !data) && <HostDiagnostics host={host} detailed={false} />}
+        <BudgetAlerts client={client} projects={projects} />
         {paletteOpen && <CommandPalette items={commandItems} onClose={() => setPaletteOpen(false)} />}
         {filesRoute ? <FileExplorerPage key={filesRoute.taskId} client={client} initial={filesRoute}
           task={tasks.find((task) => task.id === filesRoute.taskId)}

@@ -7,7 +7,8 @@ import type { ProviderName, ProviderPreferences, ProviderQuotaSignal } from "../
 import type { ControlRoomService } from "../core/control-room-service.js";
 import type { Orchestrator } from "../core/orchestrator.js";
 import type { ProviderRegistration } from "../core/provider-registry.js";
-import type { ProviderPreferencesPatch, ProviderQuotaStatus, ProviderStatus, ProviderUsageStatus } from "../core/control-room.js";
+import { budgetApplies, budgetName, emptyLocalUsage, tightestBudget, type BudgetCall, type BudgetStatus } from "../core/consumption-budget.js";
+import type { ProviderCredits, ProviderPreferencesPatch, ProviderQuotaStatus, ProviderStatus, ProviderUsageStatus } from "../core/control-room.js";
 import { quotaWarningPercent } from "../core/router.js";
 import { resolveCodexRuntime } from "../adapters/codex-runtime.js";
 import { availableUpdateCommand, nativeUpdateCommand, updateNativeCli } from "./provider-update.js";
@@ -22,6 +23,8 @@ interface CodexAccountUsage {
   todayTokens: number | null;
   /** Every window the account reported; null when one of them could not be understood. */
   windows?: QuotaWindow[] | null;
+  /** Null when the account did not report its extra credits, which is not the same as having none. */
+  credits?: ProviderCredits | null;
 }
 
 export interface CodexUsageReader { read(): Promise<CodexAccountUsage | null>; }
@@ -66,14 +69,24 @@ export class ProviderStatusService {
       item.executablePath ? { path: item.executablePath, version: item.version ?? null, source: item.executableSource ?? null } : null
     ).catch(() => []) ?? []] as const)));
     const observed = observedTokens(this.controlRoom);
+    const unified = this.controlRoom.store.localUsage?.() ?? null;
+    const budgets = this.activeBudgets();
     const fetchedAt = new Date().toISOString();
     this.#cached = await Promise.all(health.map(async (item) => {
       const { descriptor, adapter } = registry.get(item.provider)!;
       const seen = observed.get(item.provider) ?? { total: 0, today: 0 };
-      const base = item.provider === "codex" && codexAccount
-        ? codexUsage(codexAccount)
-        : observedUsage(seen.total, seen.today, item.available);
-      const usage = { ...base, quota: quotaFor(base.source === "codex_account" ? base.usedPercent : null, registry.preferences(item.provider).dailyTokenBudget ?? null, seen.today) };
+      const local = unified && (unified.get(item.provider) ?? emptyLocalUsage());
+      // Calls whose total nobody reported are not zero tokens.
+      const known = ({ tokens, calls }: { tokens: number | null; calls: number }) => tokens ?? (calls ? null : 0);
+      const account = item.provider === "codex" ? codexAccount : null;
+      const base = account ? codexUsage(account)
+        : local ? observedUsage(known(local.total), known(local.daily), item.available) : observedUsage(seen.total, seen.today, item.available);
+      const accountPercent = account ? account.usedPercent : null;
+      const own = budgets?.filter((budget) => budgetApplies(budget, { provider: item.provider, projectId: null }));
+      const usage: ProviderUsageStatus = {
+        ...base, ...(local ? { local, credits: account?.credits ?? null } : {}), ...(own ? { budgets: own } : {}),
+        quota: own ? unifiedQuota(accountPercent, own) : quotaFor(accountPercent, registry.preferences(item.provider).dailyTokenBudget ?? null, seen.today)
+      };
       const verification = adapter.lastVerification?.() ?? null;
       const executable = item.executablePath ? { path: item.executablePath, source: item.executableSource ?? "path" } : null;
       const updateCommand = await availableUpdateCommand({ ...item, executable, version: item.version ?? null });
@@ -115,18 +128,36 @@ export class ProviderStatusService {
   quotaSignal(provider: ProviderName): ProviderQuotaSignal | null {
     const recent = this.#cached && Date.now() - this.#cachedAt < 10 * 60_000 ? this.#cached.find((item) => item.provider === provider)?.usage : undefined;
     const account = recent?.source === "codex_account" ? recent.usedPercent : null;
+    const budgets = this.activeBudgets()?.filter((item) => budgetApplies(item, { provider, projectId: null }));
+    if (budgets) {
+      const quota = unifiedQuota(account, budgets);
+      return quota && { usedPercent: quota.usedPercent, source: quota.source, ...(budgets.some(({ state }) => state === "blocked") ? { blocked: true as const } : {}) };
+    }
     const budget = this.orchestrator.registry.preferences(provider).dailyTokenBudget ?? null;
     const today = observedTokens(this.controlRoom).get(provider)?.today ?? 0;
     const quota = quotaFor(account, budget, today);
     return quota && { usedPercent: quota.usedPercent, source: quota.source };
   }
 
+  /** Null while the unified budgets are not active. */
+  private activeBudgets(): BudgetStatus[] | null {
+    const view = this.controlRoom.store.consumptionView?.();
+    return view?.stage === "budget" ? view.budgets : null;
+  }
+
   /**
    * Fresh reading for a run nobody is watching, never from the cache. Only Codex reports its account; for the others
-   * `windows` is null, and the operator's daily budget is not a replacement for it.
+   * `windows` is null, and a local budget is not a replacement for it. With the unified budgets, the one closest to its
+   * limit counts, among those that apply to the project and the automation.
    */
-  async quotaReading(provider: ProviderName): Promise<ProviderQuotaReading> {
+  async quotaReading(provider: ProviderName, scope: Omit<BudgetCall, "provider"> = { projectId: null }): Promise<ProviderQuotaReading> {
     const account = provider === "codex" ? await this.codexUsage.read().catch(() => null) : null;
+    const budgets = this.activeBudgets();
+    if (budgets) {
+      const worst = tightestBudget(budgets.filter((item) => budgetApplies(item, { ...scope, provider })));
+      // Not rounded: the reserve of the automation must not be passed by a fraction.
+      return { windows: account?.windows?.length ? account.windows : null, budgetUsedPercent: worst && worst.used * 100 / worst.limit, ...(worst ? { budgetName: budgetName(worst) } : {}) };
+    }
     const budget = this.orchestrator.registry.preferences(provider).dailyTokenBudget ?? null;
     const today = observedTokens(this.controlRoom).get(provider)?.today ?? 0;
     return { windows: account?.windows?.length ? account.windows : null, budgetUsedPercent: quotaFor(null, budget, today)?.usedPercent ?? null };
@@ -247,10 +278,21 @@ export function quotaFor(accountPercent: number | null, dailyTokenBudget: number
     state: usedPercent >= 100 ? "exhausted" : usedPercent >= quotaWarningPercent ? "low" : "ok" };
 }
 
+/** The tighter of the account's limit and the local budgets that apply to every call of the provider. */
+export function unifiedQuota(accountPercent: number | null, budgets: readonly BudgetStatus[]): ProviderQuotaStatus | null {
+  const budget = tightestBudget(budgets);
+  const useAccount = !budget || (accountPercent !== null && accountPercent >= budget.percent);
+  const usedPercent = useAccount ? accountPercent : budget.percent;
+  if (usedPercent === null) return null;
+  const card = budgets.find(({ source }) => source === "card");
+  return { usedPercent, source: useAccount ? "account" : "budget", dailyTokenBudget: card?.limit ?? null, todayTokens: card?.used ?? null, ...(useAccount ? {} : { budget }),
+    state: budgets.some(({ state }) => state === "blocked") || usedPercent >= 100 ? "exhausted" : usedPercent >= quotaWarningPercent ? "low" : "ok" };
+}
+
 function codexUsage(account: CodexAccountUsage): Omit<ProviderUsageStatus, "quota"> {
   return { source: "codex_account", usedPercent: account.usedPercent, resetAt: account.resetAt, windowDurationMins: account.windowDurationMins, totalTokens: null, lifetimeTokens: account.lifetimeTokens, todayTokens: account.todayTokens };
 }
-function observedUsage(total: number, today: number, available: boolean): Omit<ProviderUsageStatus, "quota"> {
+function observedUsage(total: number | null, today: number | null, available: boolean): Omit<ProviderUsageStatus, "quota"> {
   return { source: available ? "eleazar_executions" : "unavailable", usedPercent: null, resetAt: null, windowDurationMins: null, totalTokens: available ? total : null, lifetimeTokens: null, todayTokens: available ? today : null };
 }
 
@@ -341,8 +383,16 @@ function parseCodexUsage(limitsResult: unknown, usageResult: unknown): CodexAcco
   return {
     usedPercent: numberValue(primary.usedPercent), resetAt: unixDate(primary.resetsAt), windowDurationMins: numberValue(primary.windowDurationMins),
     lifetimeTokens: numberValue(summary?.lifetimeTokens), todayTokens: numberValue(todayBucket?.tokens),
-    windows: codexQuotaWindows(limitsResult)
+    windows: codexQuotaWindows(limitsResult), credits: codexCredits(rateLimits?.credits)
   };
+}
+
+/** Extra credits as the account described them. An answer that cannot be understood is unknown, never "no credits". */
+export function codexCredits(value: unknown): ProviderCredits | null {
+  const credits = objectValue(value);
+  if (typeof credits?.hasCredits !== "boolean" || typeof credits.unlimited !== "boolean") return null;
+  const { balance } = credits;
+  return { hasCredits: credits.hasCredits, unlimited: credits.unlimited, balance: typeof balance === "string" && /^\d{1,15}(\.\d{1,10})?$/.test(balance) ? balance : null };
 }
 
 /** Short and long windows of every limit of the account. One unreadable window makes the whole reading unreliable. */

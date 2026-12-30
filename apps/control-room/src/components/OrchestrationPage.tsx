@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
+import { Budgets } from "./Budgets.js";
 import { resultLabel, runLabel, statusLabel } from "./Coordination.js";
 import { decisionLabel, participantLabel, statusLabel as reviewStatusLabel, verdictLabel } from "./CoordinationReview.js";
 import { PermissionCard } from "./ExecutionSession.js";
@@ -17,13 +18,13 @@ const idleMs = 15_000;
 const pageSize = 20;
 const maxItems = 100;
 
-type OrchestrationView = "usage" | "routing";
+type OrchestrationView = "usage" | "budgets" | "routing";
 interface OrchestrationLocation { projectId: string; areaId: string; /** Absent for the coordinations. */ view?: OrchestrationView }
 export function orchestrationRoute(hash: string): OrchestrationLocation {
   const query = new URLSearchParams(hash.split("?")[1]);
   const projectId = query.get("project") ?? "";
   const view = query.get("view");
-  return { projectId, areaId: projectId ? query.get("area") ?? "" : "", ...(view === "usage" || view === "routing" ? { view } : {}) };
+  return { projectId, areaId: projectId ? query.get("area") ?? "" : "", ...(view === "usage" || view === "budgets" || view === "routing" ? { view } : {}) };
 }
 export function orchestrationHash(projectId = "", areaId = "", view?: OrchestrationView) {
   const query = new URLSearchParams({ ...(projectId ? { project: projectId } : {}), ...(areaId ? { area: areaId } : {}), ...(view ? { view } : {}) }).toString();
@@ -44,8 +45,11 @@ export function OrchestrationPage({ client, projects, revision, location = orche
     <nav className="orchestration-views" aria-label="Visões da orquestração">
       <a href={orchestrationHash(projectId, areaId)} aria-current={view ? undefined : "page"}>Coordenações</a>
       <a href={orchestrationHash(projectId, areaId, "usage")} aria-current={view === "usage" ? "page" : undefined}>Execuções e consumo</a>
+      <a href={orchestrationHash(projectId, areaId, "budgets")} aria-current={view === "budgets" ? "page" : undefined}>Orçamentos</a>
       <a href={orchestrationHash(projectId, areaId, "routing")} aria-current={view === "routing" ? "page" : undefined}>Inteligência de roteamento</a>
     </nav>
+    {/* A budget has its own scope, so the filters of the page would only suggest a narrower list. */}
+    {view === "budgets" ? <Budgets client={client} projects={projects} revision={revision} /> : <>
     <div className="orchestration-filters">
       <label>Projeto<Select aria-label="Projeto da orquestração" value={projectId} searchable={projects.length > 8}
         options={[{ value: "", label: "Todos os projetos" }, ...projects.map(({ id, name }) => ({ value: id, label: name }))]}
@@ -61,6 +65,7 @@ export function OrchestrationPage({ client, projects, revision, location = orche
       : !client.listCoordinationIndex ? <p role="status">O painel de orquestração não está disponível neste servidor.</p>
       // The key drops everything read under another filter.
       : <Coordinations key={JSON.stringify([projectId, areaId])} client={client} projects={projects} projectId={projectId} areaId={areaId} revision={revision} />}
+    </>}
   </div>;
 }
 

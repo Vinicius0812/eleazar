@@ -691,9 +691,9 @@ Os lotes 8.5.1 a 8.5.6 estão implementados e passaram na [validação de 29/12/
 
 **Migração 5 do banco:** acrescenta às automações a opção de contexto reduzido, desligada nas existentes. Ela roda na primeira abertura e não tem caminho de volta: um Eleazar anterior não deve usar o banco migrado. Faça o [backup](INSTALACAO.md#backup-antes-de-atualizar) antes.
 
-## Etapa 9. Gestão de orçamento e consumo (entrada 9.0 concluída, 9.1 implementada com validação automatizada concluída, 9.2 validada em cópia isolada, sem importação em produção)
+## Etapa 9. Gestão de orçamento e consumo (entrada 9.0 concluída, 9.1 implementada com validação automatizada concluída, 9.2 validada em cópia isolada, sem importação em produção, 9.3.1 a 9.3.5 implementadas com validação pendente)
 
-Já existem o orçamento diário por provedor, a cota da conta do Codex, a reserva das automações e o consumo por execução. O orçamento diário considera só as rodadas de tarefas.
+Antes desta etapa, já existiam o orçamento diário por provedor, a cota da conta do Codex, a reserva das automações e o consumo por execução. O orçamento diário considera só as rodadas de tarefas, até a ativação das leituras unificadas da 9.3.
 
 ### Entrada 9.0. Diagnóstico e contrato (concluída)
 
@@ -730,4 +730,15 @@ Passos 4 e 5 do [plano de migração](contrato-consumo.md#plano-de-migração-se
 - **Benchmark sintético,** informado pelo mantenedor: 12.500 chamadas, com os [tempos no contrato](contrato-consumo.md#benchmark-sintético). Ele não indica ganho geral de desempenho.
 - **Pendente:** a migração em produção, que não foi executada e depende do operador.
 
-A troca das leituras é a próxima etapa. Orçamentos, alertas e bloqueios ficam por último.
+### Entrada 9.3. Leituras unificadas e orçamentos (9.3.1 a 9.3.5 implementadas, validação pendente)
+
+Passo 6 do [plano de migração](contrato-consumo.md#plano-de-migração-sem-perda). Tudo fica desligado por padrão. Veja as [regras](contrato-consumo.md#leituras-unificadas-e-orçamentos).
+
+- **9.3.1, diagnóstico:** inventário das leituras em `consumption inspect` e comparação das fontes em `consumption compare`.
+- **9.3.2, histórico:** Execuções e consumo passa a ler `consumption_records`, com chat, grupos, sugestões, CLI e cache gravado, e os mesmos filtros.
+- **9.3.3, cartões:** consumo local unificado, cota da conta e créditos aparecem separados.
+- **9.3.4, orçamentos:** limites global, por provedor, projeto e automação, com alertas, bloqueio antes do envio e aviso de que o chat está incluído.
+- **9.3.5, verificação:** a validação em cópia e o benchmark cobrem as novas leituras, o orçamento e a volta ao legado. Há testes novos do núcleo, da API e da interface.
+- **Segurança:** a ativação é feita só no terminal, um passo por vez, e exige a importação conciliada. A volta não apaga dados.
+- **Validação,** informada pelo mantenedor: `check:all` aprovado, com 813 testes do núcleo, 375 da interface e os builds. A cópia isolada da amostra real da 9.2 passou nas 23 verificações. Veja os [resultados e o benchmark](contrato-consumo.md#benchmark-sintético).
+- **Pendente:** a 9.3.6, a importação e a ativação em produção.

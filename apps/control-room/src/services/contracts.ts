@@ -4,6 +4,7 @@
  * deliberately looser (older hosts, offline fixtures, open lists of provider ids and kinds) or exist only in the
  * interface; contracts.compat.test.ts checks that what the core sends still fits them.
  */
+import type { BudgetSettings, ConsumptionView } from "../../../../src/core/consumption-budget.js";
 import type { EditPolicy, ProviderInstallation, ProviderPreferences, TokenUsage } from "../../../../src/core/contracts.js";
 import type {
   AgentProfile, EditSuggestion, ExecutionEvent, ExecutionFileChange, ExecutionLimits, ExecutionLog as LogEntry, ExecutionStatus, LocalProject as Project, ProjectGitHistory,
@@ -88,7 +89,7 @@ export type { CommitFileGroup } from "../../../../src/core/control-room.js";
 export type ExecutionHistoryPage = import("../../../../src/core/control-room.js").ExecutionHistoryPage;
 export type DirectPublishingDirectory = import("../../../../src/core/control-room.js").DirectPublishingDirectory;
 export interface Approval { id: string; taskId: string; title: string; description: string; action: string; }
-export interface ProviderUsageStatus { source: ProviderUsageSource; usedPercent: number | null; resetAt: string | null; windowDurationMins: number | null; totalTokens: number | null; lifetimeTokens: number | null; todayTokens: number | null; quota?: ProviderQuotaStatus | null; }
+export interface ProviderUsageStatus { source: ProviderUsageSource; usedPercent: number | null; resetAt: string | null; windowDurationMins: number | null; totalTokens: number | null; lifetimeTokens: number | null; todayTokens: number | null; quota?: ProviderQuotaStatus | null; local?: import("../../../../src/core/consumption-budget.js").ProviderLocalUsage; budgets?: import("../../../../src/core/consumption-budget.js").BudgetStatus[]; credits?: import("../../../../src/core/control-room.js").ProviderCredits | null; }
 /** Result of opening and closing one session of the provider, without a prompt. */
 export interface ProviderVerification { connected: boolean; authenticated: boolean | null; detail: string; models: Array<{ id: string; name: string }>; defaultModel: string | null; checkedAt: string; }
 export type ProviderLoginState = "idle" | "waiting" | "cancelling" | "checking" | "confirmed" | "unconfirmed" | "cancelled" | "expired" | "failed";
@@ -169,6 +170,7 @@ export type {
 export type {
   MemoryKind, MemoryRef, MemoryStatus, MemorySuggestionResult, ProjectMemoryView, SaveMemoryInput, UsedMemory
 } from "../../../../src/core/project-memory-types.js";
+export type { BudgetPeriod, BudgetRule, BudgetScope, BudgetSettings, BudgetStatus, ConsumptionView, ProviderLocalUsage } from "../../../../src/core/consumption-budget.js";
 export type { TokenField, UsageGroup, UsageHistory, UsageHistoryFilter, UsageItem, UsagePeriod, UsageRole, UsageState } from "../../../../src/core/usage-history-types.js";
 export type {
   ExecutionFeedback, FeedbackRating, RoutingCriterion, RoutingDecision, RoutingIndicator, RoutingParticipant, RoutingRecord, RoutingSettings, RoutingSettingsView, RoutingStrategy
@@ -218,6 +220,9 @@ export interface ControlRoomClient {
   listCoordinationIndex?(filter: import("../../../../src/core/coordination-types.js").CoordinationIndexFilter): Promise<import("../../../../src/core/coordination-types.js").CoordinationIndex>;
   /** Executions of tasks and coordinations with their reported usage: totals and the items behind one of them. */
   getUsageHistory?(filter: import("../../../../src/core/usage-history-types.js").UsageHistoryFilter): Promise<import("../../../../src/core/usage-history-types.js").UsageHistory>;
+  /** Stage of the consumption readings, the local budgets and their current state. The stage only changes in the terminal. */
+  getConsumption?(): Promise<ConsumptionView>;
+  saveBudgets?(budget: BudgetSettings): Promise<ConsumptionView>;
   /** Scheduled read-only analyses. Created disabled; an edit is refused when `revision` is no longer the current one. */
   listAutomations?(): Promise<import("../../../../src/core/automations.js").AutomationView[]>;
   createAutomation?(input: import("../../../../src/core/automations.js").AutomationDefinition): Promise<import("../../../../src/core/automations.js").AutomationView>;

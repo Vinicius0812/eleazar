@@ -31,6 +31,7 @@ import type { ProviderPreferences, TokenUsage } from "../core/contracts.js";
 import {
   automationConsumption, consumptionId, coordinationRunConsumption, executionConsumption, messageConsumption, planningConsumption, type ConsumptionLinks, type LateConsumptionStore
 } from "../core/consumption.js";
+import type { BudgetCall, BudgetSettings, ConsumptionReadingStore, ConsumptionView, ProviderLocalUsage } from "../core/consumption-budget.js";
 import { comparablePath } from "../core/paths.js";
 import type { PurposeDefaults } from "../core/purpose-defaults.js";
 import { parseAutonomy, type AutonomyPolicy } from "../core/autonomy.js";
@@ -42,8 +43,9 @@ import type { Conversation, ConversationEvent, ConversationEventKind, Conversati
 import type { ConversationImage, ImageMime } from "../core/conversation-attachments.js";
 import type { Coordination, CoordinationIndexRow, CoordinationRun, CoordinationStatus, CoordinationStore, IndexedCoordinationRun } from "../core/coordination.js";
 import type { ExecutionFeedback, RoutingDecision, RoutingDecisionFilter, RoutingEvidence, RoutingSettings, RoutingStore } from "../core/routing-intelligence-types.js";
-import type { UsageExecutionRow, UsagePlanningRow, UsageRunRow, UsageScope } from "../core/usage-history-types.js";
+import type { UnifiedUsage, UsageExecutionRow, UsagePlanningRow, UsageRunRow, UsageScope } from "../core/usage-history-types.js";
 import { scopesOverlap, type WriteScope } from "../core/write-scope.js";
+import { readUnifiedUsage } from "./consumption-readings.js";
 import { SqliteAutomationStore } from "./sqlite-automation-store.js";
 import { SqliteConsumptionStore } from "./sqlite-consumption-store.js";
 import { assertSupportedSchema, automationLeanContext, automationTables, consumptionRecords, executionPreferences, lookupIndexes, migrateSchema, type Migration } from "./control-room-migrations.js";
@@ -65,11 +67,11 @@ export function readProviderPreferences(databasePath: string): Map<string, Provi
 }
 
 /** SQLite persistence for the local Control Room. Database paths normally live under .eleazar/. */
-export class SqliteControlRoomStore implements ControlRoomStore, ConversationStore, CoordinationStore, LateConsumptionStore {
+export class SqliteControlRoomStore implements ControlRoomStore, ConversationStore, CoordinationStore, LateConsumptionStore, ConsumptionReadingStore {
   readonly #db: Database.Database;
   #closed = false;
   readonly automations: SqliteAutomationStore;
-  /** Written together with each result. The usage history, the routing and the budget do not read it yet. */
+  /** Written together with each result. The history, the cards and the budgets only read it in the stage the operator activated. */
   readonly consumption: SqliteConsumptionStore;
 
   constructor(databasePath: string) {
@@ -108,6 +110,10 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
   isAutomationTask(taskId: string): boolean { return this.automations.ownsTask(taskId); }
 
   addConsumptionUsage(id: string, usage: TokenUsage): boolean { return this.consumption.addUsage(id, usage); }
+  budgetRefusal(call: BudgetCall): string | null { return this.consumption.refusal(call); }
+  consumptionView(now?: Date): ConsumptionView { return this.consumption.view(now); }
+  saveBudgetSettings(settings: BudgetSettings): void { this.consumption.saveBudgetSettings(settings); }
+  localUsage(now?: Date): Map<string, ProviderLocalUsage> | null { return this.consumption.localUsage(now); }
 
   /** Reads the attempt as it is now. Called inside the transaction that changed it. */
   #recordExecution(executionId: string): void {
@@ -1300,6 +1306,9 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
       run: row.run_json === null ? null : JSON.parse(row.run_json) as IndexedCoordinationRun, runs: row.runs }));
   }
 
+  readUnifiedUsage(scope: UsageScope): UnifiedUsage | null {
+    return this.consumption.settings().stage === "legacy" ? null : readUnifiedUsage(this.#db, this.consumption, scope);
+  }
   listUsageExecutions(scope: UsageScope): UsageExecutionRow[] {
     const rows = this.#db.prepare(`${usageExecutionSql}
       WHERE (@projectId IS NULL OR t.project_id = @projectId) AND (@areaId IS NULL OR t.area_id = @areaId)
@@ -1344,7 +1353,8 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
     });
   }
   tokensFinishedSince(since: string): Map<string, number> {
-    const rows = this.#db.prepare(`SELECT provider, SUM(json_extract(usage_json, '$.total')) AS total FROM executions
+    const rows = this.#db.prepare(this.consumption.settings().stage === "budget" ? `SELECT provider, SUM(total_tokens) AS total FROM consumption_records
+      WHERE COALESCE(finished_at, at) >= ? AND provider IS NOT NULL AND total_tokens IS NOT NULL GROUP BY provider` : `SELECT provider, SUM(json_extract(usage_json, '$.total')) AS total FROM executions
       WHERE finished_at >= ? AND provider IS NOT NULL AND json_valid(usage_json) GROUP BY provider`).all(since) as Row[];
     return new Map(rows.map((row) => [stringValue(row, "provider"), Number(row.total ?? 0)]));
   }

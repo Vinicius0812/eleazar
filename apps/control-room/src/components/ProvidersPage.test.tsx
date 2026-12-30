@@ -124,6 +124,30 @@ describe("ProvidersPage", () => {
     expect(onChange).toHaveBeenLastCalledWith("codex", { dailyTokenBudget: null });
   });
 
+  it("separates local consumption, account quota and credits in the unified reading", () => {
+    const none = { tokens: null, calls: 0, withoutTotal: 0, apiTokens: null };
+    const local = { daily: { tokens: 900, calls: 3, withoutTotal: 1, apiTokens: 100 }, weekly: { tokens: null, calls: 2, withoutTotal: 2, apiTokens: null }, monthly: none, total: none };
+    const budget = { scope: "provider" as const, target: "codex", period: "weekly" as const, limit: 1_000, source: "rule" as const, used: 900, withoutTotal: 0, percent: 90, state: "blocked" as const,
+      since: "2026-12-28T03:00:00.000Z", renewsAt: "2027-01-04T03:00:00.000Z" };
+    const base = status("codex").usage;
+    const { card } = show([
+      status("codex", { usage: { ...base, source: "codex_account", usedPercent: 35, local, budgets: [budget], credits: { hasCredits: true, unlimited: false, balance: "12.50" },
+        quota: { usedPercent: 90, source: "budget", dailyTokenBudget: null, todayTokens: null, state: "exhausted", budget } } }),
+      status("claude", { usage: { ...base, local, credits: null } }), status("antigravity")]);
+    const codex = card("CODEX").getByRole("region", { name: "Uso e cota do CODEX" });
+    expect(codex).toHaveTextContent("90% do orçamento semanal do provedor (900 de 1.000 tokens)");
+    expect(codex).toHaveTextContent("Hoje: 900 tokens · mínimo, 1 sem total · 100 por chave de API");
+    expect(codex).toHaveTextContent("Nesta semana: tokens não informados");
+    expect(codex).toHaveTextContent("Neste mês: nenhuma chamada");
+    expect(codex).toHaveTextContent("Cota da conta35% usada");
+    expect(codex).toHaveTextContent("Saldo informado pela conta: 12.50. O Eleazar não os usa como orçamento.");
+    expect(codex).toHaveTextContent("Este orçamento inclui o chat");
+    const claude = card("CLAUDE").getByRole("region", { name: "Uso e cota do CLAUDE" });
+    expect(claude).toHaveTextContent("Cota da contaNão informada pelo provedor.");
+    expect(claude).toHaveTextContent("Créditos extrasNão informados.");
+    expect(card("ANTIGRAVITY").queryByText("Créditos extras")).toBeNull();
+  });
+
   it("shows state and login on the card and keeps model, executable, Automático and budget in Ajustes", () => {
     const { card } = show([status("codex", { authenticated: false })]);
     const view = card("CODEX");

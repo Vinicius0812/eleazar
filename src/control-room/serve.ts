@@ -67,7 +67,7 @@ const conversations = createConversationService(store, service, orchestrator.reg
   groupAcp);
 // It starts only after the port is open, and asks `host` before each step.
 const automations = new AutomationService({ store: store.automations, service, executor,
-  quota: (provider) => providers.quotaReading(provider), blocked: (): boolean => host.inMaintenance });
+  quota: (provider, scope) => providers.quotaReading(provider, scope), blocked: (): boolean => host.inMaintenance });
 const automaticBackupHours = Number(process.env.ELEAZAR_CONTROL_ROOM_BACKUP_HOURS ?? "0");
 if (!Number.isInteger(automaticBackupHours) || automaticBackupHours < 0 || automaticBackupHours > 168) {
   throw new Error("ELEAZAR_CONTROL_ROOM_BACKUP_HOURS deve ser um número inteiro entre 0 e 168.");

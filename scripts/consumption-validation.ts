@@ -13,6 +13,7 @@ import { importConsumptionHistory, planSnapshot, readConsumptionDatabase, reconc
 import { currentSchemaVersion, schemaVersion } from "../src/persistence/control-room-migrations.js";
 import { SqliteConsumptionStore } from "../src/persistence/sqlite-consumption-store.js";
 import { SqliteControlRoomStore } from "../src/persistence/sqlite-control-room-store.js";
+import { activationRefused, validateReadings } from "./consumption-reading-validation.js";
 
 const databaseName = "control-room.sqlite";
 
@@ -84,6 +85,9 @@ export async function validateConsumption({ source, output, keepCopy = false }: 
 
     const snapshot = await timed("read", () => readConsumptionDatabase(copy));
     const plan = await timed("dryRun", () => planSnapshot(snapshot));
+    // Tried on purpose while there is something to import; a source already active or up to date has nothing to refuse.
+    const refusable = snapshot.stage === "legacy" && plan.changes.length > 0;
+    const activationWaited = !refusable || activationRefused(copy, "history", "not_reconciled", builtInProviderIds);
     const afterDryRun = open(copy, (db) => tableDigests(db));
 
     // The first import is stopped after one batch on purpose; the second one has to finish it.
@@ -96,6 +100,9 @@ export async function validateConsumption({ source, output, keepCopy = false }: 
     const repeated = await timed("importRepeated", () => importConsumptionHistory(copy, { backup: noBackup, batchSize }));
     const reconciliation = await timed("reconcile", () => reconcileSnapshot(readConsumptionDatabase(copy), builtInProviderIds));
     const final = open(copy, (db) => ({ integrity: integrityOf(db), tables: tableDigests(db) }));
+    // The settings of the stage are the only thing these steps may change, and only in this copy.
+    const readings = reconciliation.ok ? await validateReadings(copy, builtInProviderIds, timed) : null;
+    const afterReadings = open(copy, (db) => ({ integrity: integrityOf(db), tables: tableDigests(db) }));
 
     const checks = {
       sourceUnchanged: same(before, await timed("checkSource", () => sourceDigest(live))),
@@ -109,7 +116,10 @@ export async function validateConsumption({ source, output, keepCopy = false }: 
       originTablesPreserved: changedTables(migrated.tables, final.tables).every((name) => name === "consumption_records"),
       previousRecordsPreserved: preserved(migrated.records, imported.records),
       integrity: final.integrity.ok && final.integrity.foreignKeys <= initial.integrity.foreignKeys,
-      reconciled: reconciliation.ok
+      reconciled: reconciliation.ok,
+      activationWaitedForImport: activationWaited,
+      ...readings?.checks,
+      readingsPreservedTables: afterReadings.integrity.ok && changedTables(final.tables, afterReadings.tables).every((name) => name === "consumption_settings")
     };
     const rows = (tables: Digests) => [...tables.values()].reduce((sum, table) => sum + table.rows, 0);
     return {
@@ -119,7 +129,8 @@ export async function validateConsumption({ source, output, keepCopy = false }: 
         foreignKeyIssues: initial.integrity.foreignKeys, executions: snapshot.sources.executions, automationRuns: snapshot.sources.automationRuns, answers: snapshot.sources.answers,
         plannings: snapshot.sources.plannings, coordinationRuns: snapshot.sources.coordinationRuns, historyCalls: snapshot.history.length, mirrors: snapshot.mirrors,
         unreadableUsage: snapshot.unreadableUsage, registryBefore: migrated.records.length, registryAfter: imported.records.length, dryRunInsert: plan.insert, dryRunComplete: plan.complete,
-        conflicts: plan.conflicts.size, batchSize, insertedBeforeInterruption: first.inserted, insertedAfterResume: second.inserted, repeatedChanges: repeated.inserted + repeated.completed
+        conflicts: plan.conflicts.size, batchSize, insertedBeforeInterruption: first.inserted, insertedAfterResume: second.inserted, repeatedChanges: repeated.inserted + repeated.completed,
+        ...readings?.metrics
       }
     };
   } finally {

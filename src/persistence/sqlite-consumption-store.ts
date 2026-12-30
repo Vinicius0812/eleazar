@@ -5,6 +5,10 @@ import type Database from "better-sqlite3";
 import {
   consumptionTokens, hasTokens, mergeConsumption, type ConsumptionLinks, type ConsumptionRecord, type ConsumptionSink, type ConsumptionTokenField
 } from "../core/consumption.js";
+import {
+  budgetPeriodBounds, budgetPeriods, budgetRefusal, consumptionStages, defaultConsumptionSettings, evaluateBudgets, localUsageByProvider, parseBudgetSettings, type BudgetCall,
+  type BudgetPeriod, type BudgetSettings, type BudgetStatus, type BudgetUsageRow, type ConsumptionSettings, type ConsumptionView, type ProviderLocalUsage
+} from "../core/consumption-budget.js";
 import { importedConsumption } from "../core/consumption-history.js";
 import type { TokenUsage } from "../core/contracts.js";
 import { nullableString, stringValue, type Row } from "./control-room-rows.js";
@@ -113,6 +117,74 @@ export class SqliteConsumptionStore implements ConsumptionSink {
     ];
     return (this.#db.prepare(`SELECT * FROM consumption_records ${conditions.length ? `WHERE ${conditions.join(" AND ")}` : ""} ORDER BY at, id`)
       .all({ ...filter }) as Row[]).map(fromRow);
+  }
+
+  /**
+   * What the operator activated. Without the table everything is legacy. Settings that cannot be read are an error: a
+   * budget must not stop applying in silence.
+   */
+  settings(): ConsumptionSettings {
+    if (!this.#db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'consumption_settings'").get()) return defaultConsumptionSettings();
+    const row = this.#db.prepare("SELECT settings_json FROM consumption_settings WHERE id = 1").get() as { settings_json: string } | undefined;
+    if (!row) return defaultConsumptionSettings();
+    try {
+      const { stage, changedAt, budget } = JSON.parse(row.settings_json) as ConsumptionSettings;
+      if (!consumptionStages.includes(stage)) throw new Error("stage");
+      return { stage, changedAt: typeof changedAt === "string" ? changedAt : null, budget: parseBudgetSettings(budget) };
+    } catch { throw new Error("A configuração de consumo está ilegível. Feche o Eleazar e execute: eleazar consumption deactivate"); }
+  }
+
+  /** The table is only created here, by an explicit choice: a database that never used it stays as it was. */
+  saveSettings(settings: ConsumptionSettings): void {
+    this.#db.transaction(() => {
+      this.#db.exec("CREATE TABLE IF NOT EXISTS consumption_settings (id INTEGER PRIMARY KEY CHECK (id = 1), settings_json TEXT NOT NULL)");
+      this.#db.prepare("INSERT INTO consumption_settings (id, settings_json) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET settings_json = excluded.settings_json").run(JSON.stringify(settings));
+    }).immediate();
+  }
+  saveBudgetSettings(budget: BudgetSettings): void {
+    this.#db.transaction(() => this.saveSettings({ ...this.settings(), budget: parseBudgetSettings(budget) })).immediate();
+  }
+
+  /** A call counts when it ended, like the original budget; one without an end counts when it was made. */
+  usageRows(now: Date, currentOnly = false): BudgetUsageRow[] {
+    const since = Object.fromEntries(budgetPeriods.map((period) => [period, budgetPeriodBounds(period, now).since])) as Record<BudgetPeriod, string>;
+    const periods = [...budgetPeriods.map((period) => ({ name: period, inside: `day >= @${period}` })), { name: "total" as const, inside: "1" }];
+    const rows = this.#db.prepare(`SELECT provider, project_id, automation_id, channel = 'api' AS api, ${periods.map(({ name, inside }) =>
+      `SUM(CASE WHEN ${inside} THEN total_tokens END) AS ${name}_tokens,
+        SUM(CASE WHEN ${inside} AND coverage <> 'not_started' THEN 1 ELSE 0 END) AS ${name}_calls,
+        SUM(CASE WHEN ${inside} AND coverage <> 'not_started' AND total_tokens IS NULL THEN 1 ELSE 0 END) AS ${name}_unknown`).join(", ")}
+      FROM (SELECT provider, project_id, automation_id, channel, coverage, total_tokens, COALESCE(finished_at, at) AS day FROM consumption_records)
+      ${currentOnly ? "WHERE day >= MIN(@weekly, @monthly)" : ""} GROUP BY provider, project_id, automation_id, api`).all(since) as Row[];
+    return rows.map((row) => ({
+      provider: nullableString(row, "provider"), projectId: nullableString(row, "project_id"), automationId: nullableString(row, "automation_id"), api: row.api === 1,
+      figures: Object.fromEntries(periods.map(({ name }) => [name, {
+        tokens: row[`${name}_tokens`] === null ? null : Number(row[`${name}_tokens`]), calls: Number(row[`${name}_calls`]), withoutTotal: Number(row[`${name}_unknown`])
+      }])) as BudgetUsageRow["figures"]
+    }));
+  }
+
+  /** Current state of every budget, whatever the stage. */
+  budgetStatuses(now = new Date(), { budget } = this.settings()): BudgetStatus[] {
+    // The daily budget of the provider card keeps its place and its value.
+    const cards = (this.#db.prepare("SELECT provider_id, daily_token_budget FROM provider_settings WHERE daily_token_budget > 0 ORDER BY provider_id").all() as Row[])
+      .map((row) => ({ provider: stringValue(row, "provider_id"), limit: Number(row.daily_token_budget) }));
+    return budget.rules.length || cards.length ? evaluateBudgets(budget, cards, this.usageRows(now, true), now) : [];
+  }
+
+  view(now = new Date()): ConsumptionView {
+    const settings = this.settings();
+    return { ...settings, budgets: settings.stage === "legacy" ? [] : this.budgetStatuses(now, settings) };
+  }
+
+  /** Why a local budget refuses the call, or null. Only the "budget" stage blocks. */
+  refusal(call: BudgetCall, now = new Date()): string | null {
+    const settings = this.settings();
+    return settings.stage === "budget" ? budgetRefusal(this.budgetStatuses(now, settings), call, settings.budget.blockPercent) : null;
+  }
+
+  /** Null in the "legacy" stage. */
+  localUsage(now = new Date()): Map<string, ProviderLocalUsage> | null {
+    return this.settings().stage === "legacy" ? null : localUsageByProvider(this.usageRows(now));
   }
 }
 
