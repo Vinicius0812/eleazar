@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import { conflict, NotStartedError, statusError } from "../core/errors.js";
+import { goalNightClosedIssue, goalNightCutReason, goalNightInterruptAt, goalNightOf, goalNightStepIssue } from "../core/goal-night.js";
 import type { GoalPlanStore } from "../core/goal-plan-types.js";
 import { nextGoalStep, remainingStepLimits } from "../core/goal-run.js";
 import type {
@@ -28,12 +29,14 @@ export interface GoalExecutorOptions {
   verifier: GoalVerifier;
   /** Only for defects that prevented the end from being recorded. The run stays open until `recoverInterrupted`. */
   onError?: (error: unknown) => void;
+  /** How often the clock is compared with the cutoff of the night profile. */
+  tickMs?: number;
   now?: () => Date;
 }
 interface Active { stop: AbortController; work: Promise<void> }
 
 /**
- * Runs an approved plan, only when the operator asks, one read-only step at a time. Any failure, doubt or interruption
+ * Runs an approved plan, only when the operator asks, one step at a time. Any failure, doubt or interruption
  * pauses the goal; going on takes another explicit start. A step or a goal only ends through the observations of the verifier.
  */
 export class GoalExecutor {
@@ -54,19 +57,20 @@ export class GoalExecutor {
     if (!created) return run;
     const stop = new AbortController();
     // Starts after this method returned, so the caller always has the run before anything is sent.
+    const unwatch = this.#watch(run, stop);
     const work = Promise.resolve().then(() => this.#run(run, stop.signal))
       .catch((error: unknown) => { this.options.onError?.(error); })
-      .finally(() => { this.#active.delete(goalId); });
+      .finally(() => { unwatch(); this.#active.delete(goalId); });
     this.#active.set(goalId, { stop, work });
     return run;
   }
 
   hasActive(goalId?: string): boolean { return goalId === undefined ? this.#active.size > 0 : this.#active.has(goalId); }
 
-  /** Interrupts the turn in progress. Also call it after a cancellation. False when nothing was running. */
-  pause(goalId: string): boolean {
+  /** Interrupts the turn in progress. Also call it after a cancellation. False when nothing was running. The first `reason` stays. */
+  pause(goalId: string, reason?: string): boolean {
     const active = this.#active.get(goalId);
-    active?.stop.abort();
+    active?.stop.abort(reason === undefined ? undefined : conflict(reason));
     return active !== undefined;
   }
 
@@ -87,13 +91,25 @@ export class GoalExecutor {
     const { runs } = this.options;
     let end: GoalRunEnd;
     try { end = await this.#steps(run, signal); }
-    catch (error) { end = signal.aborted ? interrupted : paused(reasonOf(error)); }
+    catch (error) { end = signal.aborted ? stopped(signal) : paused(reasonOf(error)); }
     try { runs.endGoalRun(run.id, end, this.#now()); }
     catch (error) {
       // The rules refused the completion: a criterion is missing, or the goal changed meanwhile.
       if (end.to !== "completed") throw error;
       runs.endGoalRun(run.id, paused(reasonOf(error)), this.#now());
     }
+  }
+
+  /** Interrupts the run at the cutoff of the night, by the clock and not by a single timer: the computer may sleep. */
+  #watch(run: GoalRun, stop: AbortController): () => void {
+    const goal = this.options.goals.getGoal(run.goalId);
+    const night = goal && goalNightOf(goal.definition, run);
+    if (!night) return () => undefined;
+    const timer = setInterval(() => {
+      if (this.#now().getTime() >= goalNightInterruptAt(night.window)) stop.abort(conflict(goalNightCutReason(night)));
+    }, this.options.tickMs ?? 1_000);
+    timer.unref();
+    return () => { clearInterval(timer); };
   }
 
   async #steps(run: GoalRun, signal: AbortSignal): Promise<GoalRunEnd> {
@@ -103,6 +119,9 @@ export class GoalExecutor {
       const goal = this.#goal(goalId);
       const steps = goals.getGoalPlan(goalId, planVersion)?.plan.steps ?? [];
       const attempts = runs.listGoalStepAttempts(goalId, planVersion);
+      const night = goalNightOf(goal.definition, run);
+      const closed = night && goalNightClosedIssue(night, this.#now());
+      if (closed) return paused(closed);
 
       // Already answered: only the verification is missing, also after an interruption.
       const answered = attempts.find(({ state }) => state === "verifying");
@@ -121,20 +140,25 @@ export class GoalExecutor {
         if (signal.aborted) break;
         return { to: "completed", checks };
       }
+      const early = night && goalNightStepIssue(night, step.id, attempts, this.#now());
+      if (early) return paused(early);
       const scope = { run, goal, step, signal };
       const { provider, model } = await dispatcher.prepare(scope);
       if (signal.aborted) break;
       const now = this.#now();
+      // Choosing the agent takes time too.
+      const late = night && goalNightStepIssue(night, step.id, attempts, now);
+      if (late) return paused(late);
       // The revision read before choosing the agent: any change meanwhile refuses the attempt.
       const attempt = runs.beginGoalStep({ runId: run.id, stepId: step.id, provider, model, expectedRevision: goal.revision, now }, check);
       const timeoutMs = Math.max(1, Math.floor(Math.min(remainingStepLimits(step, attempts).maxDurationMinutes * 60_000,
-        Date.parse(goal.definition.limits.deadline) - now.getTime())));
+        Date.parse(goal.definition.limits.deadline) - now.getTime(), night ? goalNightInterruptAt(night.window) - now.getTime() : Infinity)));
       const { state, failure } = runs.answerGoalStep(attempt.id, await this.#send({ ...scope, attempt, timeoutMs, assertCurrent: () => { this.#assertCurrent(run); } }), this.#now());
       if (state !== "verifying" && !signal.aborted) {
         return paused(`${state === "not_sent" ? `A etapa ${step.id} não foi enviada.` : `A etapa ${step.id} falhou.`} ${failure ?? ""}`);
       }
     }
-    return interrupted;
+    return stopped(signal);
   }
 
   async #send(turn: GoalStepTurn): Promise<GoalStepAnswer> {
@@ -152,8 +176,11 @@ export class GoalExecutor {
   }
 
   /** The dispatcher works between the reservation and the prompt, and the operator may cancel meanwhile. */
-  #assertCurrent({ goalId, planVersion, definitionVersion }: GoalRun): void {
-    this.#goal(goalId);
+  #assertCurrent(run: GoalRun): void {
+    const { goalId, planVersion, definitionVersion } = run;
+    const night = goalNightOf(this.#goal(goalId).definition, run);
+    const closed = night && goalNightClosedIssue(night, this.#now());
+    if (closed) throw conflict(closed);
     const approval = this.options.goals.goalPlanApproval(goalId);
     if (approval?.planVersion !== planVersion || approval.definitionVersion !== definitionVersion) throw conflict("A aprovação do plano não vale mais.");
   }
@@ -168,7 +195,9 @@ export class GoalExecutor {
 }
 
 const paused = (reason: string): GoalRunEnd => ({ to: "paused", reason });
-const interrupted = paused("Execução interrompida. Nada será reenviado sem um novo início.");
+/** The default reason of a signal is not a refusal with a status, so only a text of the host is shown. */
+const stopped = ({ reason }: AbortSignal): GoalRunEnd =>
+  paused(reason instanceof Error && "statusCode" in reason ? reason.message : "Execução interrompida. Nada será reenviado sem um novo início.");
 
 /** Only refusals with a status were written for the operator. Anything else may have paths or account details. */
 export function reasonOf(error: unknown): string {

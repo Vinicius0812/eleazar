@@ -4,7 +4,9 @@ import { isValidAutonomyPath } from "./autonomy-rules.js";
 import { isProviderName } from "./contracts.js";
 import { taskPriorities } from "./control-room.js";
 import { conflict, statusError } from "./errors.js";
-import { evaluateGoalCriteria, operatorGoalTargets } from "./goal-state.js";
+import { completeGoalNight, defaultGoalNight, goalNightSettings } from "./goal-night.js";
+import { goalPresetIds } from "./goal-permissions.js";
+import { evaluateGoalCriteria,operatorGoalTargets } from "./goal-state.js";
 import {
   goalAutonomyProfiles, goalOutboundPolicy, goalSchemaVersion, goalStatuses,
   type Goal, type GoalChange, type GoalCriterionCheck, type GoalDefinition, type GoalReferences, type GoalTransitionRequest
@@ -47,6 +49,29 @@ const criterion = z.discriminatedUnion("kind", [
 /** Building blocks shared with the plans, so a step is never validated more loosely than its goal. */
 export const goalFields = { line, text, id, key: criterionId, version, instant, unique, criterion };
 
+const open = z.enum(["allow", "ask", "deny"]);
+/** `guardedGoalActions`: a custom matrix cannot release them. */
+const guarded = z.enum(["ask", "deny"]);
+/** 06:00 at the latest: the cutoff may only come earlier. */
+const nightTime = z.string().regex(/^(?:0[0-5]:[0-5]\d|06:00)$/);
+const night = z.strictObject({
+  prepareAt: nightTime.optional(), lastOperationAt: nightTime.optional(), cutoffAt: nightTime.optional(),
+  minReservePercent: z.number().int().min(defaultGoalNight.minReservePercent).max(95).optional(),
+  maxAttempts: z.number().int().min(1).max(defaultGoalNight.maxAttempts).optional(),
+  preferredProvider: z.string().refine((value) => isProviderName(value)).nullable().optional()
+}).refine((value) => {
+  const { prepareAt, lastOperationAt, cutoffAt } = completeGoalNight(value);
+  return prepareAt <= lastOperationAt && lastOperationAt < cutoffAt;
+});
+const permissions = z.discriminatedUnion("preset", [
+  z.strictObject({ preset: z.enum(goalPresetIds).exclude(["night"]) }),
+  z.strictObject({ preset: z.literal("night"), night: night.optional() }),
+  z.strictObject({ preset: z.literal("custom"), matrix: z.strictObject({
+    read: open, create: open, edit: open, delete: open, tests: open, dependencies: open,
+    sensitive_files: guarded, commit: guarded, push: guarded, merge: guarded, deploy: guarded
+  }) })
+]);
+
 const approvalRequired = z.literal("external_approval");
 const definitionSchema = z.strictObject({
   title: line(160),
@@ -66,9 +91,13 @@ const definitionSchema = z.strictObject({
   allowedProviders: z.array(z.string().refine((value) => isProviderName(value))).min(1).max(20).refine(unique),
   routingStrategy: z.enum(routingStrategies),
   autonomyProfile: z.enum(goalAutonomyProfiles),
+  permissions: permissions.optional(),
   outbound: z.strictObject({ commit: approvalRequired, push: approvalRequired, pull_request: approvalRequired })
     .default(() => ({ ...goalOutboundPolicy }))
-});
+}).refine((value) => {
+  const preferred = goalNightSettings(value)?.preferredProvider ?? null;
+  return preferred === null || value.allowedProviders.includes(preferred);
+}, { path: ["permissions", "night", "preferredProvider"] });
 
 const checkBase = { criterionId, definitionVersion: version, checkedAt: instant };
 const checksSchema = z.array(z.discriminatedUnion("kind", [
@@ -89,7 +118,7 @@ const goalSchema = z.strictObject({
   status: z.enum(goalStatuses),
   statusReason: z.string().min(1).max(500).nullable(),
   statusChangedAt: instant,
-  approval: z.strictObject({ definitionVersion: version, approvedAt: instant }).nullable(),
+  approval: z.strictObject({ definitionVersion: version, approvedAt: instant, policy: z.string().regex(/^[a-f0-9]{64}$/).optional() }).nullable(),
   usage: z.strictObject({ tokens: count, tokensComplete: z.boolean(), attempts: count, stepsWithoutProgress: count }),
   completion: z.strictObject({ completedAt: instant, checks: checksSchema }).nullable(),
   createdAt: instant, updatedAt: instant

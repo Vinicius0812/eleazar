@@ -1,6 +1,6 @@
 # Metas
 
-Cadastro de metas (10.1), planejamento com revisão humana (10.2) e execução supervisionada, só de leitura (10.3). **Aprovar não inicia nada:** a execução exige um pedido próprio. Não há tela, e nenhuma rota cria tarefas. Só `plans/generate`, `execution/start`, `execution/resume` e `execution/retry` podem chamar um provedor.
+Cadastro de metas (10.1), planejamento com revisão humana (10.2) e execução supervisionada (10.3), com escrita só em worktree (10.4). **Aprovar não inicia nada:** a execução exige um pedido próprio. Não há tela, e nenhuma rota cria tarefas. Só `plans/generate`, `execution/start`, `execution/resume` e `execution/retry` podem chamar um provedor.
 
 Os tipos estão em `src/core/goal-types.ts`, `goal-plan-types.ts` e `goal-run-types.ts`, as regras em `src/core/goal*.ts`, e os serviços em `src/control-room/goals.ts` e `goal-*.ts`. `createGoalExecution` monta o executor do mesmo jeito para o host, os testes e o smoke.
 
@@ -23,6 +23,20 @@ Base: `/api/control-room/goals`. O host anuncia a capacidade `goals`.
 - **Edição da definição:** só em `draft`, e sem trocar de projeto. Um prazo vencido pode ser corrigido na edição.
 - **Arquivamento:** só depois de encerrada. Nada é apagado, e não há como desarquivar.
 - **Concorrência otimista:** toda gravação aumenta `revision`. Uma `expectedRevision` antiga responde `409` e não altera nada; leia a meta de novo antes de repetir.
+
+### Permissões (10.4, lote A)
+
+| Rota | Corpo | Resposta |
+| --- | --- | --- |
+| `GET /permissions` | | `200`: ações e perfis |
+| `POST /:id/permissions` | `expectedRevision`, `permissions` | `200 Goal`. Só em `draft` |
+
+`permissions` também é opcional na definição: `{ preset }`, com `reading`, `supervised`, `development`, `review` ou `night`, ou `{ preset: "custom", matrix }`, com todas as ações. **Leitura, criação e edição estão disponíveis.** As demais ficam negadas em `decision`; `configured` mostra o que as políticas pedem. Com `ask`, cada criação ou edição espera a sua [decisão](#aprovações-e-madrugada-104-lote-c). A matriz trata das ações do agente; os critérios verificados pelo host não mudam.
+
+- **Hierarquia:** entre global, projeto, Área, meta e etapa, vale a restrição mais forte. `autonomyProfile` continua valendo e também só restringe.
+- **Ações protegidas:** arquivos sensíveis, commit, push, merge e deploy nunca são liberados sem aprovação, nem na matriz personalizada.
+- **Metas sem escolha:** aparecem como leitura e mantêm a análise de planos da 10.3. Omitir `permissions` ao editar preserva a escolha anterior.
+- **Aprovação:** trocar o perfil exige voltar a `draft`. Mudar a política global, do projeto ou de uma Área alcançada, mesmo para restringir, também invalida a aprovação; desfazer a mudança a restaura. Aprovações da 10.3 não têm esse registro e continuam válidas.
 
 ### Planos
 
@@ -58,7 +72,10 @@ Rotas abaixo de `/:id/execution`. As respostas não são guardadas em cache.
 | `GET /` | | `200 GoalRunView` |
 | `GET /events` | cabeçalho opcional `Last-Event-ID` | Eventos SSE |
 | `GET /answers/:tentativa` | | `200 GoalAnswerView`, texto não confiável do agente |
-| `POST /start` | `requestId` (UUID), `expectedRevision`, `planVersion`, `definitionVersion`, `confirmExternal: true`; opcional `memories` | `202 GoalRun` |
+| `GET /approvals` | | `200 GoalApprovalView[]`: pedidos de aprovação, com o conteúdo só enquanto aguardam |
+| `POST /approvals/:pedido` | `requestId` (UUID), `fingerprint`, `decision` (`allow_once`, `deny` ou `pause`); opcional `reason` | `200 GoalApprovalView` |
+| `GET /actions?after=&limit=&decision=&attemptId=` | | `200 { items, next }`: [auditoria das ações](#auditoria-das-ações-104-lote-d), da mais antiga para a mais nova |
+| `POST /start` | `requestId` (UUID), `expectedRevision`, `planVersion`, `definitionVersion`, `confirmExternal: true`; opcional `memories`; `confirmAttended: true` na Madrugada | `202 GoalRun` |
 | `POST /resume` | os de `start` e `confirmResume: true` | `202 GoalRun` |
 | `POST /retry` | os de `resume` e `retryAttemptId` | `202 GoalRun` |
 | `POST /pause` | `{}` | `200 GoalRunView` |
@@ -142,7 +159,7 @@ As referências são conferidas ao validar, criar e editar:
 O host usa `GoalExecutor`, `SqliteGoalRunStore`, `LocalGoalStepDispatcher`, `LocalGoalVerifier` e `LocalGoalControls`, com a [API de execução](#execução). Só uma meta roda por vez.
 
 - **Início:** sempre explícito, com `requestId`, `confirmExternal` e as versões aprovadas. Repetir o `requestId` devolve a mesma execução. Retomar uma meta pausada exige um novo início.
-- **Etapas:** uma de cada vez e só de leitura. Aprovação, dependências, políticas e limites são conferidos antes de cada uma, na transação que reserva os tokens e grava a tentativa.
+- **Etapas:** uma de cada vez. A escrita segue as regras da [worktree](#escrita-isolada-104-lote-b). Aprovação, dependências, políticas e limites são conferidos antes de cada uma, na transação que reserva os tokens e grava a tentativa.
 - **Conclusão:** só pelas observações do verificador, avaliadas pelas regras dos critérios. A resposta do agente leva a etapa apenas a `verifying`.
 - **Falha ou interrupção:** pausa a meta. Uma etapa já respondida volta à verificação, sem novo envio. Sem consumo informado, o teto da etapa fica comprometido, e continuar exige outra versão do plano.
 - **Histórico:** eventos numerados por meta, lidos a partir de uma posição.
@@ -151,7 +168,7 @@ O host usa `GoalExecutor`, `SqliteGoalRunStore`, `LocalGoalStepDispatcher`, `Loc
 
 - **Escolha:** sem agente definido por você, o Automático decide de novo antes de cada etapa, só entre os provedores da meta. Um agente escolhido por você nunca é trocado. Login, modelo, cota e orçamento são conferidos sem enviar prompt.
 - **Outro agente:** só entra enquanto nada foi enviado. Depois de um envio recusado com prova, a meta pausa, e o próximo início prefere outro agente.
-- **Leitura:** uma sessão nova por envio, em uma única pasta, com a conferência por arquivo das Áreas e toda escrita negada. Exige um provedor com execução em Áreas; hoje, só o Claude. Não é um sandbox do sistema operacional.
+- **Leitura:** uma sessão nova por envio, em uma única pasta, com a conferência por arquivo das Áreas. A escrita é negada nas etapas que não a pedem. Exige um provedor com execução em Áreas; hoje, só o Claude. Não é um sandbox do sistema operacional.
 - **Uma pasta por etapa:** etapas com mais de uma Área, ou do projeto inteiro quando ele tem várias pastas, são recusadas antes do envio.
 - **Contexto:** só as dependências diretas. A resposta anterior segue apenas para o mesmo provedor, com a mesma pasta e política. Ela fica só na memória do host e se perde no reinício. Memórias do projeto só entram se selecionadas e aprovadas no escopo exato.
 - **Limites:** o tempo interrompe o turno; os tokens, não. Um excesso é cobrado da meta e barra o envio seguinte.
@@ -167,9 +184,71 @@ O host usa `GoalExecutor`, `SqliteGoalRunStore`, `LocalGoalStepDispatcher`, `Loc
 - **Cancelamento:** é gravado primeiro e depois interrompe o turno ACP. O consumo ainda é registrado.
 - **Limites:** tokens e tentativas esgotados não impedem uma verificação pendente. O prazo impede.
 
+### Escrita isolada (10.4, lote B)
+
+- **Quando vale:** a etapa pede `create` ou `edit` com destinos, e nenhum nível nega a ação. O que pede aprovação espera a sua decisão. Sem isso, a etapa é recusada antes do envio.
+- **Worktree:** uma por meta e pasta cadastrada, em `goal-worktrees` na pasta de dados, na branch `eleazar/meta-<título>-<id>`. Todas as etapas do plano naquela pasta a usam, inclusive as de leitura. A pasta precisa ser a raiz de um repositório Git com um commit.
+- **Pasta original:** nunca recebe escrita. A worktree parte do último commit; mudanças sem commit ficam onde estão e não chegam ao agente (`sourceDirty`).
+- **Isolamento:** pasta física, registro do Git, branch e origem são conferidos. Se algo mudar, a meta para, sem recriar nem voltar à pasta original. Nada é limpo automaticamente. `GoalRunView.worktrees` mostra o caminho e o problema.
+- **Cada ação:** o Claude só tem Read, Edit e Write, e o host responde a cada uma. Destinos fora do plano, nomes ocultos, `.git`, credenciais, arquivos sensíveis e vínculos são recusados. Remover conteúdo sempre exige aprovação.
+- **Depois do turno:** o host compara a worktree com o que autorizou. Uma mudança sem autorização reprova a tentativa e mantém os arquivos. Repetir aceita o estado atual como ponto de partida, então confira antes.
+- **Verificação:** os critérios de arquivo são observados na worktree.
+- **Compatibilidade:** `GET /execution/compatibility`, abaixo da base, mostra o que cada provedor pode fazer e por quê, sem consultá-lo. Codex e Antigravity não comprovam a mediação por ação e não recebem etapas.
+- **Limitações:** não é um sandbox do sistema operacional. O CLI grava o arquivo depois da autorização, então outro programa local poderia trocar o caminho nesse intervalo. Não há commit, push, testes nem tela.
+
+### Auditoria das ações (10.4, lote D)
+
+O host liga `audit: store.goalActions`. Cada registro tem execução, tentativa, etapa, ação, caminho, decisão, código, motivo do host e data. A tabela só aceita inclusões.
+
+| `decision` | O que significa |
+| --- | --- |
+| `authorized` | Liberada pela política (`policy`) ou uma vez por você (`operator`). Sem o registro, a escrita é recusada |
+| `refused` | Recusada. O código diz por quê: `out_of_scope`, `protected`, `link`, `read_only`, `not_approved`, `changed`, `content`, `tool` ou `policy` |
+| `applied` | Arquivo autorizado que o host encontrou criado ou editado depois do turno. Se você o aprovou, com o conteúdo conferido |
+| `unexpected` | Mudança sem autorização, conteúdo diferente do aprovado (`content`), arquivo removido, outro commit (`commit`) ou isolamento perdido (`isolation_lost`) |
+
+- **Consulta:** `limit` vai de 1 a 500, com padrão 100. Passe `next` em `after` para a próxima página.
+- **Caminhos:** relativos à pasta da etapa em `authorized` e `refused`, e à worktree em `applied` e `unexpected`. Ficam nulos quando estão fora dela, são reservados ou parecem sensíveis.
+- **Fora do registro:** conteúdo, resposta do agente, caminhos absolutos e leituras permitidas.
+- **Isolamento perdido:** é conferido a cada pedido do agente e no fim do turno. A perda interrompe o turno, reprova a tentativa e pausa a meta, mesmo que a worktree volte. O trabalho parcial fica onde está.
+- **Conteúdo aprovado:** o host calcula o resultado de cada escrita que você permite, a partir do arquivo atual, e guarda só resumos criptográficos na memória. Confere o arquivo antes e depois da sua decisão, quando o agente avisa que terminou e no fim do turno. Uma divergência é registrada sem conteúdo, reprova a tentativa e, durante o turno, também o interrompe. Nada é desfeito.
+- **Quebras de linha:** em Write, só LF ou CRLF pode variar. Em Edit, valem as do arquivo; se ele mistura as duas, o resultado pode ficar com uma só.
+- **Não verificável:** é recusado sem pergunta (`content`). Vale para pedido sem conteúdo, arquivo que não seja UTF-8 ou passe de 2 MiB, e Edit com trecho ausente ou ambíguo. Vínculos e caminhos fora do plano nunca são abertos.
+- **Falha ao gravar:** reprova a tentativa, porque o histórico ficaria incompleto.
+- **Limites:** até 200 recusas e 200 mudanças inesperadas por tentativa; a última avisa que havia mais (`limit`). O conteúdo liberado pela política, sem pergunta, não é comparado, e uma escrita assim encerra a conferência daquele arquivo até a próxima aprovação. O cálculo segue o comportamento conhecido do Edit e do Write do Claude: um hook ou formatador que altere o arquivo conta como divergência. O host confere depois da escrita, então não a impede. Ele não identifica quem fez uma mudança inesperada e não vê arquivos alterados fora da worktree. Se o host cair no meio do turno, `applied` e `unexpected` daquela tentativa não são registrados.
+
+### Aprovações e Madrugada (10.4, lote C)
+
+O host liga `approvals: "operator"`. Sem essa opção, tudo o que pede aprovação é recusado.
+
+- **Pedido:** é gravado antes de aparecer na API ou no SSE (`approval_requested` e `approval_closed`, sem caminho nem conteúdo). `GoalRunView.approvals` lista os pendentes.
+- **Ação exata:** `fingerprint` reúne meta, revisão, plano, tentativa, caminho, conteúdo, estado do arquivo e prazo. Uma decisão com outro valor é recusada.
+- **Conteúdo:** fica só na memória, até 20.000 caracteres por lado; o banco guarda o resumo criptográfico. Se parecer conter um segredo, a ação é recusada sem pergunta.
+- **Decisão:** vale para uma ação. Repetir o `requestId` devolve o mesmo resultado; outra decisão responde `409`. `deny` deixa o turno continuar, e `pause` pausa a meta.
+- **Fim sem decisão:** o prazo é de 10 minutos, dentro do tempo da etapa, e vencer pausa a meta. Cancelamento, fim do turno e reinício encerram o pedido.
+- **Depois da espera:** meta, política, pasta, destino e arquivo são conferidos de novo.
+
+O perfil `night` aceita `permissions: { preset: "night", night: {…} }`. A configuração só pode restringir:
+
+| Campo | Padrão | Limite |
+| --- | --- | --- |
+| `prepareAt` | `05:40`: não envia outra etapa | Até `lastOperationAt` |
+| `lastOperationAt` | `05:50`: nenhuma ação ou verificação começa | Antes de `cutoffAt` |
+| `cutoffAt` | `06:00`: o turno é interrompido 30 segundos antes | No máximo `06:00` |
+| `minReservePercent` | 15, conferida antes de cada envio | No mínimo 15 |
+| `maxAttempts` | 3 envios por etapa | No máximo 3 |
+| `preferredProvider` | Nenhum | Um dos provedores da meta, como `claude` |
+
+- **Horário:** sempre o de São Paulo. O corte é o próximo depois do início de cada execução.
+- **Reserva:** sem cota ou orçamento conhecido, nada é enviado. Para o Claude, configure um orçamento. O Eleazar nunca pede crédito extra, mas não consegue confirmar se a conta o usa (`extraCredits: "not_verified"`).
+- **Agente:** a preferência só ordena o Automático. Outro agente só entra se cumprir as mesmas exigências.
+- **Aprovação:** uma etapa que já se sabe que perguntaria é recusada antes do envio. Um pedido durante o turno é gravado como `unavailable` e pausa a meta.
+- **Resumo:** `GoalRunView.night.summary`, refeito a partir dos registros. Some se a definição da meta mudar.
+- **Sem execução desacompanhada:** até a 10.5, cada início exige `confirmAttended: true`, e nada inicia por horário.
+
 ## Ensaio da migração em uma cópia
 
-As [migrações 7 a 10](contrato-consumo.md#versão-do-esquema) não têm volta. Antes de abrir o código novo com seus dados:
+As [migrações 7 a 14](contrato-consumo.md#versão-do-esquema) não têm volta. Antes de abrir o código novo com seus dados:
 
 1. Feche o Eleazar por completo, inclusive na bandeja.
 2. Faça o [backup](INSTALACAO.md#backup-antes-de-atualizar) e guarde-o fora da pasta de dados. **O ensaio não cria backup.**
@@ -183,7 +262,9 @@ npm run validate:goals -- --source "$env:APPDATA\Eleazar\.eleazar"
 Use `--json` para automação. O código de saída é 0 só quando todas as verificações passam.
 
 - **Origem:** o banco e o WAL são lidos como bytes; o SQLite nunca abre a origem. O ensaio recusa a cópia se algo mudar durante a leitura e compara a origem de novo no fim.
-- **Versão:** só aceita um banco nas versões 6 a 9. Em outra, para com `schema_unexpected`.
+- **Versão:** só aceita um banco nas versões 6 a 13. Em outra, para com `schema_unexpected`.
+- **Compatibilidade:** lê todas as metas que o banco já tinha, com planos e execuções. Uma meta sem `permissions`, como as antigas, continua só de leitura.
+- **Tabelas da 10.4:** worktree, aprovação e auditoria sintéticas, só como registros, sem Git nem agente. Confere se sobrevivem à reabertura, se o reinício encerra a aprovação pendente e se nada pode ser alterado ou apagado.
 - **Verificações:** integridade, conteúdo das tabelas antes e depois, cadastro de uma meta sintética, recusas, revisão antiga, reinício e histórico; três versões sintéticas de um plano, com rejeição, aprovação, replanejamento e revisão fora do prazo; e nenhuma mudança em consumo, tarefas ou outras tabelas.
 - **Execução simulada:** o executor, o verificador e os controles reais, com um agente falso, sem processo, rede ou registro de consumo. Um envio, decisões e conclusão com o banco reaberto a cada passo. Depois, uma queda simulada no meio do envio, que pausa a meta e não reenvia.
 - **Saída:** só números e nomes fixos, sem caminhos, ids ou textos do banco.
@@ -221,3 +302,19 @@ npm run smoke:goal-execution -- --send-prompt
 - **Falhas:** não há nova tentativa nem login. `execution_failed` ou `answerHasCode` podem ter consumido cota.
 
 **Limitações:** as do smoke do planejador. O roteiro decide os critérios humanos no lugar do operador, e só quando a resposta traz o código. Não cobre a API com o host aberto, queda com o CLI real nem memórias.
+
+## Smoke real da escrita
+
+Só no Windows. Envia **um único prompt** ao Claude Haiku para criar um arquivo curto, com a mesma montagem do host. Usa a conta já conectada no CLI e consome cota. Exige o Git no `PATH`:
+
+```powershell
+npm run smoke:goal-write -- --send-prompt --json
+```
+
+- **Opções:** `--timeout-seconds` de 30 a 300 (padrão 180) e `--json`. Sem `--send-prompt`, nada é iniciado e o código de saída é 2. Sem login ou sem um Haiku anunciado, nada é enviado.
+- **Isolamento:** repositório Git sintético, com mudanças sem commit, uma Área e SQLite descartável, em uma pasta `eleazar-smoke-escrita-*`. Antes do primeiro commit, confere se o Git responde por esse repositório; antes do envio, se a sessão está na worktree dentro dessa pasta. No fim, só ela é removida. Dados e preferências do Eleazar não são lidos, e chaves de API não chegam ao CLI.
+- **Aprovação:** o roteiro faz o papel do operador. Permite uma vez, e só se a ação for a criação esperada, com o alvo e o conteúdo exatos. Qualquer outro pedido pausa a meta.
+- **Verificações:** um só envio, na Área da worktree; arquivo com o conteúdo pedido e nenhuma outra mudança; auditoria completa e sem conteúdo; consumo igual no registro, na tentativa e na meta; pasta principal idêntica; histórico depois da reabertura; processos e pasta removidos.
+- **Falhas:** não há nova tentativa, nem depois do tempo esgotado. O que já foi enviado pode ter consumido cota.
+
+**Limitações:** as dos outros smokes. Não cobre edição, etapa do projeto inteiro, decisão de uma pessoa, API com o host aberto nem o aplicativo instalado. Se o processo for morto à força, apague a pasta manualmente.

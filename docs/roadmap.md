@@ -775,7 +775,7 @@ Passo 6 do [plano de migração](contrato-consumo.md#plano-de-migração-sem-per
 - O benchmark de orçamentos confirmou paridade nos dois volumes. Em cinco iterações com 100 mil chamadas, as medianas foram 745,821 ms sem cache, 323,09 ms na primeira leitura e 0,547 ms com reuso.
 - O [roteiro operacional](contrato-consumo.md#validação-operacional-sintética) descreve os comandos, a comparação de desempenho e os limites dos resultados.
 
-## Etapa 10. Execução contínua de metas (10.0 a 10.3 concluídas)
+## Etapa 10. Execução contínua de metas (10.0 a 10.4 concluídas)
 
 ### Entrada 10.0. Diagnóstico técnico e validação operacional (concluída)
 
@@ -825,11 +825,23 @@ Passo 6 do [plano de migração](contrato-consumo.md#plano-de-migração-sem-per
 - **Fora desta entrada:** tela, escrita e execução sem acompanhamento.
 - **Próximos passos:** fazer o backup antes de abrir o banco original e seguir para a 10.4, com escrita só em worktree. A execução sem acompanhamento continua bloqueada até a 10.5.
 
+### Entrada 10.4. Perfis de autonomia (concluída nos quatro lotes, com a validação confirmada pelo mantenedor)
+
+- **Lote A:** perfis e matriz de [permissões por meta](metas.md#permissões-104-lote-a), com escolha gravada e aprovação vinculada às políticas. Nenhuma escrita foi habilitada.
+- **Lote B:** [escrita em worktree](metas.md#escrita-isolada-104-lote-b) por meta e pasta, só com o Claude via ACP.
+- **Lote C:** [aprovações por ação e perfil Madrugada](metas.md#aprovações-e-madrugada-104-lote-c), com a migração 13. A execução sem acompanhamento continua bloqueada até a 10.5.
+- **Lote D:** [auditoria das ações](metas.md#auditoria-das-ações-104-lote-d) ligada no host e consultável pela API, com a migração 14, e interrupção do turno quando o isolamento se perde ou quando o conteúdo de uma escrita aprovada diverge do autorizado. O `validate:goals` parte de qualquer versão de 6 a 13 e cobre as tabelas novas. Há um [smoke real opcional da escrita](metas.md#smoke-real-da-escrita).
+- **Validação automatizada,** informada pelo mantenedor: `npm run check:all` aprovou 1.200 testes do núcleo, 401 da interface e os builds.
+- **Ensaio em cópia do banco real,** informado pelo mantenedor: `npm run validate:goals` aprovou as 40 verificações do [roteiro](metas.md#ensaio-da-migração-em-uma-cópia), com o WAL incluído. O esquema passou da versão 6 para a 14 e de 43 para 58 tabelas, com as 1.876 linhas de origem preservadas e sem problemas de chave estrangeira. O banco original seguiu intacto na versão 6.
+- **Smoke real da escrita via ACP,** informado pelo mantenedor: só com o Claude Haiku. Um prompt levou 5.947 ms e os 11.818 tokens foram conferidos. O agente apenas criou o arquivo autorizado, permitido uma vez por uma aprovação simulada, com alvo e conteúdo conferidos. As 19 verificações passaram, incluindo a pasta principal preservada com suas mudanças sem commit, a auditoria sem conteúdo, o reinício e a limpeza.
+- **Limites:** só o Claude via ACP, uma meta por vez, sem sandbox do sistema operacional, tela, commit ou execução sem acompanhamento. As worktrees não são removidas automaticamente.
+- **Não validado:** edição de arquivo existente em envio real, corte do turno com o CLI real (só simulado), decisão de uma pessoa durante uma execução real, API com o host aberto e CLI real, aplicativo instalado e primeira abertura do banco original com este código.
+- **Próximos passos:** fazer o [backup](INSTALACAO.md#backup-antes-de-atualizar) antes de abrir o banco original, que migrará sem caminho de volta, e seguir para a 10.5.
+
 ### Próximas entradas (não iniciadas)
 
 | Entrada | Foco | Condição principal |
 | --- | --- | --- |
-| 10.4 | Perfis de autonomia | Escrita só em worktree |
 | 10.5 | Checkpoints e recuperação | Tratar processos remanescentes e fila interrompida |
 | 10.6 | Painel | Progresso, pausas e decisões pendentes |
 | 10.7 | Consolidação e entrega | Publicação e merge com aprovação |

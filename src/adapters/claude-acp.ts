@@ -1,6 +1,6 @@
 import { AcpClient, nodeAcpLaunch, type AcpSessionInfo } from "./acp-client.js";
 import { claudeAcpEntry, claudeAcpEnvironment, resolveClaudeRuntime, type ClaudeRuntime } from "./claude-runtime.js";
-import { claudeAreaReadDecision, claudeAutonomyDecision, claudeEditDecision } from "./claude-edit-policy.js";
+import { claudeAreaReadDecision, claudeAutonomyDecision, claudeEditDecision, claudeProposedChange } from "./claude-edit-policy.js";
 
 export type ClaudeAcpSessionInfo = AcpSessionInfo & { runtime: ClaudeRuntime };
 
@@ -45,6 +45,7 @@ export class ClaudeAcpClient extends AcpClient {
       editDecision: claudeEditDecision,
       areaReadDecision: claudeAreaReadDecision,
       autonomyDecision: claudeAutonomyDecision,
+      proposedChange: claudeProposedChange,
       environment: (runtime) => claudeAcpEnvironment(runtime.path),
       sessionMeta: (request) => {
         const scoped = Boolean(request.assertAreaScope || request.autonomy);

@@ -119,9 +119,9 @@ Pontos que estavam em aberto e foram definidos na implementação da 9.3:
 
 ### Versão do esquema
 
-O banco passa à versão 10 na primeira abertura do host. A migração 7 cria as tabelas de [metas](metas.md), a 8, as de planos e decisões, a 9, as de execuções, tentativas e eventos das etapas, e a 10, a de decisões de verificação. Nenhuma altera tabelas existentes, e o registro de consumo continua igual ao da versão 6.
+O banco passa à versão 14 na primeira abertura do host. A migração 7 cria as tabelas de [metas](metas.md), a 8, as de planos e decisões, a 9, as de execuções, tentativas e eventos das etapas, e a 10, a de decisões de verificação. A 11 só muda o número: impede que uma versão anterior, que não conhece as permissões das metas, abra o banco. A 12 cria a tabela das worktrees das metas, a 13, as de pedidos de aprovação e suas decisões, e a 14, a de auditoria das ações. Nenhuma altera tabelas existentes, e o registro de consumo continua igual ao da versão 6.
 
-- A CLI grava o consumo, confere orçamentos e executa `eleazar consumption` em bancos das versões 6 a 10, sem migrá-los.
+- A CLI grava o consumo, confere orçamentos e executa `eleazar consumption` em bancos das versões 6 a 14, sem migrá-los.
 - Nas metas, o planejamento automático usa a origem `goal_planning`, e cada tentativa de etapa, `goal_step`, com `id` `call:<tentativa>`. A [execução](metas.md#execução) só começa com um pedido explícito.
 - **Faça o [backup](INSTALACAO.md#backup-antes-de-atualizar) antes da primeira abertura.** A migração não tem volta, e uma versão anterior do Eleazar não deve usar o banco migrado. O [ensaio em cópia](metas.md#ensaio-da-migração-em-uma-cópia) confere a mudança sem tocar no original.
 

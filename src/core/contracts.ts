@@ -169,6 +169,8 @@ export interface AgentRunRequest {
    * "check" comes before any question to the operator, "approve" immediately before the permission is granted.
    */
   guardWrite?(write: { toolCallId: string; path: string }, stage: "check" | "approve"): string | null;
+  /** The same for one verified Read in an Area turn. It can only refuse. */
+  guardRead?(path: string): string | null;
   /** Provisioned by the host store, never accepted from a client execution payload. */
   managedWorktreeRoots?: readonly string[];
   /**
@@ -207,7 +209,13 @@ export interface AgentRunRequest {
   onUpdate?: (update: AgentUpdate) => void;
   /** Called when the agent process did not confirm its end in time; `ended` settles when it finally exits. */
   onProcessUnended?: (ended: Promise<void>) => void;
+  /** Never receives the content of a write, so it may be recorded. */
   onPermission?: (request: AgentPermissionRequest) => Promise<string | null> | string | null;
+  /**
+   * Opt-in: replaces `onPermission` for a write under `autonomy` whose content the adapter can show. Only for a host that
+   * decides in memory. Without it the content is not even read.
+   */
+  onWriteReview?: (request: AgentWriteReviewRequest) => Promise<string | null> | string | null;
 }
 
 /** Provider-neutral events for an interactive execution. */
@@ -215,6 +223,16 @@ export interface AgentUpdate {
   sessionId: string;
   kind: string;
   payload: Record<string, unknown>;
+}
+
+/** Exact content of one Edit/Write waiting for a decision. It may be private: show it, never record it. */
+export interface AgentProposedChange {
+  /** Of the tool, the path, the content and the current state of the file. */
+  digest: string;
+  /** Text to be replaced. Null when the whole file is written. */
+  before: string | null;
+  after: string;
+  replaceAll: boolean;
 }
 
 export interface AgentPermissionRequest {
@@ -227,6 +245,9 @@ export interface AgentPermissionRequest {
   requiresElevation?: boolean;
   options: Array<{ id: string; name: string; kind: string }>;
 }
+
+/** Only for `onWriteReview`. */
+export interface AgentWriteReviewRequest extends AgentPermissionRequest { change: AgentProposedChange }
 
 export interface AgentRunResult {
   provider: ProviderName;

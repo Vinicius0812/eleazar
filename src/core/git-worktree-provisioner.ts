@@ -19,7 +19,7 @@ export class GitWorktreeProvisioner implements WorktreeProvisioner {
   constructor(root: string, private readonly run: GitRunner) { this.root = resolve(root); }
 
   /** Every folder is verified before the first checkout, and a failure undoes the checkouts made here. */
-  async prepare(_project: LocalProject, task: ControlRoomTask, directories: readonly LocalProjectDirectory[], signal?: AbortSignal): Promise<TaskWorktree[]> {
+  async prepare(_project: LocalProject, task: Pick<ControlRoomTask, "id" | "title">, directories: readonly LocalProjectDirectory[], signal?: AbortSignal): Promise<TaskWorktree[]> {
     const branch = taskBranchName(task);
     const taskRoot = join(this.root, safePathSegment(task.id));
     const plan: Array<PlannedCheckout & { directoryId: string; baseCommit: string }> = [];

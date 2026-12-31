@@ -163,12 +163,15 @@ describe("API de metas", () => {
   });
 });
 
-describe("ensaio das versões 6 a 9 em cópia", () => {
+describe("ensaio das versões 6 a 13 em cópia", () => {
   const older = (version: number) => {
     const connection = new Database(join(data, "control-room.sqlite"));
     try {
       connection.pragma("foreign_keys = OFF");
-      connection.exec("DROP TABLE goal_reviews");
+      connection.exec("DROP TABLE goal_actions");
+      if (version < 13) connection.exec("DROP TABLE goal_approval_decisions; DROP TABLE goal_approvals");
+      if (version < 12) connection.exec("DROP TABLE goal_worktrees");
+      if (version < 10) connection.exec("DROP TABLE goal_reviews");
       if (version < 9) connection.exec("DROP TABLE goal_run_events; DROP TABLE goal_step_attempts; DROP TABLE goal_runs");
       if (version < 8) connection.exec("DROP TABLE goal_plan_decisions; DROP TABLE goal_plans");
       if (version < 7) connection.exec("DROP TABLE goal_reservations; DROP TABLE goal_events; DROP TABLE goal_areas; DROP TABLE goal_versions; DROP TABLE goals");
@@ -194,7 +197,7 @@ describe("ensaio das versões 6 a 9 em cópia", () => {
     for (const secret of ["PRIVAD", project.id, "eleazar-metas-api-"]) expect(shown).not.toContain(secret);
   }, 20_000);
 
-  it.each([7, 8, 9])("aceita um banco da versão %i com metas e as preserva", async (version) => {
+  it.each([7, 8, 9, 10, 11, 12, 13])("aceita um banco da versão %i com metas e as preserva", async (version) => {
     goals.create(input());
     older(version);
     const report = await validateGoals({ source: data, temporary });

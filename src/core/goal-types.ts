@@ -1,6 +1,7 @@
 import type { AutonomyPolicy, EffectiveAutonomy } from "./autonomy-rules.js";
 import type { ProviderName } from "./contracts.js";
 import type { OutboundActionKind, TaskPriority } from "./control-room.js";
+import type { GoalPermissionChoice, GoalPermissions } from "./goal-permissions.js";
 import type { ProjectAreaStatus } from "./project-area.js";
 import type { RoutingStrategy } from "./routing-intelligence-types.js";
 
@@ -66,6 +67,8 @@ export interface GoalDefinition {
   routingStrategy: RoutingStrategy;
   /** May only restrict the effective policy of the project and Area, never widen it. */
   autonomyProfile: GoalAutonomyProfile;
+  /** Absent in goals from before the presets, which only read. Also only restricts. */
+  permissions?: GoalPermissionChoice | undefined;
   outbound: GoalOutboundPolicy;
 }
 
@@ -88,7 +91,8 @@ export interface Goal {
   status: GoalStatus;
   statusReason: string | null;
   statusChangedAt: string;
-  approval: { definitionVersion: number; approvedAt: string } | null;
+  /** `policy`: digest of the policies in force when it was approved. Absent in older approvals and in goals without a plan. */
+  approval: { definitionVersion: number; approvedAt: string; policy?: string | undefined } | null;
   usage: GoalUsage;
   completion: { completedAt: string; checks: GoalCriterionCheck[] } | null;
   createdAt: string;
@@ -183,8 +187,10 @@ export interface GoalStore {
 
 /** One policy per Area; `areaId` null means the whole project. */
 export type GoalAutonomy = Array<{ areaId: string | null; policy: EffectiveAutonomy }>;
+/** The matrix of one Area, or of the whole project when `areaId` is null. */
+export interface GoalPermissionScope { areaId: string | null; actions: GoalPermissions }
 /** A definition that could be saved now. Nothing was written. */
-export interface GoalValidation { definition: GoalDefinition; autonomy: GoalAutonomy }
+export interface GoalValidation { definition: GoalDefinition; autonomy: GoalAutonomy; permissions: GoalPermissionScope[] }
 /** A goal with what depends on the current registrations and clock. Reading it changes nothing. */
 export interface GoalDetails {
   goal: Goal;
@@ -194,6 +200,8 @@ export interface GoalDetails {
   referenceIssue: string | null;
   /** Null while there is a `referenceIssue`. */
   autonomy: GoalAutonomy | null;
+  /** Null while there is a `referenceIssue`. */
+  permissions: GoalPermissionScope[] | null;
 }
 export interface GoalHistory {
   events: GoalAuditEvent[];

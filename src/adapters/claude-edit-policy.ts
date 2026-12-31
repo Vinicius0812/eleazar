@@ -1,6 +1,7 @@
+import { createHash } from "node:crypto";
 import { lstatSync, realpathSync } from "node:fs";
 import { isAbsolute, join, parse, relative, resolve, sep } from "node:path";
-import type { EditPolicy, ScopedEditDecision } from "../core/contracts.js";
+import type { AgentProposedChange, EditPolicy, ScopedEditDecision } from "../core/contracts.js";
 import type { EffectiveAutonomy } from "../core/autonomy.js";
 
 interface EditTool { name?: string | null; kind?: string | null; rawInput?: unknown; _meta?: unknown; locations?: Array<{ path: string }> | null; }
@@ -91,6 +92,19 @@ export function claudeAutonomyDecision(tool: EditTool, roots: readonly string[],
     return { decision: review ? "manual" : "approve", locations: [path], identity,
       reason: review ? "A operação exige revisão." : "Operação permitida pelo perfil de autonomia." };
   } catch { return deny("Perfil ou caminho não verificável."); }
+}
+
+/** What an Edit/Write already verified would write. `identity` is the state of the file at that verification. */
+export function claudeProposedChange(tool: EditTool, identity: string): AgentProposedChange | null {
+  if (tool.kind !== "edit" || !tool.rawInput || typeof tool.rawInput !== "object") return null;
+  const fields = tool.rawInput as Record<string, unknown>;
+  const edit = tool.name === "Edit";
+  const before = edit ? fields.old_string : null;
+  const after = edit ? fields.new_string : fields.content ?? fields.file_text ?? fields.file_content;
+  if (typeof after !== "string" || (before !== null && typeof before !== "string")) return null;
+  const replaceAll = fields.replace_all === true;
+  const digest = createHash("sha256").update(JSON.stringify([tool.name, fields.file_path ?? fields.path, before, after, replaceAll, identity])).digest("hex");
+  return { digest, before, after, replaceAll };
 }
 
 function checkedRoots(roots: readonly string[], managedRoots: readonly string[]): string[] {

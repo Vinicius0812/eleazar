@@ -1,6 +1,6 @@
 /**
- * Rehearses the migration from versions 6 to 9 to version 10 over an isolated copy of a real database, with synthetic goals, plans,
- * a simulated execution and a recovery (docs/metas.md).
+ * Rehearses the migration from versions 6 to 13 to the current one over an isolated copy of a real database, with synthetic goals,
+ * plans, a simulated execution, a recovery and the records of isolation, approvals and audit (docs/metas.md).
  *
  *   npm run validate:goals -- --source "<pasta de dados>" [--json]
  *

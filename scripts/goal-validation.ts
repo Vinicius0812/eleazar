@@ -19,18 +19,21 @@ import { SqliteControlRoomStore } from "../src/persistence/sqlite-control-room-s
 import { changedTables, copyStable, integrityOf, isInside, open, same, sourceDigest, tableDigests, ValidationError, type Digests } from "./consumption-validation.js";
 
 const databaseName = "control-room.sqlite";
-/** Tables each version still lacks. */
-const missingTables: ReadonlyMap<number, readonly string[]> = new Map([
-  [6, ["goal_areas", "goal_events", "goal_plan_decisions", "goal_plans", "goal_reservations", "goal_reviews", "goal_run_events", "goal_runs", "goal_step_attempts", "goal_versions", "goals"]],
-  [7, ["goal_plan_decisions", "goal_plans", "goal_reviews", "goal_run_events", "goal_runs", "goal_step_attempts"]],
-  [8, ["goal_reviews", "goal_run_events", "goal_runs", "goal_step_attempts"]],
-  [9, ["goal_reviews"]]
-]);
-const goalTableNames = missingTables.get(6)!;
+const oldestVersion = 6;
+/** Tables by the version that creates them. Version 11 only changes the number. */
+const createdTables: ReadonlyArray<readonly [version: number, names: readonly string[]]> = [
+  [7, ["goals", "goal_versions", "goal_areas", "goal_events", "goal_reservations"]], [8, ["goal_plans", "goal_plan_decisions"]],
+  [9, ["goal_runs", "goal_step_attempts", "goal_run_events"]], [10, ["goal_reviews"]], [12, ["goal_worktrees"]],
+  [13, ["goal_approvals", "goal_approval_decisions"]], [14, ["goal_actions"]]
+];
+/** Tables a version still lacks. */
+const missingTables = (from: number) => createdTables.flatMap(([version, names]) => version > from ? names : []).sort();
+const goalTableNames = missingTables(oldestVersion);
 const syntheticTables = new Set(["projects", "project_directories", "project_areas"]);
 /** Not a real provider: the rehearsal never loads an adapter. */
 const provider = "ensaio-local";
 export const goalValidationPrefix = "eleazar-ensaio-metas-";
+const everyAction = { after: 0, limit: 500, decision: null, attemptId: null };
 
 export interface GoalValidationOptions {
   /** Data folder with the real database. Its files are only read, as bytes: SQLite never opens them. */
@@ -50,8 +53,8 @@ export interface GoalValidationReport {
 }
 
 /**
- * Migrates a copy of a version 6 to 9 database to the current one, exercises synthetic goals, plans and a simulated execution
- * in it, with a restart and a recovery, and removes the copy, also after a failure.
+ * Migrates a copy of an older database (version 6 or later) to the current one, reads the goals it already had, exercises
+ * synthetic goals, plans and a simulated execution in it, with a restart and a recovery, and removes the copy, also after a failure.
  */
 export async function validateGoals({ source, temporary = tmpdir(), signal }: GoalValidationOptions): Promise<GoalValidationReport> {
   const directory = resolve(source);
@@ -82,8 +85,8 @@ async function rehearse(live: string, folder: string, signal?: AbortSignal): Pro
   // The first opening applies the copied WAL, so what follows also covers the last changes.
   const initial = await timed("inspect", () => open(copy, (db) => {
     const version = schemaVersion(db);
-    if (!missingTables.has(version)) {
-      throw new ValidationError("schema_unexpected", `Este ensaio exige um banco na versão ${[...missingTables.keys()].join(" ou ")}; o copiado está na versão ${version}.`);
+    if (version < oldestVersion || version >= currentSchemaVersion) {
+      throw new ValidationError("schema_unexpected", `Este ensaio exige um banco nas versões ${oldestVersion} a ${currentSchemaVersion - 1}; o copiado está na versão ${version}.`);
     }
     return { version, integrity: integrityOf(db), tables: tableDigests(db) };
   }));
@@ -94,6 +97,7 @@ async function rehearse(live: string, folder: string, signal?: AbortSignal): Pro
   const shape = new Map([...initial.tables].map(([name, { columns }]) => [name, columns]));
   const migrated = open(copy, (db) => ({ version: schemaVersion(db), integrity: integrityOf(db), known: tableDigests(db, shape), tables: tableDigests(db) }));
   const created = [...migrated.tables].filter(([name]) => !initial.tables.has(name));
+  const existing = await timed("readExistingGoals", () => readExistingGoals(copy));
 
   const exercise = await timed("syntheticGoals", () => exerciseGoals(copy, folder));
   const final = await timed("checkCopy", () => open(copy, (db) => ({ version: schemaVersion(db), integrity: integrityOf(db), tables: tableDigests(db) })));
@@ -106,8 +110,9 @@ async function rehearse(live: string, folder: string, signal?: AbortSignal): Pro
   const checks = {
     sourceUnchanged: same(before, await timed("checkSource", () => sourceDigest(live))),
     schemaMigrated: migrated.version === currentSchemaVersion && final.version === currentSchemaVersion,
-    onlyGoalTablesCreated: isDeepStrictEqual(created.map(([name]) => name).sort(), missingTables.get(initial.version)) && created.every(([, { rows }]) => rows === 0),
+    onlyGoalTablesCreated: isDeepStrictEqual(created.map(([name]) => name).sort(), missingTables(initial.version)) && created.every(([, { rows }]) => rows === 0),
     migrationPreservedTables: changedTables(initial.tables, migrated.known).length === 0,
+    existingGoalsReadable: existing !== null && existing === (initial.tables.get("goals")?.rows ?? 0),
     integrity: [migrated.integrity, final.integrity].every(({ ok, foreignKeys }) => ok && foreignKeys <= initial.integrity.foreignKeys),
     syntheticSetupIsolated: changedTables(migrated.tables, baseline).every((name) => syntheticTables.has(name)),
     ...exercise.checks,
@@ -116,10 +121,13 @@ async function rehearse(live: string, folder: string, signal?: AbortSignal): Pro
     onlyGoalTablesChanged: final.tables.size === baseline.size && changed.every((name) => goalTableNames.includes(name)),
     planningReservedNothing: !changedByPlans.includes("goal_reservations"),
     planningExecutedNothing: !changedByPlans.some((name) => /^goal_(?:review|run|step)/.test(name)),
-    onlySyntheticPlans: ["goal_plans", "goal_plan_decisions"].every((name) => added(baseline, planned, name) === 3 && added(planned, final.tables, name) === 2),
+    onlySyntheticPlans: ["goal_plans", "goal_plan_decisions"].every((name) => added(baseline, planned, name) === 3 && added(planned, final.tables, name) === 3),
     // Three starts of the first goal, with one send, and the start that was cut.
     onlySyntheticRuns: added(planned, final.tables, "goal_runs") === 4 && added(planned, final.tables, "goal_step_attempts") === 2
-      && added(planned, final.tables, "goal_reservations") === 2 && added(planned, final.tables, "goal_reviews") === 2
+      && added(planned, final.tables, "goal_reservations") === 2 && added(planned, final.tables, "goal_reviews") === 2,
+    onlySyntheticIsolation: added(baseline, final.tables, "goal_worktrees") === 1 && added(baseline, final.tables, "goal_approvals") === 1
+      // The recovery may also have closed what the copied database had pending.
+      && added(baseline, final.tables, "goal_approval_decisions") >= 1 && added(baseline, final.tables, "goal_actions") === 3
   };
   return {
     formatVersion: 1, ok: Object.values(checks).every(Boolean), checks, timesMs,
@@ -129,6 +137,27 @@ async function rehearse(live: string, folder: string, signal?: AbortSignal): Pro
       foreignKeyIssuesBefore: initial.integrity.foreignKeys, foreignKeyIssuesAfter: final.integrity.foreignKeys
     }
   };
+}
+
+/** How many goals the copy already had, after reading each one with its records. Null when one is not readable. No project folder is visited. */
+function readExistingGoals(copy: string): number | null {
+  const ids = open(copy, (db) => db.prepare("SELECT id FROM goals").pluck().all() as string[]);
+  const store = new SqliteControlRoomStore(copy);
+  try {
+    return ids.every((id) => {
+      const goal = store.goals.getGoal(id);
+      store.goals.listGoalEvents(id);
+      store.goals.listGoalDefinitions(id);
+      for (const { version } of store.goals.listGoalPlans(id)) store.goals.getGoalPlan(id, version);
+      store.goals.listGoalPlanDecisions(id);
+      store.goalRuns.listGoalRuns(id);
+      store.goalRuns.listGoalStepAttempts(id);
+      store.goalRuns.listGoalReviews(id);
+      store.goalRuns.listGoalApprovals(id);
+      store.goalWorktrees.listGoalWorktrees(id);
+      return goal !== null && store.goalActions.listGoalActions(id, everyAction).items.length === 0;
+    }) ? ids.length : null;
+  } catch { return null; } finally { store.close(); }
 }
 
 /** Each `withGoals` opens and closes the database, so every step after the first one already is a restart. */
@@ -186,9 +215,10 @@ async function exerciseGoals(copy: string, folder: string): Promise<{ checks: Re
     const goals = new LocalGoalService({ store: store.goals, service, providers, ...(now ? { now } : {}) });
     return work(new LocalGoalPlanService({ goals, store: store.goals, service, providers, ...(now ? { now } : {}) }), goals);
   });
-  const planOf = (title: string) => ({ summary: "Plano sintético", steps: [{
+  const readOnly: object = { create: false, edit: false, targets: [] };
+  const planOf = (title: string, permissions = readOnly) => ({ summary: "Plano sintético", steps: [{
     id: "conferir", title, description: "Etapa do ensaio.", instructions: "Somente conferir.", projectId, areaIds: [areaId], dependsOn: [], goalCriterionIds: ["arquivo", "revisao"], criteria: [],
-    limits: { maxTokens: 500, maxDurationMinutes: 60, maxAttempts: 1 }, permissions: { create: false, edit: false, targets: [] }, priority: "normal"
+    limits: { maxTokens: 500, maxDurationMinutes: 60, maxAttempts: 1 }, permissions, priority: "normal"
   }] });
   const planned = withPlans((_plans, goals) => goals.create({ ...definition, title: "Plano sintético" }));
   const { id } = planned;
@@ -232,9 +262,9 @@ async function exerciseGoals(copy: string, folder: string): Promise<{ checks: Re
       try { return await work({ controls, executor, plans, goals, store }); } finally { await executor.closeAll(); }
     } finally { store.close(); }
   };
-  const approve = (title: string): string => {
+  const approve = (title: string, permissions?: object): string => {
     const created = withPlans((_plans, goals) => goals.create({ ...definition, title }));
-    const saved = withPlans((plans) => plans.save(created.id, { expectedRevision: plans.move(created.id, "planning", { expectedRevision: created.revision }).revision, previousVersion: null, plan: planOf(title) }));
+    const saved = withPlans((plans) => plans.save(created.id, { expectedRevision: plans.move(created.id, "planning", { expectedRevision: created.revision }).revision, previousVersion: null, plan: planOf(title, permissions) }));
     withPlans((plans) => plans.decide(created.id, decision(saved)));
     return created.id;
   };
@@ -272,13 +302,31 @@ async function exerciseGoals(copy: string, folder: string): Promise<{ checks: Re
   const finished = await acceptAndResume();
   const sentOnce = sends === 1;
 
+  // The synthetic definition has no `permissions`, as every goal saved before version 11: a plan that writes is kept, but never starts.
+  const legacyId = approve("Escrita legada", { create: true, edit: false, targets: [{ areaId, directoryId: null, path: "." }] });
+  const legacyWriteRefused = await withExecution(({ controls, goals }) => {
+    const goal = goals.get(legacyId);
+    return goal.definition.permissions === undefined && refused(() => controls.start(legacyId, request(goal)), 409) && goals.get(legacyId).status === "ready" && sends === 1;
+  });
+
   const cutId = approve("Queda sintética");
   // Closing the database between the reservation and the answer leaves exactly what a killed host leaves.
   await withExecution(({ goals, plans, store }) => {
     const { requestId, expectedRevision, planVersion, definitionVersion } = request(goals.get(cutId));
     const check: Parameters<typeof store.goalRuns.startGoalRun>[1] = (goal, record, steps) => { plans.assertRunnable(goal, record, steps); };
     const { run } = store.goalRuns.startGoalRun({ id: requestId, goalId: cutId, expectedRevision, planVersion, definitionVersion, now: new Date() }, check);
-    store.goalRuns.beginGoalStep({ runId: run.id, stepId: "conferir", provider, model: null, expectedRevision: goals.get(cutId).revision, now: new Date() }, check);
+    const attempt = store.goalRuns.beginGoalStep({ runId: run.id, stepId: "conferir", provider, model: null, expectedRevision: goals.get(cutId).revision, now: new Date() }, check);
+    // Records only: no Git, no checkout and no agent.
+    const at = new Date().toISOString();
+    const context = { goalId: cutId, runId: run.id, attemptId: attempt.id, stepId: "conferir" };
+    store.goalWorktrees.recordGoalWorktree({ goalId: cutId, directoryId, path: join(folder, "worktree-sintetica"), branch: "eleazar/meta-sintetica", baseCommit: "0".repeat(40),
+      repository: join(folder, "repositorio-sintetico"), identity: "sintetica", sourceDirty: true, createdAt: at });
+    store.goalRuns.requestGoalApproval({ ...context, id: randomUUID(), toolCallId: "sintetica", action: "create", path: "resultado.md", planVersion, definitionVersion,
+      goalRevision: goals.get(cutId).revision, contentDigest: null, fingerprint: "0".repeat(64), requestedAt: at, expiresAt: new Date(Date.now() + 600_000).toISOString() });
+    const action = { ...context, toolCallId: null, action: "create" as const, path: "resultado.md", reason: "Registro do ensaio.", at };
+    store.goalActions.recordGoalAction({ ...action, decision: "authorized", code: "policy" });
+    store.goalActions.recordGoalAction({ ...action, decision: "refused", code: "out_of_scope", path: null });
+    store.goalActions.recordGoalAction({ ...action, decision: "unexpected", code: "observed", action: "unknown" });
   });
   const recovery = await withExecution(({ controls, executor, goals }) => {
     const recovered = executor.recoverInterrupted();
@@ -287,6 +335,15 @@ async function exerciseGoals(copy: string, folder: string): Promise<{ checks: Re
     return { recovered, view, resumeRefused, again: executor.recoverInterrupted() };
   });
   const cut = recovery.view;
+  const isolated = await withExecution(({ store }) => ({
+    worktrees: store.goalWorktrees.listGoalWorktrees(cutId), approvals: store.goalRuns.listGoalApprovals(cutId), actions: store.goalActions.listGoalActions(cutId, everyAction).items,
+    lateRefused: refused(() => { store.goalActions.recordGoalAction({ ...store.goalActions.listGoalActions(cutId, everyAction).items[0]! }); }, 409)
+  }));
+  // One statement at a time, over rows that exist: without the trigger it would really change the copy.
+  const immutable = open(copy, (db) => ["goal_worktrees", "goal_approvals", "goal_approval_decisions", "goal_actions"].every((name) =>
+    [`UPDATE ${name} SET rowid = rowid`, `DELETE FROM ${name}`].every((sql) => {
+      try { db.exec(sql); return false; } catch (error) { return error instanceof Error && error.message.includes("append-only"); }
+    })));
 
   return { baseline, planned: afterPlans, checks: {
     executionWaitedForOperator: waitedForOperator,
@@ -296,6 +353,12 @@ async function exerciseGoals(copy: string, folder: string): Promise<{ checks: Re
     executionSentOnce: sentOnce,
     recoveryPausedTheCut: recovery.recovered === 1 && recovery.again === 0 && cut.goal.status === "paused" && cut.run?.status === "paused" && cut.attempts[0]?.state === "interrupted",
     recoveryResentNothing: recovery.resumeRefused && cut.next?.action === "replan" && sends === 1,
+    legacyWriteRefused,
+    isolationSurvivedRestart: isolated.worktrees.length === 1 && isolated.worktrees[0]!.sourceDirty && isolated.worktrees[0]!.branch === "eleazar/meta-sintetica",
+    restartClosedApproval: isolated.approvals.length === 1 && isolated.approvals[0]!.outcome === "cancelled",
+    auditSurvivedRestart: isDeepStrictEqual(isolated.actions.map(({ sequence, decision: found }) => [sequence, found]), [[1, "authorized"], [2, "refused"], [3, "unexpected"]]),
+    lateAuthorizationRefused: isolated.lateRefused,
+    newTablesAppendOnly: immutable,
     stalePlanRefused, lateReviewRefused, approvalSurvivedRestart,
     replanningDroppedApproval: approvalDropped && third.approval === null && last.approval?.planVersion === 3,
     approvalStartedNothing: last.goal.status === "ready" && last.goal.usage.attempts === 0 && last.goal.usage.tokens === 0,

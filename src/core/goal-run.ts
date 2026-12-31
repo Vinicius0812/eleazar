@@ -1,10 +1,11 @@
 import { hasSecret } from "./coordination-review.js";
 import { conflict } from "./errors.js";
+import { goalPermissionMatrix } from "./goal-permissions.js";
 import { orderGoalSteps } from "./goal-plan-analysis.js";
 import type { GoalStep, GoalStepLimits, GoalStepStatus } from "./goal-plan-types.js";
 import type { GoalAttemptState, GoalNextAction, GoalStepAttempt, GoalStepChecks } from "./goal-run-types.js";
 import { evaluateGoalCriteria } from "./goal-state.js";
-import type { Goal } from "./goal-types.js";
+import type { Goal, GoalDefinition } from "./goal-types.js";
 
 /** Pure rules of the supervised execution. */
 
@@ -36,10 +37,15 @@ export function nextGoalAction(steps: readonly GoalStep[], attempts: readonly Go
     ? { ...found, action: "replan", reason: `A etapa ${step.id} esgotou o próprio teto. Peça um novo plano.` } : { ...found, action: "retry" };
 }
 
-/** This version of the execution has no isolation for writes, so the whole plan is refused before anything is sent. */
-export function assertReadOnlySteps(steps: readonly GoalStep[]): void {
-  const writers = steps.filter(({ status, permissions }) => status !== "completed" && (permissions.create || permissions.edit || permissions.targets.length > 0));
-  if (writers.length) throw conflict(`A execução de metas só aceita etapas de leitura. Pedem escrita: ${writers.map(({ id }) => id).join(", ")}.`);
+/**
+ * Refuses the whole plan, before anything is sent, when a step writes more than the permissions chosen for the goal. Goals
+ * without a choice only read. The current policies and the isolation are checked by the dispatcher in each step.
+ */
+export function assertPermittedSteps({ permissions: choice }: Pick<GoalDefinition, "permissions">, steps: readonly GoalStep[]): void {
+  const matrix = goalPermissionMatrix(choice);
+  const refused = steps.filter(({ status, permissions: { create, edit, targets } }) => status !== "completed" &&
+    ((create && matrix.create === "deny") || (edit && matrix.edit === "deny") || (!create && !edit && targets.length > 0)));
+  if (refused.length) throw conflict(`Com as permissões escolhidas, esta meta só aceita etapas de leitura ou com as escritas liberadas. Recusadas: ${refused.map(({ id }) => id).join(", ")}.`);
 }
 
 /** What is left of the ceilings, which cover all the attempts. An unknown consumption counts as everything it could have used. */

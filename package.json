@@ -26,6 +26,7 @@
     "smoke:provider": "tsx scripts/smoke-providers.ts",
     "smoke:goal-planner": "tsx scripts/smoke-goal-planner.ts",
     "smoke:goal-execution": "tsx scripts/smoke-goal-execution.ts",
+    "smoke:goal-write": "tsx scripts/smoke-goal-write.ts",
     "validate:routing-ui": "tsx scripts/validate-consumption-ui.ts --page routing",
     "validate:consumption":"tsx scripts/validate-consumption.ts",
     "validate:goals": "tsx scripts/validate-goals.ts",

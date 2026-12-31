@@ -1,5 +1,6 @@
 import { statusError } from "../../core/errors.js";
-import { goalStatuses, type GoalFilter, type GoalStatus } from "../../core/goal-types.js";
+import { goalPermissionCatalog } from "../../core/goal-permissions.js";
+import { goalStatuses,type GoalFilter, type GoalStatus } from "../../core/goal-types.js";
 import { json, positiveParameter, readBody, type JsonBody } from "../http.js";
 import type { RouteContext } from "./context.js";
 
@@ -10,16 +11,17 @@ const bodyLimit = 131_072;
 export async function routeGoals({ goals, request, response, method, url }: RouteContext): Promise<boolean> {
   if (url.pathname !== root && !url.pathname.startsWith(`${root}/`)) return false;
   if (method !== "GET" && method !== "POST") return false;
-  const match = /^\/([^/]+)(?:\/(cancel|archive|history))?$/.exec(url.pathname.slice(root.length));
+  const match = /^\/([^/]+)(?:\/(cancel|archive|history|permissions))?$/.exec(url.pathname.slice(root.length));
   if (url.pathname !== root && !match) return false;
   const action = match?.[2];
-  if (match && (method === "GET" ? action === "cancel" || action === "archive" : action === "history")) return false;
+  if (match && action && (method === "GET") !== (action === "history")) return false;
   if (!goals) throw new Error("Metas não configuradas neste host local.");
   if (!match) {
     if (method === "POST") return json(response, 201, goals.create(await readBody(request, bodyLimit)));
     return json(response, 200, goals.list(filterOf(url)));
   }
   if (method === "POST" && url.pathname === `${root}/validate`) return json(response, 200, goals.validate(await readBody(request, bodyLimit)));
+  if (method === "GET" && url.pathname === `${root}/permissions`) return json(response, 200, goalPermissionCatalog);
   const id = decodeURIComponent(match[1]!);
   if (method === "GET") return json(response, 200, action === "history" ? goals.history(id) : goals.details(id));
 
@@ -28,7 +30,8 @@ export async function routeGoals({ goals, request, response, method, url }: Rout
     throw statusError("Informe em expectedRevision a revisão da meta que está vendo.", 400);
   }
   if (action === undefined) return json(response, 200, goals.update(id, fields, expectedRevision));
-  assertOnly(fields, action === "cancel" ? ["reason"] : []);
+  assertOnly(fields, action === "cancel" ? ["reason"] : action === "permissions" ? ["permissions"] : []);
+  if (action === "permissions") return json(response, 200, goals.choosePermissions(id, fields.permissions, expectedRevision));
   return json(response, 200, action === "cancel" ? goals.cancel(id, expectedRevision, fields.reason) : goals.archive(id, expectedRevision));
 }
 

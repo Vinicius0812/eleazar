@@ -1,17 +1,32 @@
 import { statusError } from "../../core/errors.js";
+import { goalActionDecisions, type GoalActionQuery } from "../../core/goal-isolation-types.js";
 import { streamEvents } from "../event-stream.js";
 import { json, readBody } from "../http.js";
 import type { RouteContext } from "./context.js";
 
-const address = /^\/api\/control-room\/goals\/([^/]+)\/execution(?:\/(events|start|resume|retry|pause|cancel|replan|review)|\/answers\/([^/]+))?$/;
+const address = /^\/api\/control-room\/goals\/([^/]+)\/execution(?:\/(events|approvals|actions|start|resume|retry|pause|cancel|replan|review)|\/answers\/([^/]+))?$/;
+const decision = /^\/api\/control-room\/goals\/([^/]+)\/execution\/approvals\/([^/]+)$/;
+const compatibility = "/api/control-room/goals/execution/compatibility";
 const bodyLimit = 65_536;
 
 /** Supervised execution of an approved goal. Only `start`, `resume` and `retry` may send something to a provider, one step at a time. */
 export async function routeGoalExecution({ goalExecution, request, response, method, url }: RouteContext): Promise<boolean> {
+  if (method === "GET" && url.pathname === compatibility) {
+    if (!goalExecution) throw new Error("Execução de metas não configurada neste host local.");
+    return json(response, 200, goalExecution.compatibility());
+  }
+  const decided = method === "POST" ? decision.exec(url.pathname) : null;
+  if (decided) {
+    const approvals = approvalsOf(goalExecution);
+    const [goalId, approvalId] = [decodeURIComponent(decided[1]!), decodeURIComponent(decided[2]!)];
+    const body = await readBody(request, bodyLimit);
+    response.setHeader("cache-control", "no-store");
+    return json(response, 200, safely(() => approvals.respond(goalId, approvalId, body)));
+  }
   const match = address.exec(url.pathname);
   if (!match) return false;
   const [, encoded, action, encodedAttempt] = match;
-  const reads = action === undefined || action === "events";
+  const reads = action === undefined || action === "events" || action === "approvals" || action === "actions";
   if (method !== (reads ? "GET" : "POST")) return false;
   if (!goalExecution) throw new Error("Execução de metas não configurada neste host local.");
   const { controls } = goalExecution;
@@ -22,6 +37,15 @@ export async function routeGoalExecution({ goalExecution, request, response, met
   if (action === "events") {
     streamEvents(request, response, safely(() => goalExecution.events(id)));
     return true;
+  }
+  if (action === "approvals") {
+    const approvals = approvalsOf(goalExecution);
+    return json(response, 200, safely(() => approvals.list(id)));
+  }
+  if (action === "actions") {
+    const { actions } = goalExecution;
+    if (!actions) throw new Error("Auditoria de metas não configurada neste host local.");
+    return json(response, 200, safely(() => actions(id, actionQuery(url.searchParams))));
   }
   if (encodedAttempt !== undefined) {
     const attemptId = decodeURIComponent(encodedAttempt);
@@ -45,6 +69,28 @@ export async function routeGoalExecution({ goalExecution, request, response, met
     case "replan": return json(response, 200, safely(() => controls.replan(id, body)));
     default: return json(response, 200, safely(() => controls.review(id, body)));
   }
+}
+
+function approvalsOf(goalExecution: RouteContext["goalExecution"]) {
+  if (!goalExecution?.approvals) throw new Error("Aprovações de metas não configuradas neste host local.");
+  return goalExecution.approvals;
+}
+
+function actionQuery(params: URLSearchParams): GoalActionQuery {
+  const names = [...params.keys()];
+  if (new Set(names).size !== names.length || names.some((name) => !["after", "limit", "decision", "attemptId"].includes(name))) throw statusError("Filtro da auditoria inválido.", 400);
+  const number = (name: string, fallback: number, min: number, max: number) => {
+    const text = params.get(name);
+    if (text === null) return fallback;
+    const value = /^\d{1,15}$/.test(text) ? Number(text) : -1;
+    if (value < min || value > max) throw statusError(`O filtro ${name} deve ficar entre ${min} e ${max}.`, 400);
+    return value;
+  };
+  const asked = params.get("decision");
+  const decision = goalActionDecisions.find((item) => item === asked) ?? null;
+  const attemptId = params.get("attemptId");
+  if ((asked !== null && decision === null) || attemptId === "") throw statusError("Filtro da auditoria inválido.", 400);
+  return { after: number("after", 0, 0, 999_999_999_999_999), limit: number("limit", 100, 1, 500), decision, attemptId };
 }
 
 /** Only refusals with a status were written for the operator. Anything else may quote a path or the database. */

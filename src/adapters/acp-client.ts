@@ -10,7 +10,7 @@ import * as acp from "@agentclientprotocol/sdk";
 import { gitEnvironment } from "../core/git-environment.js";
 import { recordedAutonomy, type EffectiveAutonomy } from "../core/autonomy.js";
 import { agentProcesses, terminateProcessTree } from "./process-tree.js";
-import type { AgentRunRequest, AgentRunResult, EditPolicy, ProviderName, ScopedEditDecision, TokenUsage } from "../core/contracts.js";
+import type { AgentPermissionRequest, AgentProposedChange, AgentRunRequest, AgentRunResult, EditPolicy, ProviderName, ScopedEditDecision, TokenUsage } from "../core/contracts.js";
 
 export interface AcpRuntime { path: string; version: string; source: string; }
 /** Executable and fixed arguments of the ACP server. Never built from user input. */
@@ -86,6 +86,8 @@ export class AcpClient {
     reportedToolName?: (tool: acp.ToolCallUpdate) => string | undefined;
     autonomyDecision?: (tool: acp.ToolCallUpdate, roots: readonly string[], policy: EditPolicy, autonomy: EffectiveAutonomy,
       managedRoots?: readonly string[], area?: boolean) => ScopedEditDecision & { identity?: string };
+    /** Content of a write that `autonomyDecision` left for the operator. Only used for a turn with `onWriteReview`. */
+    proposedChange?: (tool: acp.ToolCallUpdate, identity: string) => AgentProposedChange | null;
     areaReadDecision?: (tool: acp.ToolCallUpdate, root: string) => ScopedEditDecision;
     editDecision?: (tool: acp.ToolCallUpdate, roots: readonly string[], policy: EditPolicy, managedRoots?: readonly string[], area?: boolean) => ScopedEditDecision;
   }) {}
@@ -134,8 +136,8 @@ export class AcpClient {
       request.tools || request.images?.length || request.additionalDirectories?.length || request.sessionId)) {
       return { provider: this.provider, status: "error", response: "", durationMs: 0, error: "Sessão incompatível com o escopo de Área." };
     }
-    if (request.guardWrite && !request.assertAreaScope) {
-      return { provider: this.provider, status: "error", response: "", durationMs: 0, error: "A verificação de escrita exige um escopo de Área." };
+    if ((request.guardWrite || request.guardRead) && !request.assertAreaScope) {
+      return { provider: this.provider, status: "error", response: "", durationMs: 0, error: "A verificação de leitura ou escrita exige um escopo de Área." };
     }
     if (request.tools === "deny" && !this.deps.supportsToolDenial) {
       return { provider: this.provider, status: "error", response: "", durationMs: 0, error: "Este provedor não oferece sessão sem ferramentas. Continue manualmente." };
@@ -345,8 +347,10 @@ export class AcpClient {
         const locations = rawLocations.slice(0, 20).map((item) => item.path.slice(0, 500));
         const roots = [request.cwd, ...(request.additionalDirectories ?? [])];
         // Reads never reach the host's write guard. An unknown location is refused, not ignored.
-        const guard = (path: string | undefined, stage: "check" | "approve") => !request.guardWrite || params.toolCall.name === "Read" ? null
-          : path ? request.guardWrite({ toolCallId: params.toolCall.toolCallId, path }, stage) : "Escrita sem arquivo verificável.";
+        const guard = (path: string | undefined, stage: "check" | "approve") => {
+          if (params.toolCall.name === "Read") return !request.guardRead ? null : path ? request.guardRead(path) : "Leitura sem arquivo verificável.";
+          return !request.guardWrite ? null : path ? request.guardWrite({ toolCallId: params.toolCall.toolCallId, path }, stage) : "Escrita sem arquivo verificável.";
+        };
         if (request.autonomy && request.editPolicy && this.deps.autonomyDecision) {
           if (params.sessionId !== activeSession) return cancelled;
           const { toolCall, sessionId } = params;
@@ -361,7 +365,8 @@ export class AcpClient {
           const action = verified.identity?.split(":", 1)[0];
           const title = action === "read" ? "Ler arquivo" : action === "create" ? "Criar arquivo" : "Alterar arquivo";
           const audit = (approved: boolean, reason: string) => request.onUpdate?.({ sessionId, kind: "permission_auto_decision",
-            payload: { toolCallId: toolCall.toolCallId, toolName: name, locations: [...verified.locations], mode: editPolicy,
+            // The audit of a goal, the only one with a guard of reads, also classifies a path that was refused without being verified.
+            payload: { toolCallId: toolCall.toolCallId, toolName: name, locations: verified.locations.length || !request.guardRead ? [...verified.locations] : locations.slice(0, 1), mode: editPolicy,
               decision: approved ? "approved" : "denied", optionId: approved ? once[0]!.id : null, reason } });
           if (!safe || verified.decision === "deny" || !verified.identity) {
             audit(false, safe ? verified.reason : "Solicitação sem opção temporária segura ou fora do escopo.");
@@ -375,10 +380,13 @@ export class AcpClient {
             while (options.some(item => item.id === `eleazar:reject_once:${rejectIndex}`)) rejectIndex += 1;
             const localRejectId = `eleazar:reject_once:${rejectIndex}`;
             const fallbackReject = reject ? [] : [{ id: localRejectId, kind: "reject_once" as const, name: "Recusar" }];
-            const choice = await request.onPermission?.({ sessionId, toolCallId: toolCall.toolCallId, title,
+            const asked: AgentPermissionRequest = { sessionId, toolCallId: toolCall.toolCallId, title,
               toolName: title, toolKind: name === "Read" ? "read" : "edit", locations: [...verified.locations], requiresElevation: false,
               options: [...options.filter(item => item.kind === "allow_once" || item.kind === "reject_once")
-                .map(({ id, kind }) => ({ id, kind, name: kind === "allow_once" ? "Permitir uma vez" : "Recusar" })), ...fallbackReject] });
+                .map(({ id, kind }) => ({ id, kind, name: kind === "allow_once" ? "Permitir uma vez" : "Recusar" })), ...fallbackReject] };
+            // The general callback may record what it receives, so the content only goes to the channel made for it.
+            const change = request.onWriteReview && name !== "Read" ? this.deps.proposedChange?.(toolCall, verified.identity) : null;
+            const choice = await (change && request.onWriteReview ? request.onWriteReview({ ...asked, change }) : request.onPermission?.(asked));
             if (!live()) return cancelled;
             if (choice !== once[0]!.id) {
               return choice && reject?.id === choice

@@ -13,10 +13,11 @@ import {
 } from "../core/goal-plan-types.js";
 import { createGoalPlan, reviseGoalPlan } from "../core/goal-plan.js";
 import { chargedGoal, checkGoalBudgets, goalAvailable, goalPlanBalance, scheduleGoalSteps } from "../core/goal-planning.js";
+import { goalPermissions } from "../core/goal-policy.js";
 import { transitionGoal } from "../core/goal-state.js";
 import type { Goal, GoalStatus, GoalStore } from "../core/goal-types.js";
 import { goalFields, invalid } from "../core/goal.js";
-import { goalPlanContext, physicalScopeIssues } from "./goal-context.js";
+import { goalPlanContext, goalPolicyDigest, physicalScopeIssues } from "./goal-context.js";
 import type { GoalPlanner, GoalPlanningResult } from "./goal-planner.js";
 import type { LocalGoalService } from "./goals.js";
 import { ProjectAreas } from "./project-areas.js";
@@ -62,9 +63,11 @@ export class LocalGoalPlanService {
     const { goal, referenceIssue } = this.options.goals.details(goalId);
     const record = this.options.store.getGoalPlan(goalId);
     const obsolete = record !== null && record.plan.goalDefinitionVersion !== goal.definitionVersion;
+    const steps = record && !obsolete && referenceIssue === null ? record.plan.steps : null;
     return {
-      goal, record, obsolete, approval: this.options.store.goalPlanApproval(goalId), planning: this.#isPlanning(goalId),
-      analysis: record && !obsolete && referenceIssue === null ? this.#analyze(goal, record.plan.steps, this.#now()) : null
+      goal, record, obsolete, approval: this.#policyChanged(goal) ? null : this.options.store.goalPlanApproval(goalId), planning: this.#isPlanning(goalId),
+      analysis: steps && this.#analyze(goal, steps, this.#now()),
+      permissions: steps && steps.map((step) => ({ stepId: step.id, scopes: goalPermissions(this.options.service.store, goal.definition, step) }))
     };
   }
 
@@ -145,7 +148,8 @@ export class LocalGoalPlanService {
   decide(goalId: string, input: unknown): GoalPlanView {
     const request = read(decisionSchema, input);
     const now = this.#now();
-    this.options.store.decideGoalPlan({ goalId, ...request, now }, (goal, record) => { this.assertRunnable(goal, record, record.plan.steps, now); });
+    this.options.store.decideGoalPlan({ goalId, ...request, now }, (goal, record) => { this.assertRunnable(goal, record, record.plan.steps, now); },
+      ({ definition }) => goalPolicyDigest(this.options.service, definition));
     return this.view(goalId);
   }
 
@@ -155,6 +159,12 @@ export class LocalGoalPlanService {
     if (context.references.project?.directoryIds[0] !== review.directoryIds[0]) {
       throw conflict("A pasta principal do projeto mudou depois deste plano. Salve uma nova versão antes de aprovar.");
     }
+    if (this.#policyChanged(goal)) throw conflict("Uma política mudou depois da aprovação, que não vale mais. Replaneje e aprove de novo.");
+  }
+
+  /** Any change counts, even one that only restricts. Approvals from before the digest are checked by the analysis alone. */
+  #policyChanged({ approval, definition }: Goal): boolean {
+    return approval?.policy !== undefined && approval.policy !== goalPolicyDigest(this.options.service, definition);
   }
 
   #savePlanned({ plan, analysis, goalRevision, previousVersion, requestId, schedule, balance, recommendations, warnings, planner }: GoalPlanningResult): void {

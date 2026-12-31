@@ -1,8 +1,11 @@
 import type { ProviderName } from "./contracts.js";
+import type { GoalApproval, GoalApprovalClose, GoalApprovalRequest } from "./goal-approval-types.js";
+import type { GoalWorktreeView } from "./goal-isolation-types.js";
+import type { GoalNightView } from "./goal-night.js";
 import type { GoalPlanRecord, GoalStep } from "./goal-plan-types.js";
 import type { Goal, GoalCriterion, GoalCriterionCheck } from "./goal-types.js";
 
-/** Contracts of the supervised execution of a goal. One step at a time, read only. No Node imports here. */
+/** Contracts of the supervised execution of a goal. One step at a time; writes only in its worktree. No Node imports here. */
 
 export const goalRunStatuses = ["running", "completed", "paused", "expired", "stopped"] as const;
 /** "stopped": the goal left the execution by another way, such as a cancellation. */
@@ -59,7 +62,7 @@ export interface GoalStepAttempt {
 }
 
 export const goalRunEventTypes = ["run_started", "step_sending", "step_answered", "step_completed", "step_failed", "step_interrupted", "step_not_sent",
-  "verification_pending", "review_recorded", "run_ended"] as const;
+  "verification_pending", "review_recorded", "approval_requested", "approval_closed", "run_ended"] as const;
 export interface GoalRunEvent {
   goalId: string;
   /** Grows by one in each goal, across its runs. Used as the cursor to resume the reading. */
@@ -140,6 +143,12 @@ export interface GoalRunView {
   attempts: GoalStepAttempt[];
   decisions: GoalPendingDecision[];
   reviews: GoalReview[];
+  /** Where the work of the goal is. Empty while it never wrote. */
+  worktrees: GoalWorktreeView[];
+  /** Actions of the agent waiting for the operator. Their content is only in the list of approvals. */
+  approvals: GoalApproval[];
+  /** Window and final summary of the latest run. Null in other profiles, or after the definition changed. */
+  night: GoalNightView | null;
 }
 
 export interface GoalRunStart {
@@ -189,6 +198,15 @@ export interface GoalRunStore {
   listGoalReviews(goalId: string): GoalReview[];
   /** Only while paused, for an answer waiting for verification or for the final one. Repeating the same request writes nothing. */
   recordGoalReview(request: GoalReviewRequest): GoalReview;
+  /** Oldest first. */
+  listGoalApprovals(goalId: string): GoalApproval[];
+  /** Only for the attempt being sent, in the revision in force. One request for each tool call. */
+  requestGoalApproval(request: GoalApprovalRequest): GoalApproval;
+  /**
+   * Writes the only outcome of a request. A decision of the operator about an action that is no longer current becomes
+   * "expired" or "cancelled". `closed` false: it already had an outcome, and nothing was written.
+   */
+  closeGoalApproval(id: string, close: GoalApprovalClose, now: Date): { approval: GoalApproval; closed: boolean };
   /** Whatever was being sent becomes interrupted. A goal that already left the execution keeps its state. */
   endGoalRun(runId: string, end: GoalRunEnd, now: Date): GoalRun;
   /** Once at startup, with the host lock held. Pauses what a restart cut and sends nothing. Returns how many runs. */

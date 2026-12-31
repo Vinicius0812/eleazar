@@ -201,14 +201,14 @@ O aplicativo não se atualiza sozinho. Seus dados em `%APPDATA%\Eleazar\.eleazar
 
 #### Backup antes de atualizar
 
-Na primeira abertura, uma versão nova atualiza o formato do banco SQLite. A **migração 10**, a mais recente, cria a tabela de decisões de verificação das [metas](metas.md); a 9, as de execução; a 8, as de planos e decisões; e a 7, as de metas. As tabelas começam vazias, e os dados existentes não mudam. Se a migração falhar, o banco fica como estava. Se der certo, não há como desfazê-la: não use uma versão anterior com os mesmos dados. Para voltar, é preciso um backup feito **antes** da primeira abertura da versão nova.
+Na primeira abertura, uma versão nova atualiza o formato do banco SQLite. As **migrações 7 a 14** são das [metas](metas.md): cadastro, planos, execuções, decisões, permissões, worktrees, aprovações e, na 14, a auditoria das ações. As tabelas começam vazias, e os dados existentes não mudam. Se a migração falhar, o banco fica como estava. Se der certo, não há como desfazê-la: não use uma versão anterior com os mesmos dados. Para voltar, é preciso um backup feito **antes** da primeira abertura da versão nova.
 
 1. Com o Eleazar ocioso, use **Configurações → Sistema → Dados e backup → Criar backup local**.
 2. Copie a pasta inteira do backup, criada em `%APPDATA%\Eleazar\.eleazar\backups`, para outro local privado. Ela pode conter conversas e anexos com dados sensíveis.
 
 Não copie só o `control-room.sqlite` com o aplicativo aberto: a cópia pode ficar incompleta.
 
-**Esquema 10:** o backup precisa ser feito antes de abrir a versão nova, esteja o banco na versão 6, 7, 8 ou 9. Pelo repositório, rode também o [ensaio em cópia](metas.md#ensaio-da-migração-em-uma-cópia); ele não substitui o backup.
+**Esquema 14:** o backup precisa ser feito antes de abrir a versão nova, esteja o banco em qualquer versão de 6 a 13. Ele não inclui as worktrees das metas, que ficam em `goal-worktrees` na pasta de dados. Pelo repositório, rode também o [ensaio em cópia](metas.md#ensaio-da-migração-em-uma-cópia); ele não substitui o backup.
 
 Quem usa o Eleazar pelo repositório pode rodar, na raiz e antes de iniciar o código novo, o comando abaixo. Ele lê o banco sem migrá-lo.
 

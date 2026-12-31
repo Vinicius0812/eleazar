@@ -2,6 +2,7 @@ import { z } from "zod";
 
 import { hasSecret } from "../core/coordination-review.js";
 import { conflict, statusError } from "../core/errors.js";
+import { goalNightOf, goalNightSettings, goalNightView, goalUnattendedAvailable, type GoalNightView } from "../core/goal-night.js";
 import type { GoalPlanStore } from "../core/goal-plan-types.js";
 import { nextGoalAction } from "../core/goal-run.js";
 import type { GoalAnswerView, GoalNextAction, GoalRun, GoalRunStore, GoalRunView, GoalStepAttempt } from "../core/goal-run-types.js";
@@ -12,6 +13,7 @@ import type { GoalExecutor } from "./goal-executor.js";
 import type { GoalStepMemories } from "./goal-memories.js";
 import type { LocalGoalPlanService } from "./goal-plans.js";
 import type { GoalCriterionInspection, LocalGoalVerifier } from "./goal-verifier.js";
+import type { GoalWorktrees } from "./goal-worktrees.js";
 import type { LocalGoalService } from "./goals.js";
 
 const { id, key, line, version } = goalFields;
@@ -30,6 +32,14 @@ function read<T>(schema: z.ZodType<T>, input: unknown): T {
   return result.data;
 }
 
+/** A night goal is not released to run alone: whoever starts it confirms that they will follow it. */
+function attended({ definition }: Goal, input: unknown): unknown {
+  if (goalUnattendedAvailable || !goalNightSettings(definition) || typeof input !== "object" || input === null) return input;
+  const { confirmAttended, ...request } = input as Record<string, unknown>;
+  if (confirmAttended !== true) throw conflict("A Madrugada sem acompanhamento só será liberada na 10.5. Para iniciar agora, confirme em confirmAttended que você vai acompanhar.");
+  return request;
+}
+
 export interface LocalGoalControlsOptions {
   goals: Pick<LocalGoalService, "get" | "cancel">;
   plans: Pick<LocalGoalPlanService, "move">;
@@ -41,6 +51,7 @@ export interface LocalGoalControlsOptions {
   answers: { answer(attemptId: string): GoalAnswerView };
   /** Memories chosen in each start. Without it, a request that brings any is refused. */
   memories?: Pick<GoalStepMemories, "check" | "use">;
+  worktrees?: Pick<GoalWorktrees, "view"> | undefined;
   now?: () => Date;
 }
 interface Progress { planVersion: number; next: GoalNextAction; found: GoalCriterionInspection[]; attemptId: string | null; stepId: string | null }
@@ -57,14 +68,23 @@ export class LocalGoalControls {
     const goal = goals.get(goalId);
     const progress = this.#progress(goal);
     const current = store.getGoalPlan(goalId)?.plan.version;
+    const run = runs.listGoalRuns(goalId).at(-1) ?? null;
     return {
-      goal, run: runs.listGoalRuns(goalId).at(-1) ?? null, active: executor.hasActive(goalId), next: progress?.next ?? null,
+      goal, run, active: executor.hasActive(goalId), next: progress?.next ?? null,
       attempts: current === undefined ? [] : runs.listGoalStepAttempts(goalId, current),
       decisions: (goal.status === "paused" && progress?.found || []).filter(({ check }) => check === null).map(({ source, criterion, hostIssue }) => ({
         attemptId: progress!.attemptId, stepId: progress!.stepId, source, criterionId: criterion.id, description: criterion.description, kind: criterion.kind, hostIssue
       })),
-      reviews: runs.listGoalReviews(goalId)
+      reviews: runs.listGoalReviews(goalId), worktrees: this.options.worktrees?.view(goalId) ?? [],
+      approvals: runs.listGoalApprovals(goalId).filter(({ outcome }) => outcome === null), night: run && this.#night(goal, run)
     };
+  }
+
+  #night({ id: goalId, definition, definitionVersion }: Goal, run: GoalRun): GoalNightView | null {
+    const { runs, store } = this.options;
+    const night = run.definitionVersion === definitionVersion ? goalNightOf(definition, run) : null;
+    return night && goalNightView(night, run, { steps: store.getGoalPlan(goalId, run.planVersion)?.plan.steps ?? [],
+      attempts: runs.listGoalStepAttempts(goalId, run.planVersion), approvals: runs.listGoalApprovals(goalId), now: this.options.now?.() ?? new Date() });
   }
 
   /** The first start of an approved plan. */
@@ -162,8 +182,9 @@ export class LocalGoalControls {
     return { ...base, attemptId, stepId, found: verifier.inspect({ goal, planVersion: plan.version, step, attempt: { id: attemptId } }) };
   }
 
-  #launch(goal: Goal, input: unknown): GoalRun {
+  #launch(goal: Goal, asked: unknown): GoalRun {
     const { executor, memories } = this.options;
+    const input = attended(goal, asked);
     if (!memories || typeof input !== "object" || input === null) return executor.start(goal.id, input);
     const { memories: chosen, ...request } = input as Record<string, unknown>;
     // A repeated request keeps the selection of the first one.

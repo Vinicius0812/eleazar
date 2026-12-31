@@ -53,10 +53,12 @@ import { listPrices } from "./consumption-plan-rows.js";
 import { readUnifiedUsage } from "./consumption-readings.js";
 import { SqliteAutomationStore } from "./sqlite-automation-store.js";
 import { SqliteConsumptionStore } from "./sqlite-consumption-store.js";
+import { SqliteGoalActionStore } from "./sqlite-goal-action-store.js";
 import { SqliteGoalRunStore } from "./sqlite-goal-run-store.js";
 import { SqliteGoalStore } from "./sqlite-goal-store.js";
+import { SqliteGoalWorktreeStore } from "./sqlite-goal-worktree-store.js";
 import type { BudgetTurn } from "../core/budget-admission.js";
-import { assertSupportedSchema, automationLeanContext, automationTables, consumptionRecords, executionPreferences, goalPlanTables, goalReviewTables, goalRunTables, goalTables, lookupIndexes, migrateSchema, type Migration } from "./control-room-migrations.js";
+import { assertSupportedSchema, automationLeanContext, automationTables, consumptionRecords, executionPreferences, goalActionTables, goalApprovalTables, goalPermissionRecords, goalPlanTables, goalReviewTables, goalRunTables, goalTables, goalWorktreeTables, lookupIndexes, migrateSchema, type Migration } from "./control-room-migrations.js";
 import {
   groupRows, isPresent, mapAgentProfile, mapConversation, mapConversationMessage, mapDelegation, mapDirectory, mapEvent, mapExecution, mapExecutionFileChange, mapExecutionSummary,
   mapFeedback, mapLog, mapOutboundAction, mapPermission, mapPreferences, mapProject, mapSkill, mapTask, mapTransition, nullableString, parseUsage, stringValue, type Row
@@ -85,6 +87,9 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
   readonly goals: SqliteGoalStore;
   /** History of the supervised runs. Opening the database neither recovers nor resumes them: that belongs to the host. */
   readonly goalRuns: SqliteGoalRunStore;
+  readonly goalWorktrees: SqliteGoalWorktreeStore;
+  /** Audit of the actions of the agents in the goals. */
+  readonly goalActions: SqliteGoalActionStore;
 
   constructor(databasePath: string) {
     mkdirSync(dirname(databasePath), { recursive: true });
@@ -92,12 +97,14 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
     this.consumption = new SqliteConsumptionStore(this.#db);
     this.goals = new SqliteGoalStore(this.#db);
     this.goalRuns = new SqliteGoalRunStore(this.#db, this.goals);
+    this.goalWorktrees = new SqliteGoalWorktreeStore(this.#db);
+    this.goalActions = new SqliteGoalActionStore(this.#db);
     this.automations = new SqliteAutomationStore(this.#db, (run, projectId) => {
       const mirror = automationConsumption(run, projectId);
       if (mirror) this.consumption.record([mirror]);
     });
     try {
-      const migrations: Migration[] = [{ version: 1, up: () => this.#createBaseSchema() }, lookupIndexes, executionPreferences, automationTables, automationLeanContext, consumptionRecords, goalTables, goalPlanTables, goalRunTables, goalReviewTables];
+      const migrations: Migration[] = [{ version: 1, up: () => this.#createBaseSchema() }, lookupIndexes, executionPreferences, automationTables, automationLeanContext, consumptionRecords, goalTables, goalPlanTables, goalRunTables, goalReviewTables, goalPermissionRecords, goalWorktreeTables, goalApprovalTables, goalActionTables];
       assertSupportedSchema(this.#db, migrations);
       this.#db.pragma("journal_mode = WAL");
       this.#db.pragma("foreign_keys = ON");

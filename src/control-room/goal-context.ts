@@ -1,4 +1,5 @@
-import { lstatSync, realpathSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { lstatSync,realpathSync } from "node:fs";
 import { dirname, resolve, sep } from "node:path";
 
 import { areaPathDecision } from "../core/autonomy-rules.js";
@@ -12,8 +13,15 @@ import type { GoalDefinition, GoalReferences } from "../core/goal-types.js";
 import { identityChain } from "./area-write.js";
 import type { ProjectAreas } from "./project-areas.js";
 
-type Scope = Pick<GoalDefinition, "projectId" | "areaIds" | "autonomyProfile">;
+type Scope = Pick<GoalDefinition, "projectId" | "areaIds" | "autonomyProfile" | "permissions">;
 const fold = (path: string) => path.normalize("NFC").toLowerCase();
+
+/** Identifies the global, project and Area policies that reach a goal. The choice of the goal is in its definition version. */
+export function goalPolicyDigest({ store }: ControlRoomService, { projectId, areaIds }: Pick<GoalDefinition, "projectId" | "areaIds">): string {
+  const ids = areaIds.length ? [...areaIds] : store.listAreas(projectId).filter(({ archivedAt }) => !archivedAt).map(({ id }) => id);
+  const areas = ids.sort().map((id) => [id, store.getAreaAutonomy(id)] as const).filter(([, policy]) => policy !== null);
+  return createHash("sha256").update(JSON.stringify([store.getAutonomy(null), store.getAutonomy(projectId), areas])).digest("hex");
+}
 
 /** Registrations, policies and physical folders as they are now. Shared by the planner and by the review of the plans. */
 export function goalPlanContext(service: ControlRoomService, projectAreas: ProjectAreas, providers: readonly ProviderName[], definition: Scope, now: Date): GoalPlanContext {

@@ -9,6 +9,8 @@ import { ProviderStatusService } from "./provider-status.js";
 import { restartedAnswerError } from "../core/consumption-history.js";
 import { OutboundActionService } from "../core/outbound-actions.js";
 import { GitRepositoryPublisher } from "../adapters/git-publisher.js";
+import { runGit } from "../adapters/git-runner.js";
+import { GitWorktreeProvisioner } from "../core/git-worktree-provisioner.js";
 import { PullRequestService } from "../core/pull-requests.js";
 import { GhPullRequestInspector } from "../adapters/gh-pull-requests.js";
 import { ProjectTerminals } from "./project-terminal.js";
@@ -80,9 +82,12 @@ const goalPlanner: GoalPlanner = new GoalPlanner({ goals, store: store.goals, se
   quota: (id) => orchestrator.router.quota(id), currentPlan: (id) => store.goals.getGoalPlan(id)?.plan ?? null });
 goalPlanner.recoverInterrupted();
 const goalPlans = new LocalGoalPlanService({ goals, store: store.goals, service, providers: () => orchestrator.registry.ids(), planner: goalPlanner });
-// Runs one read-only step at a time, only after an explicit start. A restart pauses what it cut and resends nothing.
+// Runs one step at a time, only after an explicit start. Writes stay in the worktree of the goal. A restart pauses what it cut and resends nothing.
 const goalExecution: GoalExecution = createGoalExecution({ goals, plans: goalPlans, store: store.goals, runs: store.goalRuns, service, registry: orchestrator.registry,
-  routing: executor, consumption: store.consumption, quota: (id) => orchestrator.router.quota(id),
+  routing: executor, consumption: store.consumption, quota: (id) => orchestrator.router.quota(id), approvals: "operator",
+  audit: store.goalActions,
+  // Turned off, no worktree is created, and a goal that has one still never uses the original folder.
+  isolation: { store: store.goalWorktrees, git: runGit, ...(isolate ? { provisioner: new GitWorktreeProvisioner(join(stateDirectory, "goal-worktrees"), runGit) } : {}) },
   onError: (error) => { console.error("Falha ao registrar o fim da execução de uma meta:", error instanceof Error ? error.message : error); } });
 goalExecution.executor.recoverInterrupted();
 const automaticBackupHours = Number(process.env.ELEAZAR_CONTROL_ROOM_BACKUP_HOURS ?? "0");

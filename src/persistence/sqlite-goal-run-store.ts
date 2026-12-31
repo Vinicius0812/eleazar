@@ -3,8 +3,9 @@ import { isDeepStrictEqual } from "node:util";
 import type Database from "better-sqlite3";
 
 import { conflict, statusError } from "../core/errors.js";
+import type { GoalApproval, GoalApprovalClose, GoalApprovalOutcome, GoalApprovalRequest } from "../core/goal-approval-types.js";
 import type { GoalPlanRecord } from "../core/goal-plan-types.js";
-import { assertReadOnlySteps, evaluateGoalStep, goalRunReason, nextGoalAction, remainingGoalSteps, remainingStepLimits } from "../core/goal-run.js";
+import { assertPermittedSteps, evaluateGoalStep, goalRunReason, nextGoalAction, remainingGoalSteps, remainingStepLimits } from "../core/goal-run.js";
 import type {
   GoalAttemptState, GoalReview, GoalReviewRequest, GoalRun, GoalRunCheck, GoalRunEnd, GoalRunEvent, GoalRunStart, GoalRunStatus, GoalRunStore, GoalStepAnswer, GoalStepAttempt, GoalStepBegin,
   GoalStepChecks
@@ -18,6 +19,12 @@ import type { SqliteGoalStore } from "./sqlite-goal-store.js";
 const textOrNull = (row: Row, key: string) => row[key] === null ? null : stringValue(row, key);
 const numberOrNull = (row: Row, key: string) => row[key] === null ? null : Number(row[key]);
 const changed = () => conflict("A meta mudou. Recarregue antes de continuar.");
+const approvalsSql = `SELECT a.*, d.outcome, d.request_id, d.reason, d.at AS decided_at FROM goal_approvals a LEFT JOIN goal_approval_decisions d ON d.approval_id = a.id`;
+/** Texts of the events. The path and the content are left out on purpose. */
+const outcomeTexts: Readonly<Record<GoalApprovalOutcome, string>> = {
+  allow_once: "Ação permitida uma vez pelo operador.", deny: "Ação negada pelo operador.", pause: "Ação negada, com pausa pedida pelo operador.",
+  expired: "O prazo da decisão terminou.", cancelled: "O pedido perdeu a validade antes da decisão.", unavailable: "Não há quem aprove neste perfil."
+};
 
 /** Runs, attempts and their events. The state of the goal and the reservations are always written by `SqliteGoalStore`. */
 export class SqliteGoalRunStore implements GoalRunStore {
@@ -63,7 +70,7 @@ export class SqliteGoalRunStore implements GoalRunStore {
       if (goal.status !== "ready" && goal.status !== "paused" && goal.status !== "blocked") throw conflict("Só uma meta aprovada pode ser iniciada.");
       const record = this.#approved(goal, planVersion, definitionVersion);
       this.#assertNothingOpen(goalId);
-      assertReadOnlySteps(record.plan.steps);
+      assertPermittedSteps(goal.definition, record.plan.steps);
       const attempts = this.listGoalStepAttempts(goalId, planVersion);
       check(goal, record, remainingGoalSteps(record.plan.steps, attempts));
       // The last answer may have used the last attempt of the goal and still wait for the operator.
@@ -96,7 +103,7 @@ export class SqliteGoalRunStore implements GoalRunStore {
       if (attempts.some(({ state }) => state === "sending" || state === "verifying")) throw conflict("Há uma etapa em andamento. As etapas rodam uma de cada vez.");
       this.#assertNothingOpen(goalId);
       if (step.status === "completed") throw conflict(`A etapa ${stepId} já foi concluída.`);
-      assertReadOnlySteps(steps);
+      assertPermittedSteps(goal.definition, steps);
       const missing = step.dependsOn.filter((id) => steps.find((item) => item.id === id)?.status !== "completed");
       if (missing.length) throw conflict(`A etapa ${stepId} ainda depende de: ${missing.join(", ")}.`);
       if (!goal.definition.allowedProviders.includes(provider)) throw conflict("O agente escolhido não é permitido por esta meta.");
@@ -190,6 +197,36 @@ export class SqliteGoalRunStore implements GoalRunStore {
     }).immediate();
   }
 
+  listGoalApprovals(goalId: string): GoalApproval[] {
+    return (this.db.prepare(`${approvalsSql} WHERE a.goal_id = ? ORDER BY a.rowid`).all(goalId) as Row[]).map(approvalFromRow);
+  }
+
+  requestGoalApproval(request: GoalApprovalRequest): GoalApproval {
+    return this.db.transaction(() => {
+      const run = this.#open(request.runId);
+      const attempt = this.#attempt(request.attemptId);
+      if (attempt.runId !== run.id || attempt.goalId !== request.goalId || attempt.stepId !== request.stepId || !this.#current(request)) throw changed();
+      this.db.prepare(`INSERT INTO goal_approvals (id, goal_id, run_id, attempt_id, step_id, tool_call_id, action, path, plan_version, definition_version, goal_revision,
+        content_digest, fingerprint, requested_at, expires_at) VALUES (@id, @goalId, @runId, @attemptId, @stepId, @toolCallId, @action, @path, @planVersion, @definitionVersion,
+        @goalRevision, @contentDigest, @fingerprint, @requestedAt, @expiresAt)`).run(request);
+      this.#event(run, "approval_requested", attempt, request.action === "create" ? "A criação de um arquivo aguarda decisão." : "A edição de um arquivo aguarda decisão.", request.requestedAt);
+      return this.#approval(request.id);
+    }).immediate();
+  }
+
+  closeGoalApproval(id: string, { outcome, requestId, reason }: GoalApprovalClose, now: Date): { approval: GoalApproval; closed: boolean } {
+    return this.db.transaction(() => {
+      const approval = this.#approval(id);
+      if (approval.outcome !== null) return { approval, closed: false };
+      if (requestId !== null) {
+        if (this.db.prepare("SELECT 1 FROM goal_approval_decisions WHERE request_id = ?").get(requestId)) throw conflict("Este identificador já foi usado em outra decisão.");
+        const late = now.getTime() >= Date.parse(approval.expiresAt);
+        if (late || !this.#current(approval)) return { approval: this.#close(approval, { outcome: late ? "expired" : "cancelled", requestId: null, reason: null }, now), closed: true };
+      }
+      return { approval: this.#close(approval, { outcome, requestId, reason }, now), closed: true };
+    }).immediate();
+  }
+
   endGoalRun(runId: string, end: GoalRunEnd, now: Date): GoalRun {
     return this.db.transaction(() => {
       const run = this.getGoalRun(runId);
@@ -236,6 +273,10 @@ export class SqliteGoalRunStore implements GoalRunStore {
   #settle(attempt: GoalStepAttempt, answer: GoalStepAnswer, now: Date): GoalStepAttempt {
     const run = this.getGoalRun(attempt.runId)!;
     const at = now.toISOString();
+    // The turn is over, also after a restart: no decision can reach it anymore.
+    for (const approval of this.listGoalApprovals(attempt.goalId)) {
+      if (approval.attemptId === attempt.id && approval.outcome === null) this.#close(approval, { outcome: "cancelled", requestId: null, reason: null }, now);
+    }
     const failure = answer.failure === null ? null : goalRunReason(answer.failure);
     const state: GoalAttemptState = !answer.sent ? "not_sent" : answer.outcome === "answered" ? "verifying" : answer.outcome;
     const closed = this.goals.closeGoalReservation(attempt.id, answer.sent
@@ -261,6 +302,27 @@ export class SqliteGoalRunStore implements GoalRunStore {
       throw conflict("Esta versão do plano não está aprovada. Revise a versão atual antes de continuar.");
     }
     return record;
+  }
+
+  /** The turn that asked is still the one being sent, in the same revision and with the same approval. */
+  #current({ goalId, attemptId, goalRevision, planVersion, definitionVersion }: GoalApprovalRequest): boolean {
+    const goal = this.goals.getGoal(goalId);
+    const attempt = this.#attempt(attemptId);
+    const approval = this.goals.goalPlanApproval(goalId);
+    return goal?.status === "running" && goal.revision === goalRevision && goal.definitionVersion === definitionVersion && attempt.state === "sending"
+      && attempt.planVersion === planVersion && attempt.definitionVersion === definitionVersion
+      && approval?.planVersion === planVersion && approval.definitionVersion === definitionVersion;
+  }
+  #approval(id: string): GoalApproval {
+    const row = this.db.prepare(`${approvalsSql} WHERE a.id = ?`).get(id) as Row | undefined;
+    if (!row) throw statusError("Pedido de aprovação não encontrado.", 404);
+    return approvalFromRow(row);
+  }
+  #close({ id, runId, attemptId }: GoalApproval, { outcome, requestId, reason }: GoalApprovalClose, now: Date): GoalApproval {
+    const at = now.toISOString();
+    this.db.prepare("INSERT INTO goal_approval_decisions (approval_id, outcome, request_id, reason, at) VALUES (?, ?, ?, ?, ?)").run(id, outcome, requestId, reason, at);
+    this.#event(this.getGoalRun(runId)!, "approval_closed", this.#attempt(attemptId), outcomeTexts[outcome], at);
+    return this.#approval(id);
   }
 
   #assertNothingOpen(goalId: string): void {
@@ -298,6 +360,15 @@ export class SqliteGoalRunStore implements GoalRunStore {
 function runFromRow(row: Row): GoalRun {
   return { id: stringValue(row, "id"), goalId: stringValue(row, "goal_id"), planVersion: Number(row.plan_version), definitionVersion: Number(row.definition_version),
     status: stringValue(row, "status") as GoalRunStatus, reason: textOrNull(row, "reason"), startedAt: stringValue(row, "started_at"), endedAt: textOrNull(row, "ended_at") };
+}
+
+function approvalFromRow(row: Row): GoalApproval {
+  return { id: stringValue(row, "id"), goalId: stringValue(row, "goal_id"), runId: stringValue(row, "run_id"), attemptId: stringValue(row, "attempt_id"),
+    stepId: stringValue(row, "step_id"), toolCallId: stringValue(row, "tool_call_id"), action: stringValue(row, "action") as GoalApproval["action"], path: stringValue(row, "path"),
+    planVersion: Number(row.plan_version), definitionVersion: Number(row.definition_version), goalRevision: Number(row.goal_revision), contentDigest: textOrNull(row, "content_digest"),
+    fingerprint: stringValue(row, "fingerprint"), requestedAt: stringValue(row, "requested_at"), expiresAt: stringValue(row, "expires_at"),
+    outcome: textOrNull(row, "outcome") as GoalApprovalOutcome | null, decisionRequestId: textOrNull(row, "request_id"), reason: textOrNull(row, "reason"),
+    decidedAt: textOrNull(row, "decided_at") };
 }
 
 function reviewFromRow(row: Row): GoalReview {

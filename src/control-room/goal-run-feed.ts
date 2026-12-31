@@ -1,3 +1,4 @@
+import type { GoalApproval, GoalApprovalClose, GoalApprovalRequest } from "../core/goal-approval-types.js";
 import type {
   GoalReview, GoalReviewRequest, GoalRun, GoalRunCheck, GoalRunEnd, GoalRunEvent, GoalRunStart, GoalRunStore, GoalStepAnswer, GoalStepAttempt, GoalStepBegin, GoalStepChecks
 } from "../core/goal-run-types.js";
@@ -37,6 +38,13 @@ export class GoalRunFeed implements GoalRunStore {
   answerGoalStep(attemptId: string, answer: GoalStepAnswer, now: Date): GoalStepAttempt { return this.#announced(this.runs.answerGoalStep(attemptId, answer, now)); }
   verifyGoalStep(attemptId: string, checks: GoalStepChecks, now: Date): GoalStepAttempt { return this.#announced(this.runs.verifyGoalStep(attemptId, checks, now)); }
   recordGoalReview(request: GoalReviewRequest): GoalReview { return this.#announced(this.runs.recordGoalReview(request)); }
+  listGoalApprovals(goalId: string): GoalApproval[] { return this.runs.listGoalApprovals(goalId); }
+  requestGoalApproval(request: GoalApprovalRequest): GoalApproval { return this.#announced(this.runs.requestGoalApproval(request)); }
+  closeGoalApproval(id: string, close: GoalApprovalClose, now: Date): { approval: GoalApproval; closed: boolean } {
+    const result = this.runs.closeGoalApproval(id, close, now);
+    if (result.closed) this.#announce(result.approval.goalId);
+    return result;
+  }
   endGoalRun(runId: string, end: GoalRunEnd, now: Date): GoalRun { return this.#announced(this.runs.endGoalRun(runId, end, now)); }
   recoverGoalRuns(now: Date): number {
     const count = this.runs.recoverGoalRuns(now);

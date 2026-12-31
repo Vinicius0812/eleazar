@@ -1,6 +1,6 @@
 import type { ProviderName } from "./contracts.js";
 import type { TaskPriority } from "./control-room.js";
-import type { Goal, GoalAutonomy, GoalCriterion, GoalReferences } from "./goal-types.js";
+import type { Goal, GoalAutonomy, GoalCriterion, GoalPermissionScope, GoalReferences } from "./goal-types.js";
 import type { RoutingEstimateFigure } from "./routing-intelligence-types.js";
 import type { WriteScope } from "./write-scope.js";
 
@@ -195,10 +195,12 @@ export interface GoalPlanView {
   record: GoalPlanRecord | null;
   /** The definition of the goal changed after this version. */
   obsolete: boolean;
-  /** Only while it is valid for this exact version. Approving starts nothing. */
+  /** Only while it is valid for this exact version and for the current policies. Approving starts nothing. */
   approval: GoalPlanDecision | null;
   /** With the current policies, folders and clock. Null without a plan, or when it no longer applies. */
   analysis: GoalPlanAnalysis | null;
+  /** The matrix down to each step. Null together with `analysis`. */
+  permissions: Array<{ stepId: string; scopes: GoalPermissionScope[] }> | null;
   /** A planner is answering now. */
   planning: boolean;
 }
@@ -217,6 +219,7 @@ export interface GoalPlanStore {
   goalPlanApproval(goalId: string): GoalPlanDecision | null;
   /** Saves the next version and leaves the goal waiting for the operator. */
   saveGoalPlan(request: GoalPlanSave, build: (goal: Goal, current: GoalPlanRecord | null) => { plan: GoalPlan; review: GoalPlanReview }): Goal;
-  /** `check` throws to refuse an approval. A rejection returns the goal to planning, or to draft after the deadline. */
-  decideGoalPlan(request: GoalPlanDecide, check: (goal: Goal, record: GoalPlanRecord) => void): Goal;
+  /** `check` throws to refuse an approval. A rejection returns the goal to planning, or to draft after the deadline.
+   * `policyOf` gives the digest recorded in the approval, read in the same transaction. */
+  decideGoalPlan(request: GoalPlanDecide, check: (goal: Goal, record: GoalPlanRecord) => void, policyOf?: (goal: Goal) => string): Goal;
 }

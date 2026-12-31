@@ -250,7 +250,7 @@ export class SqliteGoalStore implements GoalStore, GoalPlanStore {
     }).immediate();
   }
 
-  decideGoalPlan(request: GoalPlanDecide, check: (goal: Goal, record: GoalPlanRecord) => void): Goal {
+  decideGoalPlan(request: GoalPlanDecide, check: (goal: Goal, record: GoalPlanRecord) => void, policyOf?: (goal: Goal) => string): Goal {
     const { goalId, expectedRevision, planVersion, definitionVersion, decision, now } = request;
     const reason = request.reason?.trim() || null;
     const approved = decision === "approved";
@@ -270,6 +270,7 @@ export class SqliteGoalStore implements GoalStore, GoalPlanStore {
       }
       const to = approved ? "ready" : goalLimitReached(goal, now) === "deadline" ? "draft" : "planning";
       const change = transitionGoal(goal, { to, actor: "operator", expectedRevision, reason }, now);
+      if (approved && policyOf && change.goal.approval) change.goal.approval = { ...change.goal.approval, policy: policyOf(goal) };
       this.#update(change.goal, expectedRevision);
       this.#insertEvent(change.event, "moved", goal.definitionVersion);
       this.#db.prepare(`INSERT INTO goal_plan_decisions (goal_id, goal_revision, plan_version, definition_version, decision, reason, at)

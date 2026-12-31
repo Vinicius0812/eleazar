@@ -223,8 +223,69 @@ export const goalReviewTables: Migration = {
   }
 };
 
+/**
+ * Goals may carry `permissions` in the definition and `policy` in the approval. Both are optional, so nothing stored
+ * changes. The number only keeps an older Eleazar, which refuses fields it does not know, from opening the database.
+ */
+export const goalPermissionRecords: Migration = { version: 11, up: () => undefined };
+
+/** The isolated checkout of each goal and folder. Additive and append-only. */
+export const goalWorktreeTables: Migration = {
+  version: 12,
+  up: (db) => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS goal_worktrees (goal_id TEXT NOT NULL REFERENCES goals(id), directory_id TEXT NOT NULL, path TEXT NOT NULL UNIQUE, branch TEXT NOT NULL,
+        base_commit TEXT NOT NULL, repository TEXT NOT NULL, identity TEXT NOT NULL, source_dirty INTEGER NOT NULL CHECK (source_dirty IN (0, 1)), created_at TEXT NOT NULL,
+        PRIMARY KEY (goal_id, directory_id));
+      CREATE TRIGGER IF NOT EXISTS goal_worktrees_no_update BEFORE UPDATE ON goal_worktrees BEGIN SELECT RAISE(ABORT, 'goal_worktrees is append-only'); END;
+      CREATE TRIGGER IF NOT EXISTS goal_worktrees_no_delete BEFORE DELETE ON goal_worktrees BEGIN SELECT RAISE(ABORT, 'goal_worktrees is append-only'); END;
+    `);
+  }
+};
+
+/**
+ * Actions that waited for the operator and their single outcome. Additive and append-only. The proposed content is never
+ * stored, only its digest. The number also protects the limits of the night profile, unknown to an older Eleazar.
+ */
+export const goalApprovalTables: Migration = {
+  version: 13,
+  up: (db) => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS goal_approvals (id TEXT PRIMARY KEY, goal_id TEXT NOT NULL REFERENCES goals(id), run_id TEXT NOT NULL REFERENCES goal_runs(id),
+        attempt_id TEXT NOT NULL REFERENCES goal_step_attempts(id), step_id TEXT NOT NULL, tool_call_id TEXT NOT NULL, action TEXT NOT NULL CHECK (action IN ('create', 'edit')),
+        path TEXT NOT NULL, plan_version INTEGER NOT NULL, definition_version INTEGER NOT NULL, goal_revision INTEGER NOT NULL, content_digest TEXT, fingerprint TEXT NOT NULL,
+        requested_at TEXT NOT NULL, expires_at TEXT NOT NULL, UNIQUE (attempt_id, tool_call_id));
+      CREATE TABLE IF NOT EXISTS goal_approval_decisions (approval_id TEXT PRIMARY KEY REFERENCES goal_approvals(id),
+        outcome TEXT NOT NULL CHECK (outcome IN ('allow_once', 'deny', 'pause', 'expired', 'cancelled', 'unavailable')), request_id TEXT UNIQUE, reason TEXT, at TEXT NOT NULL,
+        CHECK ((outcome IN ('allow_once', 'deny', 'pause')) = (request_id IS NOT NULL)));
+      CREATE INDEX IF NOT EXISTS goal_approvals_by_goal ON goal_approvals(goal_id);
+      CREATE TRIGGER IF NOT EXISTS goal_approvals_no_update BEFORE UPDATE ON goal_approvals BEGIN SELECT RAISE(ABORT, 'goal_approvals is append-only'); END;
+      CREATE TRIGGER IF NOT EXISTS goal_approvals_no_delete BEFORE DELETE ON goal_approvals BEGIN SELECT RAISE(ABORT, 'goal_approvals is append-only'); END;
+      CREATE TRIGGER IF NOT EXISTS goal_approval_decisions_no_update BEFORE UPDATE ON goal_approval_decisions BEGIN SELECT RAISE(ABORT, 'goal_approval_decisions is append-only'); END;
+      CREATE TRIGGER IF NOT EXISTS goal_approval_decisions_no_delete BEFORE DELETE ON goal_approval_decisions BEGIN SELECT RAISE(ABORT, 'goal_approval_decisions is append-only'); END;
+    `);
+  }
+};
+
+/** Audit of the actions of the agents and of what changed in the worktrees. Additive and append-only, without any content. */
+export const goalActionTables: Migration = {
+  version: 14,
+  up: (db) => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS goal_actions (goal_id TEXT NOT NULL REFERENCES goals(id), sequence INTEGER NOT NULL CHECK (sequence >= 1),
+        run_id TEXT NOT NULL REFERENCES goal_runs(id), attempt_id TEXT NOT NULL REFERENCES goal_step_attempts(id), step_id TEXT NOT NULL, tool_call_id TEXT,
+        action TEXT NOT NULL CHECK (action IN ('read', 'create', 'edit', 'delete', 'unknown')), path TEXT,
+        decision TEXT NOT NULL CHECK (decision IN ('authorized', 'refused', 'applied', 'unexpected')), code TEXT NOT NULL, reason TEXT NOT NULL, at TEXT NOT NULL,
+        PRIMARY KEY (goal_id, sequence));
+      CREATE INDEX IF NOT EXISTS goal_actions_by_attempt ON goal_actions(attempt_id);
+      CREATE TRIGGER IF NOT EXISTS goal_actions_no_update BEFORE UPDATE ON goal_actions BEGIN SELECT RAISE(ABORT, 'goal_actions is append-only'); END;
+      CREATE TRIGGER IF NOT EXISTS goal_actions_no_delete BEFORE DELETE ON goal_actions BEGIN SELECT RAISE(ABORT, 'goal_actions is append-only'); END;
+    `);
+  }
+};
+
 /** Version of the schema this release writes. */
-export const currentSchemaVersion = 10;
+export const currentSchemaVersion = 14;
 /**
  * First version with the consumption registry as it is today. The terminal, which never migrates, keeps recording and
  * applying budgets from here on. Raise it only when a step changes what `SqliteConsumptionStore` reads or writes.

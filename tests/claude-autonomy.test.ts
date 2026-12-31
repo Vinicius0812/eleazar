@@ -7,7 +7,7 @@ import { ClaudeAcpClient } from "../src/adapters/claude-acp.js";
 import { claudeAutonomyDecision } from "../src/adapters/claude-edit-policy.js";
 import { CodexAcpClient } from "../src/adapters/codex-acp.js";
 import type { EffectiveAutonomy } from "../src/core/autonomy.js";
-import type { AgentPermissionRequest, AgentUpdate } from "../src/core/contracts.js";
+import type { AgentPermissionRequest, AgentUpdate, AgentWriteReviewRequest } from "../src/core/contracts.js";
 
 const dirs: string[] = [];
 async function fixture() {
@@ -92,6 +92,24 @@ it("asks for each read and limits choices to this use while auditing automatic d
   expect(JSON.stringify([events, decisions.mock.calls])).not.toMatch(/PRIVATE_|SPOOFED/);
   expect(events.filter(event => event.kind === "permission_auto_decision").map(event => event.payload.decision))
     .toEqual(["approved", "denied", "denied"]);
+});
+
+it("shows the content of a write only to the opt-in review, never to the general callback or the events", async () => {
+  const { cwd, file } = await fixture();
+  const events: AgentUpdate[] = [];
+  const general = vi.fn((_request: AgentPermissionRequest) => "once");
+  const review = vi.fn((_request: AgentWriteReviewRequest) => "once");
+  const run = (extra: object) => client().run({ cwd, editPolicy: "scope", onPermission: general, onUpdate: event => events.push(event),
+    autonomy: { profile: "supervised", rules: { read: "ask", create: "ask", edit: "ask" }, paths: [] },
+    prompt: prompt([{ tool: read(file) }, { tool: write(join(cwd, "new.ts")) }]), ...extra });
+  expect(JSON.parse((await run({ onWriteReview: review })).response)).toEqual([once, once]);
+  expect(general.mock.calls.map(([request]) => request.toolKind)).toEqual(["read"]);
+  expect(review.mock.calls.map(([request]) => request.change)).toMatchObject([{ before: null, after: "PRIVATE_CONTENT" }]);
+  expect(JSON.parse((await run({})).response)).toEqual([once, once]);
+  expect(general.mock.calls.map(([request]) => request.toolKind)).toEqual(["read", "read", "edit"]);
+  expect(review).toHaveBeenCalledOnce();
+  for (const [request] of general.mock.calls) expect(request).not.toHaveProperty("change");
+  expect(JSON.stringify([events, general.mock.calls])).not.toMatch(/PRIVATE_|SPOOFED/);
 });
 
 it("offers a local refusal and names read, create and edit decisions when the provider omits reject_once", async () => {

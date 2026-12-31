@@ -8,11 +8,14 @@ import { goalAutonomy } from "../core/goal-policy.js";
 import type { GoalCriterionSource, GoalReview, GoalRunStore, GoalStepAttempt, GoalStepChecks, GoalStepScope, GoalVerifier } from "../core/goal-run-types.js";
 import type { Goal, GoalCriterion, GoalCriterionCheck } from "../core/goal-types.js";
 import { checkedPath, safeSegments } from "./file-explorer.js";
+import type { GoalWorktrees } from "./goal-worktrees.js";
 import { eligible, ProjectAreas } from "./project-areas.js";
 
 export interface LocalGoalVerifierOptions {
   service: ControlRoomService;
   runs: Pick<GoalRunStore, "listGoalReviews">;
+  /** A goal with a worktree is only observed there. */
+  worktrees?: Pick<GoalWorktrees, "locate" | "assertIntact"> | undefined;
   now?: () => Date;
 }
 
@@ -42,13 +45,16 @@ export class LocalGoalVerifier implements GoalVerifier {
   readonly #areas: ProjectAreas;
   constructor(private readonly options: LocalGoalVerifierOptions) { this.#areas = new ProjectAreas(options.service); }
 
-  async verifyStep({ goal, step, attempt }: GoalStepScope & { attempt: GoalStepAttempt }): Promise<GoalStepChecks> {
+  /** A lost isolation refuses the verification itself, so not even a decision of the operator completes the step. */
+  async verifyStep({ goal, step, attempt, signal }: GoalStepScope & { attempt: GoalStepAttempt }): Promise<GoalStepChecks> {
+    await this.options.worktrees?.assertIntact(goal.id, signal);
     const found = this.inspect({ goal, planVersion: attempt.planVersion, step, attempt });
     const of = (source: GoalCriterionSource) => found.flatMap((item) => item.source === source && item.check ? [item.check] : []);
     return { goal: of("goal"), step: of("step") };
   }
 
-  async verifyGoal({ run, goal }: Omit<GoalStepScope, "step">): Promise<GoalCriterionCheck[]> {
+  async verifyGoal({ run, goal, signal }: Omit<GoalStepScope, "step">): Promise<GoalCriterionCheck[]> {
+    await this.options.worktrees?.assertIntact(goal.id, signal);
     return this.inspect({ goal, planVersion: run.planVersion, step: null, attempt: null }).flatMap(({ check }) => check ?? []);
   }
 
@@ -78,7 +84,7 @@ export class LocalGoalVerifier implements GoalVerifier {
     try { return this.#observe(goal, criterion); } catch { return { issue: unavailable }; }
   }
 
-  #observe({ definition }: Goal, { directoryId, path }: FileCriterion): Observation {
+  #observe({ id: goalId, definition }: Goal,{ directoryId, path }: FileCriterion): Observation {
     const { service } = this.options;
     const { projectId, areaIds } = definition;
     const directories = service.getProject(projectId)?.directories ?? [];
@@ -96,15 +102,16 @@ export class LocalGoalVerifier implements GoalVerifier {
     if (!autonomyAllowsRead(policy, area ? path.slice(area.path.length + 1) : path)) return { issue: "A política não libera a leitura deste caminho." };
 
     // The root first: without it, a missing folder would look like an absent file.
-    const { rootIdentity } = checkedPath(directory.path, []);
+    const root = this.options.worktrees?.locate(goalId, directory.id)?.path ?? directory.path;
+    const { rootIdentity } = checkedPath(root, []);
     let exists = true;
     try {
-      const info = lstatSync(checkedPath(directory.path, parts).absolute);
+      const info = lstatSync(checkedPath(root, parts).absolute);
       if (!info.isFile() || info.nlink !== 1) return { issue: "O caminho não é um arquivo comum." };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       exists = false;
     }
-    return checkedPath(directory.path, []).rootIdentity === rootIdentity ? { exists } : { issue: unavailable };
+    return checkedPath(root, []).rootIdentity === rootIdentity ? { exists } : { issue: unavailable };
   }
 }

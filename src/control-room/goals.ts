@@ -5,7 +5,7 @@ import type { ProviderName } from "../core/contracts.js";
 import type { ControlRoomService } from "../core/control-room-service.js";
 import { conflict, statusError } from "../core/errors.js";
 import { assertGoalReferences, createGoal, parseGoalDefinition, parseGoalTransition, updateGoalDefinition } from "../core/goal.js";
-import { goalAutonomy } from "../core/goal-policy.js";
+import { goalAutonomy, goalPermissions } from "../core/goal-policy.js";
 import { goalLimitReached, transitionGoal } from "../core/goal-state.js";
 import type {
   Goal, GoalAuditEvent, GoalChange, GoalDefinition, GoalDetails, GoalFilter, GoalHistory, GoalService, GoalStore, GoalValidation
@@ -34,7 +34,8 @@ export class LocalGoalService implements Omit<GoalService, "transition"> {
   validate(input: unknown): GoalValidation {
     const definition = parseGoalDefinition(input, this.#now());
     this.#assertReferences(definition);
-    return { definition, autonomy: goalAutonomy(this.options.service.store, definition) };
+    const { store } = this.options.service;
+    return { definition, autonomy: goalAutonomy(store, definition), permissions: goalPermissions(store, definition) };
   }
 
   create(input: unknown): Goal {
@@ -55,7 +56,8 @@ export class LocalGoalService implements Omit<GoalService, "transition"> {
     const referenceIssue = this.#referenceIssue(goal.definition);
     return {
       goal, archived: this.events(id).some(({ action }) => action === "archived"), limitReached: goalLimitReached(goal, this.#now()), referenceIssue,
-      autonomy: referenceIssue === null ? goalAutonomy(this.options.service.store, goal.definition) : null
+      autonomy: referenceIssue === null ? goalAutonomy(this.options.service.store, goal.definition) : null,
+      permissions: referenceIssue === null ? goalPermissions(this.options.service.store, goal.definition) : null
     };
   }
 
@@ -65,9 +67,19 @@ export class LocalGoalService implements Omit<GoalService, "transition"> {
   }
 
   update(id: string, input: unknown, expectedRevision: number): Goal {
-    const change = updateGoalDefinition(this.get(id), input, expectedRevision, this.#now());
+    const goal = this.get(id);
+    const { permissions } = goal.definition;
+    // A client that does not know the permissions must not drop them by leaving them out.
+    const complete = permissions && typeof input === "object" && input !== null && !("permissions" in input) ? { ...input, permissions } : input;
+    const change = updateGoalDefinition(goal, complete, expectedRevision, this.#now());
     this.#assertReferences(change.goal.definition);
     return this.#replace(change, expectedRevision);
+  }
+
+  /** Only in a draft, like any edit: reopening the goal already dropped its approval. */
+  choosePermissions(id: string, permissions: unknown, expectedRevision: number): Goal {
+    if (permissions === undefined) throw statusError("Informe em permissions o perfil da meta.", 400);
+    return this.update(id, { ...this.get(id).definition, permissions }, expectedRevision);
   }
 
   /** Always possible in an open goal, even when its project or Areas are no longer available. */
