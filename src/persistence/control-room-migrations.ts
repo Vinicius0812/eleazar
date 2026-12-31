@@ -104,8 +104,52 @@ export const consumptionRecords: Migration = {
     `);
   }
 };
+
+/**
+ * Goals, their definitions by version, their audit and the turns they reserved. Additive: no existing table changes.
+ * Definitions and events are append-only. The triggers name no other table, so they never get in the way of a later step.
+ */
+export const goalTables: Migration = {
+  version: 7,
+  up: (db) => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS goals (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), schema_version INTEGER NOT NULL,
+        revision INTEGER NOT NULL CHECK (revision >= 1), definition_version INTEGER NOT NULL CHECK (definition_version BETWEEN 1 AND revision),
+        status TEXT NOT NULL CHECK (status IN ('draft', 'planning', 'waiting_approval', 'ready', 'running', 'paused', 'blocked', 'completed', 'failed', 'cancelled', 'expired')),
+        state_json TEXT NOT NULL, archived_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+        CHECK (archived_at IS NULL OR status IN ('completed', 'failed', 'cancelled', 'expired')),
+        FOREIGN KEY (id, definition_version) REFERENCES goal_versions(goal_id, version) DEFERRABLE INITIALLY DEFERRED);
+      CREATE TABLE IF NOT EXISTS goal_versions (goal_id TEXT NOT NULL REFERENCES goals(id), version INTEGER NOT NULL,
+        definition_json TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY (goal_id, version));
+      CREATE TABLE IF NOT EXISTS goal_areas (goal_id TEXT NOT NULL, version INTEGER NOT NULL, area_id TEXT NOT NULL REFERENCES project_areas(id),
+        PRIMARY KEY (goal_id, version, area_id), FOREIGN KEY (goal_id, version) REFERENCES goal_versions(goal_id, version));
+      CREATE TABLE IF NOT EXISTS goal_events (goal_id TEXT NOT NULL REFERENCES goals(id), revision INTEGER NOT NULL,
+        action TEXT NOT NULL CHECK (action IN ('created', 'defined', 'moved', 'usage', 'archived')), definition_version INTEGER NOT NULL,
+        from_status TEXT, to_status TEXT NOT NULL, actor TEXT NOT NULL CHECK (actor IN ('operator', 'host')), reason TEXT, at TEXT NOT NULL,
+        PRIMARY KEY (goal_id, revision), FOREIGN KEY (goal_id, definition_version) REFERENCES goal_versions(goal_id, version));
+      CREATE TABLE IF NOT EXISTS goal_reservations (id TEXT PRIMARY KEY, goal_id TEXT NOT NULL REFERENCES goals(id), definition_version INTEGER NOT NULL,
+        estimated_tokens INTEGER NOT NULL CHECK (estimated_tokens > 0), state TEXT NOT NULL CHECK (state IN ('open', 'settled', 'released')),
+        reported_tokens INTEGER CHECK (reported_tokens >= 0), created_at TEXT NOT NULL, closed_at TEXT,
+        CHECK ((state = 'open') = (closed_at IS NULL)), CHECK (state = 'settled' OR reported_tokens IS NULL),
+        FOREIGN KEY (goal_id, definition_version) REFERENCES goal_versions(goal_id, version));
+      CREATE INDEX IF NOT EXISTS goals_by_project ON goals(project_id, updated_at);
+      CREATE INDEX IF NOT EXISTS goal_areas_by_area ON goal_areas(area_id);
+      CREATE INDEX IF NOT EXISTS goal_reservations_by_goal ON goal_reservations(goal_id);
+      CREATE TRIGGER IF NOT EXISTS goal_versions_no_update BEFORE UPDATE ON goal_versions BEGIN SELECT RAISE(ABORT, 'goal_versions is append-only'); END;
+      CREATE TRIGGER IF NOT EXISTS goal_versions_no_delete BEFORE DELETE ON goal_versions BEGIN SELECT RAISE(ABORT, 'goal_versions is append-only'); END;
+      CREATE TRIGGER IF NOT EXISTS goal_events_no_update BEFORE UPDATE ON goal_events BEGIN SELECT RAISE(ABORT, 'goal_events is append-only'); END;
+      CREATE TRIGGER IF NOT EXISTS goal_events_no_delete BEFORE DELETE ON goal_events BEGIN SELECT RAISE(ABORT, 'goal_events is append-only'); END;
+    `);
+  }
+};
+
 /** Version of the schema this release writes. */
-export const currentSchemaVersion = 6;
+export const currentSchemaVersion = 7;
+/**
+ * First version with the consumption registry as it is today. The terminal, which never migrates, keeps recording and
+ * applying budgets from here on. Raise it only when a step changes what `SqliteConsumptionStore` reads or writes.
+ */
+export const consumptionSchemaVersion = 6;
 
 /** Restricted mode and reasoning levels by scope. `execution_settings` already holds the execution limits. */
 export const executionPreferences: Migration = {

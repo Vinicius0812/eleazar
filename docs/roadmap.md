@@ -775,7 +775,7 @@ Passo 6 do [plano de migração](contrato-consumo.md#plano-de-migração-sem-per
 - O benchmark de orçamentos confirmou paridade nos dois volumes. Em cinco iterações com 100 mil chamadas, as medianas foram 745,821 ms sem cache, 323,09 ms na primeira leitura e 0,547 ms com reuso.
 - O [roteiro operacional](contrato-consumo.md#validação-operacional-sintética) descreve os comandos, a comparação de desempenho e os limites dos resultados.
 
-## Etapa 10. Execução contínua de metas (10.0 concluída, 10.1 liberada)
+## Etapa 10. Execução contínua de metas (10.0 e 10.1 concluídas)
 
 ### Entrada 10.0. Diagnóstico técnico e validação operacional (concluída)
 
@@ -786,11 +786,21 @@ Passo 6 do [plano de migração](contrato-consumo.md#plano-de-migração-sem-per
 - **Limites:** os ensaios longos usam agente simulado e o Electron local. Quedas com CLIs reais, aplicativo instalado e suspensão não foram cobertos.
 - **Sem mudança:** código do produto, banco e interface.
 
+### Entrada 10.1. Metas (concluída, validada em cópia do banco real)
+
+- **Lote A:** contrato, estados, critérios verificáveis e limites obrigatórios, em `src/core/goal*.ts`.
+- **Lote B:** persistência com versões, auditoria, reservas e política que só restringe.
+- **Lote C, 10.1.5 e 10.1.6:** serviço e [API local](metas.md#api-local) para criar, consultar, listar, validar, editar, cancelar e arquivar, com histórico e concorrência otimista, e o ensaio `npm run validate:goals`.
+- **Migração 7 do banco:** cria só as tabelas de metas. O banco original continua na versão 6 e será migrado na primeira abertura com este código, sem caminho de volta. **Antes de abrir, faça o [backup](INSTALACAO.md#backup-antes-de-atualizar)** e guarde-o fora da pasta de dados; o ensaio não cria um.
+- **Fora desta entrada:** tela, planejamento, aprovação, execução, conclusão e reservas pela API.
+- **Validação automatizada,** informada pelo mantenedor: `npm run check:all` aprovou 962 testes do núcleo, 401 da interface e os builds.
+- **Ensaio em cópia temporária do banco real,** informado pelo mantenedor: `npm run validate:goals` aprovou as 17 verificações do [roteiro](metas.md#ensaio-da-migração-em-uma-cópia). O esquema passou da versão 6 para a 7 e de 43 para 48 tabelas, com as 1.876 linhas originais preservadas, sem problemas de chave estrangeira e com tarefas e consumo intactos. Reinício, histórico e recusa de revisão obsoleta também passaram. A cópia foi removida.
+- **Não validado:** primeira abertura do banco original com este código, no host ou no aplicativo instalado.
+
 ### Próximas entradas (não iniciadas)
 
 | Entrada | Foco | Condição principal |
 | --- | --- | --- |
-| 10.1 | Metas | Contrato, persistência e limites obrigatórios, sem execução |
 | 10.2 | Planejamento | Etapas com critério verificável e limite próprio |
 | 10.3 | Executor contínuo | Uma etapa por vez, em modo restrito e com acompanhamento |
 | 10.4 | Perfis de autonomia | Escrita só em worktree |

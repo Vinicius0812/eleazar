@@ -201,7 +201,7 @@ O aplicativo não se atualiza sozinho. Seus dados em `%APPDATA%\Eleazar\.eleazar
 
 #### Backup antes de atualizar
 
-Na primeira abertura, uma versão nova atualiza o formato do banco SQLite. A **migração 6**, por exemplo, cria a tabela de registro do consumo, vazia, sem alterar os dados existentes. Se a migração falhar, o banco fica como estava. Se der certo, não há como desfazê-la: não use uma versão anterior com os mesmos dados. Para voltar, é preciso um backup feito **antes** da primeira abertura da versão nova.
+Na primeira abertura, uma versão nova atualiza o formato do banco SQLite. A **migração 7**, a mais recente, cria as tabelas de [metas](metas.md), vazias, sem alterar os dados existentes. Se a migração falhar, o banco fica como estava. Se der certo, não há como desfazê-la: não use uma versão anterior com os mesmos dados. Para voltar, é preciso um backup feito **antes** da primeira abertura da versão nova.
 
 1. Com o Eleazar ocioso, use **Configurações → Sistema → Dados e backup → Criar backup local**.
 2. Copie a pasta inteira do backup, criada em `%APPDATA%\Eleazar\.eleazar\backups`, para outro local privado. Ela pode conter conversas e anexos com dados sensíveis.

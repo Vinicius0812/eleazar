@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import Database from "better-sqlite3";
 
 import type { ConsumptionSink } from "./core/consumption.js";
-import { currentSchemaVersion, NewerDatabaseError, schemaVersion } from "./persistence/control-room-migrations.js";
+import { consumptionSchemaVersion, currentSchemaVersion, NewerDatabaseError, schemaVersion } from "./persistence/control-room-migrations.js";
 import { SqliteConsumptionStore } from "./persistence/sqlite-consumption-store.js";
 import { SqliteControlRoomStore } from "./persistence/sqlite-control-room-store.js";
 
@@ -25,8 +25,10 @@ export function cliConsumption(root: string, env: NodeJS.ProcessEnv = process.en
     refusal(call) {
       if (!existsSync(path)) return null;
       const db = new Database(path, { readonly: true, fileMustExist: true });
-      try { return schemaVersion(db) === currentSchemaVersion ? new SqliteConsumptionStore(db).refusal(call) : null; }
-      finally { db.close(); }
+      try {
+        const version = schemaVersion(db);
+        return version >= consumptionSchemaVersion && version <= currentSchemaVersion ? new SqliteConsumptionStore(db).refusal(call) : null;
+      } finally { db.close(); }
     },
     record(records) {
       if (!existsSync(path)) {
@@ -37,7 +39,7 @@ export function cliConsumption(root: string, env: NodeJS.ProcessEnv = process.en
       try {
         const version = schemaVersion(db);
         if (version > currentSchemaVersion) throw new NewerDatabaseError(version, currentSchemaVersion);
-        if (version < currentSchemaVersion) throw new Error("o banco é de uma versão anterior. Faça um backup e abra o Control Room uma vez para atualizá-lo.");
+        if (version < consumptionSchemaVersion) throw new Error("o banco é de uma versão anterior. Faça um backup e abra o Control Room uma vez para atualizá-lo.");
         new SqliteConsumptionStore(db).record(records);
       } finally { db.close(); }
     }

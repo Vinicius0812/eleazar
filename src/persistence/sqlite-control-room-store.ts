@@ -53,8 +53,9 @@ import { listPrices } from "./consumption-plan-rows.js";
 import { readUnifiedUsage } from "./consumption-readings.js";
 import { SqliteAutomationStore } from "./sqlite-automation-store.js";
 import { SqliteConsumptionStore } from "./sqlite-consumption-store.js";
+import { SqliteGoalStore } from "./sqlite-goal-store.js";
 import type { BudgetTurn } from "../core/budget-admission.js";
-import { assertSupportedSchema, automationLeanContext, automationTables, consumptionRecords, executionPreferences, lookupIndexes, migrateSchema, type Migration } from "./control-room-migrations.js";
+import { assertSupportedSchema, automationLeanContext, automationTables, consumptionRecords, executionPreferences, goalTables, lookupIndexes, migrateSchema, type Migration } from "./control-room-migrations.js";
 import {
   groupRows, isPresent, mapAgentProfile, mapConversation, mapConversationMessage, mapDelegation, mapDirectory, mapEvent, mapExecution, mapExecutionFileChange, mapExecutionSummary,
   mapFeedback, mapLog, mapOutboundAction, mapPermission, mapPreferences, mapProject, mapSkill, mapTask, mapTransition, nullableString, parseUsage, stringValue, type Row
@@ -79,17 +80,20 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
   readonly automations: SqliteAutomationStore;
   /** Written together with each result. The history, the cards and the budgets only read it in the stage the operator activated. */
   readonly consumption: SqliteConsumptionStore;
+  /** Records only. Nothing here starts or schedules a goal. */
+  readonly goals: SqliteGoalStore;
 
   constructor(databasePath: string) {
     mkdirSync(dirname(databasePath), { recursive: true });
     this.#db = new Database(databasePath);
     this.consumption = new SqliteConsumptionStore(this.#db);
+    this.goals = new SqliteGoalStore(this.#db);
     this.automations = new SqliteAutomationStore(this.#db, (run, projectId) => {
       const mirror = automationConsumption(run, projectId);
       if (mirror) this.consumption.record([mirror]);
     });
     try {
-      const migrations: Migration[] = [{ version: 1, up: () => this.#createBaseSchema() }, lookupIndexes, executionPreferences, automationTables, automationLeanContext, consumptionRecords];
+      const migrations: Migration[] = [{ version: 1, up: () => this.#createBaseSchema() }, lookupIndexes, executionPreferences, automationTables, automationLeanContext, consumptionRecords, goalTables];
       assertSupportedSchema(this.#db, migrations);
       this.#db.pragma("journal_mode = WAL");
       this.#db.pragma("foreign_keys = ON");
@@ -238,7 +242,8 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
     return this.#projectPublications.has(directoryId) || ["task_directory_scopes", "task_worktrees", "task_pull_requests", "execution_file_changes"].some((table) =>
       Boolean(this.#db.prepare(`SELECT 1 FROM ${table} WHERE directory_id = ? LIMIT 1`).get(directoryId)))
       || Boolean(this.#db.prepare("SELECT 1 FROM tasks WHERE target_directory_id = ? LIMIT 1").get(directoryId))
-      || Boolean(this.#db.prepare("SELECT 1 FROM project_areas WHERE directory_id = ? AND archived_at IS NULL LIMIT 1").get(directoryId));
+      || Boolean(this.#db.prepare("SELECT 1 FROM project_areas WHERE directory_id = ? AND archived_at IS NULL LIMIT 1").get(directoryId))
+      || this.goals.usesDirectory(directoryId);
   }
   hasActiveDispatchForDirectories(directoryIds: readonly string[], excludingTaskId?: string): boolean {
     return this.#hasActiveDispatch(this.#sharedDirectoryIds(directoryIds, this.#resolveFolders()), excludingTaskId);

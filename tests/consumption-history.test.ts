@@ -23,6 +23,7 @@ import type { ConversationMessage } from "../src/core/conversations.js";
 import { newReview } from "../src/core/coordination-review.js";
 import type { Coordination, CoordinationParticipant, CoordinationRun, CoordinationSubtask } from "../src/core/coordination.js";
 import { importConsumptionHistory, planSnapshot, readConsumptionDatabase, reconcileSnapshot } from "../src/persistence/consumption-history.js";
+import { currentSchemaVersion } from "../src/persistence/control-room-migrations.js";
 import { SqliteControlRoomStore } from "../src/persistence/sqlite-control-room-store.js";
 
 const at = "2026-12-29T10:00:00.000Z";
@@ -334,13 +335,13 @@ describe("validação em cópia", () => {
     expect(Object.keys(report.checks)).toEqual(expect.arrayContaining(["activationWaitedForImport", "historyMatchesRegistry", "filtersPreserved", "cardsMatchRegistry", "budgetMatchesRegistry",
       "budgetBlocks", "rollbackRestoresLegacy", "readingsPreservedTables"]));
     expect(report.metrics).toMatchObject({ legacyHistoryCalls: 9, unifiedHistoryCalls: 12, budgetSimulated: 1 });
-    expect(report).toMatchObject({ ok: true, metrics: { schemaBefore: 5, schemaAfter: 6, historyCalls: 12, registryBefore: 0, registryAfter: 12, repeatedChanges: 0 } });
+    expect(report).toMatchObject({ ok: true, metrics: { schemaBefore: 5, schemaAfter: currentSchemaVersion, historyCalls: 12, registryBefore: 0, registryAfter: 12, repeatedChanges: 0 } });
     expect(files()).toEqual(before);
 
     const folder = join(output, report.folder);
     expect(readdirSync(folder).sort()).toEqual(["copia", "original"]);
     const inspect = (name: string) => { const copy = new Database(join(folder, name, "control-room.sqlite"), { readonly: true }); try { return copy.pragma("user_version", { simple: true }); } finally { copy.close(); } };
-    expect([inspect("original"), inspect("copia")]).toEqual([5, 6]);
+    expect([inspect("original"), inspect("copia")]).toEqual([5, currentSchemaVersion]);
     const copy = new SqliteControlRoomStore(join(folder, "copia", "control-room.sqlite"));
     try { expect(copy.consumption.list()).toEqual(expected); } finally { copy.close(); }
     await chmod(join(folder, "original", "control-room.sqlite"), 0o600); // the cleanup of the test removes it

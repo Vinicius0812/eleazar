@@ -117,14 +117,22 @@ Pontos que estavam em aberto e foram definidos na implementação da 9.3:
 - **Chamadas sem resultado próprio:** sugestões e CLI gravam um registro `running` antes do envio e o fecham com o mesmo `id`. Se essa gravação falha, há um aviso e a chamada continua, sem nova tentativa de gravar.
 - **Reinício:** o que ficou aberto vira `interrupted`. Uma chamada da CLI ainda em andamento corrige o próprio registro ao terminar.
 
+### Versão do esquema
+
+O banco passa à versão 7 com a migração que cria as tabelas de [metas](metas.md), na primeira abertura do host. Ela não altera nenhuma tabela existente, e o registro de consumo continua igual ao da versão 6.
+
+- A CLI grava o consumo, confere orçamentos e executa `eleazar consumption` em bancos das versões 6 e 7, sem migrá-los.
+- As metas ainda não geram consumo nem aparecem em `consumption_records`.
+- **Faça o [backup](INSTALACAO.md#backup-antes-de-atualizar) antes da primeira abertura.** A migração não tem volta, e uma versão anterior do Eleazar não deve usar o banco migrado. O [ensaio em cópia](metas.md#ensaio-da-migração-em-uma-cópia) confere a mudança sem tocar no original.
+
 ### Pasta de dados da CLI
 
 `run`, `probe --send-prompt` e `cross-review` gravam no banco de `ELEAZAR_CONTROL_ROOM_DATA_DIR` ou, sem ela, em `.eleazar` da pasta atual.
 
 | Situação | Comportamento |
 | --- | --- |
-| Banco existente e atualizado | Grava, mesmo com o host aberto |
-| Banco de versão anterior ou mais nova | Avisa e não grava. A CLI nunca migra o banco |
+| Banco existente, na versão 6 ou 7 | Grava, mesmo com o host aberto |
+| Banco anterior à versão 6 ou mais novo que a 7 | Avisa e não grava. A CLI nunca migra o banco |
 | Sem banco e sem a variável | Avisa e não cria nada, para não sujar o repositório atual |
 | Sem banco, com a variável definida | Cria o banco na pasta indicada |
 | `ELEAZAR_CLI_CONSUMPTION=off` | Não grava. Use em simulações e benchmarks |
@@ -144,7 +152,7 @@ No repositório, use `npm run dev -- consumption <comando>`. Todos aceitam `--js
 
 - **Saída:** só números e códigos. Projetos, modelos e provedores personalizados aparecem numerados (`project-1`, `model-1`, `custom-1`); a numeração pode mudar quando surge um novo.
 - **Código de saída:** 0 em sucesso e 1 em recusa, importação incompleta ou leitura não conciliada. Em `--json`, o resultado e os erros saem em `stdout`, com `formatVersion`, `command`, `ok` e `code`.
-- **Recusas, sem alterar nada:** banco ausente, de outra versão, em uso pelo host ou com registros ilegíveis, e backup que falhou. O comando nunca migra o esquema.
+- **Recusas, sem alterar nada:** banco ausente, fora das versões 6 e 7, em uso pelo host ou com registros ilegíveis, e backup que falhou. O comando nunca migra o esquema.
 - **Backup:** criado em `backups`, na pasta de dados, antes da primeira gravação. Sem nada a importar, não há backup.
 - **Gravação:** lotes de até 500 chamadas, cada um inteiro ou desfeito. Ctrl+C para entre dois lotes. Repetir o comando continua de onde parou, porque os ids são estáveis.
 - **Registro já existente:** prevalece sobre o histórico, que só completa o que falta. O histórico prevalece apenas sobre um registro ainda aberto ou vindo só de um espelho. Tokens conhecidos e diferentes nunca são trocados: aparecem como conflito.
@@ -199,7 +207,7 @@ eleazar consumption deactivate          # volta ao legado
 - **Condições para ativar:** Eleazar fechado, nenhuma importação pendente e reconciliação aprovada, conferida de novo na mesma transação da ativação. Senão, o comando recusa com `data_in_use`, `not_reconciled` ou `stage_order`.
 - **Só pelo terminal:** a tela e a API leem o estágio e editam orçamentos, mas não ativam nada.
 - **Volta:** só troca o estágio. Registros, orçamentos e fontes antigas ficam como estão, e as leituras legadas voltam a valer.
-- **Esquema:** continua na versão 6. O estágio e os orçamentos ficam em `consumption_settings`, criada na primeira ativação ou no primeiro orçamento salvo.
+- **Esquema:** a ativação não muda a [versão](#versão-do-esquema). O estágio e os orçamentos ficam em `consumption_settings`, criada na primeira ativação ou no primeiro orçamento salvo.
 - **Configuração ilegível:** os envios são recusados, em vez de liberados. `deactivate` a substitui e descarta os orçamentos ilegíveis.
 
 ### Orçamentos
@@ -255,7 +263,7 @@ Na execução local com Windows e Node 24.14.1, a mediana antes da mudança foi 
 
 As consultas de configuração e de versão do banco continuam ocorrendo. A comparação serve para leituras repetidas e não mede a latência de uma execução de modelo.
 
-O host guarda um conjunto de somas por conexão e até 128 estimativas por vez. Os limites do calendário local e os indicadores SQLite `total_changes()` e `data_version` identificam mudanças de período e escritas na conexão local ou em outra conexão. Dentro de uma transação as leituras são refeitas, inclusive durante gravações que podem ser revertidas. Alterações frequentes, mesmo em outras tabelas, reduzem o reaproveitamento. Configuração, reservas e motivos de recusa são recalculados. O esquema continua na versão 6.
+O host guarda um conjunto de somas por conexão e até 128 estimativas por vez. Os limites do calendário local e os indicadores SQLite `total_changes()` e `data_version` identificam mudanças de período e escritas na conexão local ou em outra conexão. Dentro de uma transação as leituras são refeitas, inclusive durante gravações que podem ser revertidas. Alterações frequentes, mesmo em outras tabelas, reduzem o reaproveitamento. Configuração, reservas e motivos de recusa são recalculados. Esse reaproveitamento não muda o esquema.
 
 ### Validar em uma cópia do banco real
 

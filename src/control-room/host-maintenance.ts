@@ -12,6 +12,7 @@ export interface HostMaintenanceOptions {
   automaticBackupHours?: number;
   coordination?: boolean;
   automations?: boolean;
+  goals?: boolean;
 }
 
 export class HostMaintenance {
@@ -33,7 +34,8 @@ export class HostMaintenance {
       instanceId: this.#instanceId,
       nodeVersion: process.versions.node,
       capabilities: ["mutations", ...(this.options.restart ? ["restart"] : []), ...(this.options.backup ? ["backup"] : []),
-        ...(this.options.coordination ? ["coordination"] : []), ...(this.options.automations ? ["automations"] : [])],
+        ...(this.options.coordination ? ["coordination"] : []), ...(this.options.automations ? ["automations"] : []),
+        ...(this.options.goals ? ["goals"] : [])],
       busy,
       automaticBackupHours: this.options.automaticBackupHours ?? 0
     };

@@ -396,6 +396,10 @@ O botão **Reiniciar servidor local** fica disponível ao iniciar a API com `npm
 
 O endpoint `GET /api/control-room/host/status` é independente da sessão do navegador. Ele responde com `protocolVersion`, `instanceId`, `nodeVersion`, `capabilities`, `busy` e `automaticBackupHours`. Mutações do painel enviam `X-Eleazar-Protocol` e `X-Eleazar-Instance`. Uma instância diferente exige nova consulta. Use a versão do protocolo para mudanças incompatíveis e anuncie funcionalidades opcionais em `capabilities`.
 
+### Metas
+
+A API local cadastra metas com critérios, limites e histórico, sem tela e sem execução. Veja as [rotas, os limites e o ensaio da migração](metas.md).
+
 ### Erros da API local
 
 Toda falha responde `{ "error": "..." }` com o motivo em português.

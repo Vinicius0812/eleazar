@@ -140,20 +140,20 @@ export async function validateConsumption({ source, output, keepCopy = false }: 
   }
 }
 
-function isInside(parent: string, child: string): boolean {
+export function isInside(parent: string, child: string): boolean {
   const path = relative(parent, child);
   return path === "" || (!isAbsolute(path) && path !== ".." && !path.startsWith(`..${sep}`));
 }
 
-type SourceDigest = Record<"database" | "wal" | "journal", string | null>;
-async function sourceDigest(path: string): Promise<SourceDigest> {
+export type SourceDigest = Record<"database" | "wal" | "journal", string | null>;
+export async function sourceDigest(path: string): Promise<SourceDigest> {
   const digest = (file: string) => existsSync(file) ? sha256(file) : null;
   return { database: await digest(path), wal: await digest(`${path}-wal`), journal: await digest(`${path}-journal`) };
 }
-const same = (a: SourceDigest, b: SourceDigest) => a.database === b.database && a.wal === b.wal && a.journal === b.journal;
+export const same = (a: SourceDigest, b: SourceDigest) => a.database === b.database && a.wal === b.wal && a.journal === b.journal;
 
 /** Copies the database and its WAL as bytes. The copy is only good when nothing changed from before to after it. */
-async function copyStable(source: string, target: string): Promise<SourceDigest> {
+export async function copyStable(source: string, target: string): Promise<SourceDigest> {
   const before = await sourceDigest(source);
   await copyFile(source, target);
   if (before.wal !== null) await copyFile(`${source}-wal`, `${target}-wal`).catch(() => undefined);
@@ -171,15 +171,15 @@ async function consistentBackup(staged: string, target: string): Promise<void> {
   open(target, (backup) => backup.pragma("journal_mode = DELETE"));
 }
 
-function open<T>(path: string, work: (db: Database.Database) => T): T {
+export function open<T>(path: string, work: (db: Database.Database) => T): T {
   const db = new Database(path, { fileMustExist: true });
   try { return work(db); } finally { db.close(); }
 }
-const integrityOf = (db: Database.Database) => ({ ok: db.pragma("integrity_check", { simple: true }) === "ok", foreignKeys: (db.pragma("foreign_key_check") as unknown[]).length });
+export const integrityOf = (db: Database.Database) => ({ ok: db.pragma("integrity_check", { simple: true }) === "ok", foreignKeys: (db.pragma("foreign_key_check") as unknown[]).length });
 
-type Digests = Map<string, { columns: string[]; rows: number; hash: string }>;
+export type Digests = Map<string, { columns: string[]; rows: number; hash: string }>;
 /** Content of every table, in memory only. With `shape`, just those tables and columns. */
-function tableDigests(db: Database.Database, shape?: ReadonlyMap<string, readonly string[]>): Digests {
+export function tableDigests(db: Database.Database, shape?: ReadonlyMap<string, readonly string[]>): Digests {
   const quote = (name: string) => `"${name.replaceAll('"', '""')}"`;
   const names = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY name").all() as Array<{ name: string }>).map(({ name }) => name);
   return new Map(names.filter((name) => !shape || shape.has(name)).map((name) => {
@@ -196,7 +196,7 @@ function tableDigests(db: Database.Database, shape?: ReadonlyMap<string, readonl
     return [name, { columns, rows, hash: hash.digest("hex") }];
   }));
 }
-const changedTables = (before: Digests, after: Digests, onlyRows = false) => [...before].filter(([name, table]) => {
+export const changedTables = (before: Digests, after: Digests, onlyRows = false) => [...before].filter(([name, table]) => {
   const now = after.get(name);
   return !now || now.rows !== table.rows || (!onlyRows && now.hash !== table.hash);
 }).map(([name]) => name);

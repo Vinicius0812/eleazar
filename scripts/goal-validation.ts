@@ -1,0 +1,171 @@
+import { randomUUID } from "node:crypto";
+import { lstat, mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, join, resolve } from "node:path";
+import { performance } from "node:perf_hooks";
+import { isDeepStrictEqual } from "node:util";
+
+import { LocalGoalService } from "../src/control-room/goals.js";
+import { ProjectAreas } from "../src/control-room/project-areas.js";
+import { ControlRoomService } from "../src/core/control-room-service.js";
+import { currentSchemaVersion, schemaVersion } from "../src/persistence/control-room-migrations.js";
+import { SqliteControlRoomStore } from "../src/persistence/sqlite-control-room-store.js";
+import { changedTables, copyStable, integrityOf, isInside, open, same, sourceDigest, tableDigests, ValidationError, type Digests } from "./consumption-validation.js";
+
+const databaseName = "control-room.sqlite";
+const rehearsedVersion = 6;
+const goalTableNames = ["goal_areas", "goal_events", "goal_reservations", "goal_versions", "goals"];
+const syntheticTables = new Set(["projects", "project_directories", "project_areas"]);
+/** Not a real provider: the rehearsal never loads an adapter. */
+const provider = "ensaio-local";
+export const goalValidationPrefix = "eleazar-ensaio-metas-";
+
+export interface GoalValidationOptions {
+  /** Data folder with the real database. Its files are only read, as bytes: SQLite never opens them. */
+  source: string;
+  /** Where the disposable folder is created. The system one by default. */
+  temporary?: string;
+  /** Checked between steps, so an interruption still removes the copy. */
+  signal?: AbortSignal;
+}
+/** Only numbers and fixed names: nothing read from the database, no path and no id. */
+export interface GoalValidationReport {
+  formatVersion: 1;
+  ok: boolean;
+  checks: Record<string, boolean>;
+  metrics: Record<string, number>;
+  timesMs: Record<string, number>;
+}
+
+/** Migrates a copy of a version 6 database, exercises a synthetic goal in it and removes the copy, also after a failure. */
+export async function validateGoals({ source, temporary = tmpdir(), signal }: GoalValidationOptions): Promise<GoalValidationReport> {
+  const directory = resolve(source);
+  const live = join(directory, databaseName);
+  if (!(await lstat(live).catch(() => null))?.isFile()) throw new ValidationError("source_missing", "A pasta informada não tem um banco do Control Room.");
+  const base = await realpath(temporary);
+  if (isInside(await realpath(directory), base)) throw new ValidationError("temporary_inside_source", "A pasta temporária não pode ficar dentro da pasta de dados.");
+  const folder = await mkdtemp(join(base, goalValidationPrefix));
+  try { return await rehearse(live, folder, signal); }
+  finally {
+    await rm(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }).catch(() => {
+      throw new ValidationError("cleanup_failed", `A cópia temporária não pôde ser removida e contém dados privados. Apague a pasta ${basename(folder)} do diretório temporário.`);
+    });
+  }
+}
+
+async function rehearse(live: string, folder: string, signal?: AbortSignal): Promise<GoalValidationReport> {
+  const timesMs: Record<string, number> = {};
+  const timed = async <T>(name: string, run: () => T | Promise<T>): Promise<T> => {
+    // Lets a pending Ctrl+C be delivered before the next synchronous step.
+    await new Promise<void>((next) => { setImmediate(next); });
+    if (signal?.aborted) throw new ValidationError("cancelled", "Ensaio interrompido.");
+    const begin = performance.now();
+    try { return await run(); } finally { timesMs[name] = Math.round((performance.now() - begin) * 10) / 10; }
+  };
+  const copy = join(folder, databaseName);
+  const before = await timed("copySource", () => copyStable(live, copy));
+  // The first opening applies the copied WAL, so what follows also covers the last changes.
+  const initial = await timed("inspect", () => open(copy, (db) => {
+    const version = schemaVersion(db);
+    if (version !== rehearsedVersion) {
+      throw new ValidationError("schema_unexpected", `Este ensaio exige um banco na versão ${rehearsedVersion}; o copiado está na versão ${version}.`);
+    }
+    return { version, integrity: integrityOf(db), tables: tableDigests(db) };
+  }));
+  if (!initial.integrity.ok) throw new ValidationError("source_corrupt", "O banco copiado falhou na verificação de integridade.");
+
+  // Only the constructor: it migrates the schema. The recovery that closes running tasks belongs to the host.
+  await timed("schemaMigration", () => new SqliteControlRoomStore(copy).close());
+  const shape = new Map([...initial.tables].map(([name, { columns }]) => [name, columns]));
+  const migrated = open(copy, (db) => ({ version: schemaVersion(db), integrity: integrityOf(db), known: tableDigests(db, shape), tables: tableDigests(db) }));
+  const created = [...migrated.tables].filter(([name]) => !initial.tables.has(name));
+
+  const exercise = await timed("syntheticGoals", () => exerciseGoals(copy, folder));
+  const final = await timed("checkCopy", () => open(copy, (db) => ({ version: schemaVersion(db), integrity: integrityOf(db), tables: tableDigests(db) })));
+  const { baseline } = exercise;
+  const changed = changedTables(baseline, final.tables);
+
+  const checks = {
+    sourceUnchanged: same(before, await timed("checkSource", () => sourceDigest(live))),
+    schemaMigrated: migrated.version === currentSchemaVersion && final.version === currentSchemaVersion,
+    onlyGoalTablesCreated: isDeepStrictEqual(created.map(([name]) => name).sort(), goalTableNames) && created.every(([, { rows }]) => rows === 0),
+    migrationPreservedTables: changedTables(initial.tables, migrated.known).length === 0,
+    integrity: [migrated.integrity, final.integrity].every(({ ok, foreignKeys }) => ok && foreignKeys <= initial.integrity.foreignKeys),
+    syntheticSetupIsolated: changedTables(migrated.tables, baseline).every((name) => syntheticTables.has(name)),
+    ...exercise.checks,
+    consumptionUntouched: !changed.some((name) => name.startsWith("consumption_")),
+    tasksUntouched: !changed.some((name) => /^(?:task|execution|automation|coordination|delegation|conversation)/.test(name)),
+    onlyGoalTablesChanged: final.tables.size === baseline.size && changed.every((name) => goalTableNames.includes(name)),
+    nothingReserved: final.tables.get("goal_reservations")?.rows === 0
+  };
+  return {
+    formatVersion: 1, ok: Object.values(checks).every(Boolean), checks, timesMs,
+    metrics: {
+      databaseBytes: (await lstat(live)).size, walCopied: before.wal === null ? 0 : 1, schemaBefore: initial.version, schemaAfter: final.version,
+      tablesBefore: initial.tables.size, tablesAfter: final.tables.size, sourceRows: [...initial.tables.values()].reduce((sum, { rows }) => sum + rows, 0),
+      foreignKeyIssuesBefore: initial.integrity.foreignKeys, foreignKeyIssuesAfter: final.integrity.foreignKeys
+    }
+  };
+}
+
+/** Each `withGoals` opens and closes the database, so every step after the first one already is a restart. */
+async function exerciseGoals(copy: string, folder: string): Promise<{ checks: Record<string, boolean>; baseline: Digests }> {
+  const withGoals = <T>(work: (goals: LocalGoalService, store: SqliteControlRoomStore, service: ControlRoomService) => T): T => {
+    const store = new SqliteControlRoomStore(copy);
+    try {
+      const service = new ControlRoomService(store);
+      return work(new LocalGoalService({ store: store.goals, service, providers: () => [provider] }), store, service);
+    } finally { store.close(); }
+  };
+  const project = join(folder, "projeto");
+  for (const name of ["area", "removida"]) await mkdir(join(project, name), { recursive: true });
+  const [projectId, directoryId] = [randomUUID(), randomUUID()];
+  const [areaId, removedId] = withGoals((_goals, store, service) => {
+    const createdAt = new Date().toISOString();
+    // Straight to the store: the registration by the service would look at the folders of the real projects.
+    store.createProject({ id: projectId, name: "Ensaio sintético", path: project, isolation: "direct", createdAt,
+      directories: [{ id: directoryId, name: "Ensaio", path: project, createdAt, isGitRepository: false }] });
+    const areas = new ProjectAreas(service);
+    return ["area", "removida"].map((name) => areas.create(projectId, directoryId, name, name).id) as [string, string];
+  });
+  await rm(join(project, "removida"), { recursive: true, force: true });
+  const baseline = open(copy, (db) => tableDigests(db));
+
+  const definition = {
+    title: "Meta sintética", objective: "Conferir o cadastro de metas em uma cópia isolada.", projectId, areaIds: [areaId], priority: "normal",
+    criteria: [
+      { id: "arquivo", description: "Resultado criado", kind: "file", directoryId, path: "area/resultado.md", expectation: "exists" },
+      { id: "revisao", description: "Conferido pelo operador", kind: "operator_review" }
+    ],
+    limits: { deadline: new Date(Date.now() + 86_400_000).toISOString(), maxTokens: 1_000, maxAttempts: 2, maxStepsWithoutProgress: 1 },
+    allowedProviders: [provider], routingStrategy: "balanced", autonomyProfile: "supervised"
+  };
+  const validation = withGoals((goals) => goals.validate(definition));
+  const validationWroteNothing = changedTables(baseline, open(copy, (db) => tableDigests(db))).length === 0;
+  const referencesRefused = withGoals((goals) => [
+    refused(() => goals.create({ ...definition, projectId: randomUUID() }), 404), refused(() => goals.create({ ...definition, areaIds: [randomUUID()] }), 400),
+    refused(() => goals.create({ ...definition, areaIds: [removedId] }), 409), refused(() => goals.create({ ...definition, allowedProviders: ["ausente"] }), 400),
+    goals.list({ projectId, limit: 10 }).length === 0
+  ].every(Boolean));
+
+  const draft = withGoals((goals) => goals.create(definition));
+  const edited = withGoals((goals) => goals.update(draft.id, { ...definition, title: "Meta sintética editada" }, draft.revision));
+  const staleRefused = withGoals((goals) => refused(() => goals.update(draft.id, definition, draft.revision), 409) && refused(() => goals.cancel(draft.id, draft.revision), 409));
+  const survived = withGoals((goals) => isDeepStrictEqual(goals.get(draft.id), edited) && goals.list({ projectId, limit: 10 }).length === 1);
+  const cancelled = withGoals((goals) => goals.cancel(draft.id, edited.revision, "Fim do ensaio"));
+  const archived = withGoals((goals) => goals.archive(draft.id, cancelled.revision));
+  const [details, history, visible, stored] = withGoals((goals) => [goals.details(draft.id), goals.history(draft.id),
+    goals.list({ projectId, limit: 10 }), goals.list({ projectId, archived: true, limit: 10 })] as const);
+
+  return { baseline, checks: {
+    validationWroteNothing, referencesRefused, staleRevisionRefused: staleRefused, goalSurvivedRestart: survived,
+    policyOnlyRestricts: validation.autonomy.length === 1 && validation.autonomy.every(({ policy }) => policy.rules.create !== "allow" && policy.rules.edit !== "allow"),
+    cancelledAndArchived: cancelled.status === "cancelled" && details.archived && isDeepStrictEqual(details.goal, archived) && visible.length === 0 && stored.length === 1,
+    historyComplete: isDeepStrictEqual(history.events.map(({ action, revision }) => [action, revision]), [["created", 1], ["defined", 2], ["moved", 3], ["archived", 4]])
+      && isDeepStrictEqual(history.definitions.map((item) => item.definition.title), [definition.title, "Meta sintética editada"])
+  } };
+}
+
+function refused(run: () => unknown, statusCode: number): boolean {
+  try { run(); return false; } catch (error) { return error instanceof Error && "statusCode" in error && error.statusCode === statusCode; }
+}

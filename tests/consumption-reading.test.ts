@@ -29,6 +29,7 @@ import type { GroupAcp } from "../src/core/group-chat.js";
 import { Orchestrator } from "../src/core/orchestrator.js";
 import { usageHistory } from "../src/core/usage-history.js";
 import { activateConsumption, deactivateConsumption } from "../src/persistence/consumption-history.js";
+import { currentSchemaVersion } from "../src/persistence/control-room-migrations.js";
 import { SqliteControlRoomStore } from "../src/persistence/sqlite-control-room-store.js";
 import { SqliteConsumptionStore } from "../src/persistence/sqlite-consumption-store.js";
 import { acpRegistry, preferences, registryOf } from "./helpers.js";
@@ -156,7 +157,7 @@ describe("ativação e volta", () => {
     expect(activateConsumption(path, "history", known)).toMatchObject({ changed: false, stage: "history" });
     expect(activateConsumption(path, "budget", known)).toMatchObject({ changed: true, stage: "budget" });
     // The schema is the same, so an earlier build of this version still opens the database.
-    expect(raw((connection) => connection.pragma("user_version", { simple: true }))).toBe(6);
+    expect(raw((connection) => connection.pragma("user_version", { simple: true }))).toBe(currentSchemaVersion);
   });
 
   it("volta ao legado com as mesmas leituras, sem apagar registros nem orçamentos", () => {

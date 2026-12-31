@@ -16,6 +16,7 @@ import { CommitSuggestionService } from "./commit-suggestion.js";
 import { createConversationService } from "./conversations.js";
 import { createCoordinationService } from "./coordinations.js";
 import { AutomationService } from "./automations.js";
+import { LocalGoalService } from "./goals.js";
 import { configureGroupApis } from "../adapters/group-chat-http.js";
 import { createGroupAcp } from "../adapters/group-acp.js";
 import { isolatedGroup, isolationReader } from "../core/isolation.js";
@@ -68,6 +69,8 @@ const conversations = createConversationService(store, service, orchestrator.reg
 // It starts only after the port is open, and asks `host` before each step.
 const automations = new AutomationService({ store: store.automations, service, executor,
   quota: (provider, scope) => providers.quotaReading(provider, scope), blocked: (): boolean => host.inMaintenance });
+// Registration only: it receives the ids of the providers, never the executor or an adapter.
+const goals = new LocalGoalService({ store: store.goals, service, providers: () => orchestrator.registry.ids() });
 const automaticBackupHours = Number(process.env.ELEAZAR_CONTROL_ROOM_BACKUP_HOURS ?? "0");
 if (!Number.isInteger(automaticBackupHours) || automaticBackupHours < 0 || automaticBackupHours > 168) {
   throw new Error("ELEAZAR_CONTROL_ROOM_BACKUP_HOURS deve ser um número inteiro entre 0 e 168.");
@@ -85,6 +88,7 @@ const host = new HostMaintenance({
   automaticBackupHours,
   coordination: true,
   automations: true,
+  goals: true,
   ...(process.env.ELEAZAR_MANAGED_CONTROL_ROOM === "1" ? { restart: () => {
     // Explicit exit: the open IPC channel keeps this process alive after the server closes.
     server.close(() => { store.close(); lock.release(); process.exit(controlRoomRestartExitCode); });
@@ -92,7 +96,7 @@ const host = new HostMaintenance({
   } } : {})
 });
 const server = createControlRoomApi({ service, executor, providers, actions, pullRequests, terminals,
-  suggestions: new CommitSuggestionService(store, publisher, orchestrator, store.consumption), conversations, host, coordinations, automations });
+  suggestions: new CommitSuggestionService(store, publisher, orchestrator, store.consumption), conversations, host, coordinations, automations, goals });
 if (Number.isFinite(pollSeconds) && pollSeconds > 0) {
   // Not a request: a slow GitHub answer must not refuse a backup or a restart. The pass stops when one begins.
   setInterval(() => {

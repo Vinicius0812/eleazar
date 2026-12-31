@@ -11,7 +11,7 @@ import { consumptionStages, defaultConsumptionSettings, type ConsumptionSettings
 import { compareReadings, type ReadingComparison } from "../core/consumption-reading.js";
 import type { ConversationMessage } from "../core/conversations.js";
 import { usageEntries, type UsageEntry } from "../core/usage-history.js";
-import { currentSchemaVersion, schemaVersion } from "./control-room-migrations.js";
+import { consumptionSchemaVersion, currentSchemaVersion, schemaVersion } from "./control-room-migrations.js";
 import { nullableString, parseUsage, stringValue, type Row } from "./control-room-rows.js";
 import { SqliteAutomationStore } from "./sqlite-automation-store.js";
 import { SqliteConsumptionStore } from "./sqlite-consumption-store.js";
@@ -33,14 +33,14 @@ export function safeFailure(error: unknown): { code: string; message: string } {
   return { code: "unexpected_error", message: "A operação falhou por um erro inesperado." };
 }
 
-/** Opens a database that already has the current schema. It never creates or migrates one. */
+/** Opens a database that already has the consumption registry of this release. It never creates or migrates one. */
 export function openCurrentDatabase(path: string, readonly: boolean): Database.Database {
   if (!existsSync(path)) throw new ConsumptionHistoryError("database_missing", "Não há banco do Control Room na pasta de dados configurada.");
   const db = new Database(path, { readonly, fileMustExist: true });
   try {
     const version = schemaVersion(db);
     if (version > currentSchemaVersion) throw new ConsumptionHistoryError("schema_newer", "O banco é de uma versão mais nova do Eleazar. Nada foi alterado.");
-    if (version < currentSchemaVersion) throw new ConsumptionHistoryError("schema_outdated", "O banco é de uma versão anterior. Faça um backup e abra o Control Room uma vez para atualizá-lo.");
+    if (version < consumptionSchemaVersion) throw new ConsumptionHistoryError("schema_outdated", "O banco é de uma versão anterior. Faça um backup e abra o Control Room uma vez para atualizá-lo.");
     return db;
   } catch (error) { db.close(); throw error; }
 }
