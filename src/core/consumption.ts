@@ -13,7 +13,7 @@ import type { TokenField, UsageCoverage, UsageExecutionRow, UsagePlanningRow, Us
  */
 export const consumptionOrigins = [
   "task", "automation", "coordination_write", "coordination_text", "coordination_planning", "coordination_review", "coordination_consolidation",
-  "chat", "chat_coordinator", "group_chat", "editor_suggestion", "commit_suggestion", "cli_run", "cli_probe", "cross_review", "goal_planning"
+  "chat", "chat_coordinator", "group_chat", "editor_suggestion", "commit_suggestion", "cli_run", "cli_probe", "cross_review", "goal_planning", "goal_step"
 ] as const;
 export type ConsumptionOrigin = (typeof consumptionOrigins)[number];
 
@@ -209,7 +209,7 @@ export function messageConsumption(message: ConversationMessage, conversation: P
 /** A call that has no record of its own today. The caller creates `callId` once per attempt, before sending. */
 export interface ConsumptionCall {
   callId: string;
-  origin: Extract<ConsumptionOrigin, "editor_suggestion" | "commit_suggestion" | "cli_run" | "cli_probe" | "cross_review" | "goal_planning">;
+  origin: Extract<ConsumptionOrigin, "editor_suggestion" | "commit_suggestion" | "cli_run" | "cli_probe" | "cross_review" | "goal_planning" | "goal_step">;
   model: string | null;
   projectId?: string | null;
   areaId?: string | null;

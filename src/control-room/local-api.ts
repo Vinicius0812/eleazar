@@ -24,6 +24,7 @@ import { routeConversations } from "./routes/conversations.js";
 import { routeCoordinations } from "./routes/coordinations.js";
 import { routeExecutions } from "./routes/executions.js";
 import { routeFiles } from "./routes/files.js";
+import { routeGoalExecution } from "./routes/goal-execution.js";
 import { routeGoalPlans } from "./routes/goal-plans.js";
 import { routeGoals } from "./routes/goals.js";
 import { routeConsumption, routeConsumptionCenter, routeConsumptionPlan, routeRoutingIntelligence, routeUsageHistory } from "./routes/insights.js";
@@ -44,7 +45,7 @@ const areaAwareRoutes: readonly RouteHandler[] = [
 /** No two of these answer the same address, so their order does not matter. */
 const generalRoutes: readonly RouteHandler[] = [
   routeExecutions, routeSettings, routeProviders, routeFiles, routeTemplates, routeCatalog, routeTerminals,
-  routeProjectGit, routeProjects, routeTasks, routeComparisons, routePublishing, routeAutomations, routeGoals, routeGoalPlans, routeConsumption, routeConsumptionPlan
+  routeProjectGit, routeProjects, routeTasks, routeComparisons, routePublishing, routeAutomations, routeGoals, routeGoalPlans, routeGoalExecution, routeConsumption, routeConsumptionPlan
 ];
 
 /** A small, local JSON API for the Control Room UI. Each domain lives in its own module under `routes/`. */

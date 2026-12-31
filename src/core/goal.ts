@@ -74,7 +74,8 @@ const checkBase = { criterionId, definitionVersion: version, checkedAt: instant 
 const checksSchema = z.array(z.discriminatedUnion("kind", [
   z.strictObject({ ...checkBase, kind: z.literal("command"), exitCode: z.number().int().nullable() }),
   z.strictObject({ ...checkBase, kind: z.literal("file"), exists: z.boolean() }),
-  z.strictObject({ ...checkBase, kind: z.literal("operator_review"), accepted: z.boolean() })
+  z.strictObject({ ...checkBase, kind: z.literal("operator_review"), accepted: z.boolean() }),
+  z.strictObject({ ...checkBase, kind: z.literal("operator_confirmation"), accepted: z.boolean() })
 ])).max(30);
 
 const transitionSchema = z.strictObject({

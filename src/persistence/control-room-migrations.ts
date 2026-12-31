@@ -171,8 +171,60 @@ export const goalPlanTables: Migration = {
   }
 };
 
+/**
+ * Supervised runs of the goals, the attempts of each step and their ordered events. Additive. The partial indexes allow a
+ * single open run and a single turn being sent in each goal, whatever the process.
+ */
+export const goalRunTables: Migration = {
+  version: 9,
+  up: (db) => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS goal_runs (id TEXT PRIMARY KEY, goal_id TEXT NOT NULL REFERENCES goals(id), plan_version INTEGER NOT NULL, definition_version INTEGER NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('running', 'completed', 'paused', 'expired', 'stopped')), reason TEXT, started_at TEXT NOT NULL, ended_at TEXT,
+        CHECK ((status = 'running') = (ended_at IS NULL)),
+        FOREIGN KEY (goal_id, plan_version, definition_version) REFERENCES goal_plans(goal_id, version, definition_version));
+      CREATE TABLE IF NOT EXISTS goal_step_attempts (id TEXT PRIMARY KEY REFERENCES goal_reservations(id), run_id TEXT NOT NULL REFERENCES goal_runs(id),
+        goal_id TEXT NOT NULL REFERENCES goals(id), plan_version INTEGER NOT NULL, definition_version INTEGER NOT NULL, step_id TEXT NOT NULL,
+        attempt INTEGER NOT NULL CHECK (attempt >= 1), state TEXT NOT NULL CHECK (state IN ('sending', 'verifying', 'completed', 'failed', 'interrupted', 'not_sent')),
+        provider TEXT NOT NULL, model TEXT, estimated_tokens INTEGER NOT NULL CHECK (estimated_tokens > 0), tokens INTEGER CHECK (tokens >= 0),
+        duration_ms INTEGER CHECK (duration_ms >= 0), execution_id TEXT, failure TEXT, checks_json TEXT, started_at TEXT NOT NULL, answered_at TEXT, finished_at TEXT,
+        UNIQUE (goal_id, plan_version, step_id, attempt), CHECK ((state IN ('sending', 'verifying')) = (finished_at IS NULL)),
+        FOREIGN KEY (goal_id, plan_version, definition_version) REFERENCES goal_plans(goal_id, version, definition_version));
+      CREATE TABLE IF NOT EXISTS goal_run_events (goal_id TEXT NOT NULL REFERENCES goals(id), sequence INTEGER NOT NULL CHECK (sequence >= 1),
+        run_id TEXT NOT NULL REFERENCES goal_runs(id), attempt_id TEXT REFERENCES goal_step_attempts(id), step_id TEXT, type TEXT NOT NULL, reason TEXT, at TEXT NOT NULL,
+        PRIMARY KEY (goal_id, sequence));
+      CREATE UNIQUE INDEX IF NOT EXISTS goal_runs_open ON goal_runs(goal_id) WHERE status = 'running';
+      CREATE UNIQUE INDEX IF NOT EXISTS goal_step_attempts_sending ON goal_step_attempts(goal_id) WHERE state = 'sending';
+      CREATE INDEX IF NOT EXISTS goal_runs_by_goal ON goal_runs(goal_id);
+      CREATE INDEX IF NOT EXISTS goal_step_attempts_by_run ON goal_step_attempts(run_id);
+      CREATE TRIGGER IF NOT EXISTS goal_runs_no_delete BEFORE DELETE ON goal_runs BEGIN SELECT RAISE(ABORT, 'goal_runs keeps its history'); END;
+      CREATE TRIGGER IF NOT EXISTS goal_step_attempts_no_delete BEFORE DELETE ON goal_step_attempts BEGIN SELECT RAISE(ABORT, 'goal_step_attempts keeps its history'); END;
+      CREATE TRIGGER IF NOT EXISTS goal_run_events_no_update BEFORE UPDATE ON goal_run_events BEGIN SELECT RAISE(ABORT, 'goal_run_events is append-only'); END;
+      CREATE TRIGGER IF NOT EXISTS goal_run_events_no_delete BEFORE DELETE ON goal_run_events BEGIN SELECT RAISE(ABORT, 'goal_run_events is append-only'); END;
+    `);
+  }
+};
+
+/** Decisions of the operator about what the host could not verify in a goal. Additive. */
+export const goalReviewTables: Migration = {
+  version: 10,
+  up: (db) => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS goal_reviews (id TEXT PRIMARY KEY, goal_id TEXT NOT NULL REFERENCES goals(id), run_id TEXT NOT NULL REFERENCES goal_runs(id),
+        plan_version INTEGER NOT NULL, definition_version INTEGER NOT NULL, attempt_id TEXT REFERENCES goal_step_attempts(id),
+        source TEXT NOT NULL CHECK (source IN ('goal', 'step')), criterion_id TEXT NOT NULL, accepted INTEGER NOT NULL CHECK (accepted IN (0, 1)),
+        host_issue TEXT, reason TEXT, at TEXT NOT NULL,
+        CHECK (source = 'goal' OR attempt_id IS NOT NULL), CHECK (reason IS NOT NULL OR (accepted = 1 AND host_issue IS NULL)),
+        FOREIGN KEY (goal_id, plan_version, definition_version) REFERENCES goal_plans(goal_id, version, definition_version));
+      CREATE INDEX IF NOT EXISTS goal_reviews_by_goal ON goal_reviews(goal_id);
+      CREATE TRIGGER IF NOT EXISTS goal_reviews_no_update BEFORE UPDATE ON goal_reviews BEGIN SELECT RAISE(ABORT, 'goal_reviews is append-only'); END;
+      CREATE TRIGGER IF NOT EXISTS goal_reviews_no_delete BEFORE DELETE ON goal_reviews BEGIN SELECT RAISE(ABORT, 'goal_reviews is append-only'); END;
+    `);
+  }
+};
+
 /** Version of the schema this release writes. */
-export const currentSchemaVersion = 8;
+export const currentSchemaVersion = 10;
 /**
  * First version with the consumption registry as it is today. The terminal, which never migrates, keeps recording and
  * applying budgets from here on. Raise it only when a step changes what `SqliteConsumptionStore` reads or writes.

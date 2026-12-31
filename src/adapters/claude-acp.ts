@@ -48,6 +48,9 @@ export class ClaudeAcpClient extends AcpClient {
       environment: (runtime) => claudeAcpEnvironment(runtime.path),
       sessionMeta: (request) => {
         const scoped = Boolean(request.assertAreaScope || request.autonomy);
+        // A policy that denies every write leaves nothing for the write tools to do, so the session does not get them.
+        const readOnly = request.autonomy?.rules.create === "deny" && request.autonomy.rules.edit === "deny";
+        const scopedTools = readOnly ? ["Read"] : ["Read", "Edit", "Write"];
         if (deps.groupText && (scoped || request.tools !== "deny" || request.sessionId || request.additionalDirectories?.length || request.images?.length)) {
           throw new Error("O grupo ACP aceita somente texto em uma sessão nova.");
         }
@@ -60,11 +63,11 @@ export class ClaudeAcpClient extends AcpClient {
           defaultMode: "default", disableBypassPermissionsMode: "disable", disableAutoMode: "disable",
           blockReadsOutsideWorkingDirectories: true,
           blockWritesOutsideWorkingDirectories: true,
-          ask: scoped ? ["Read", "Edit", "Write"] : ["Edit", "Write"]
+          ask: scoped ? scopedTools : ["Edit", "Write"]
         } },
-        tools: scoped ? ["Read", "Edit", "Write"] : request.tools === "deny" ? [] : request.tools === "read" ? ["Read", "Glob", "Grep"] : ["Read", "Glob", "Grep", "Edit", "Write"],
+        tools: scoped ? scopedTools : request.tools === "deny" ? [] : request.tools === "read" ? ["Read", "Glob", "Grep"] : ["Read", "Glob", "Grep", "Edit", "Write"],
         mcpServers: {},
-        disallowedTools: scoped ? ["Glob", "Grep", "NotebookEdit", "Bash", "WebFetch", "WebSearch", "Agent", "Task", "Skill", "mcp__*"] : request.tools === "read" ? ["Edit", "Write", "NotebookEdit", "Bash", "WebFetch", "WebSearch", "mcp__*"] : ["Bash", "WebFetch", "WebSearch", "mcp__*"],
+        disallowedTools: scoped ? [...(readOnly ? ["Edit", "Write"] : []), "Glob", "Grep", "NotebookEdit", "Bash", "WebFetch", "WebSearch", "Agent", "Task", "Skill", "mcp__*"] : request.tools === "read" ? ["Edit", "Write", "NotebookEdit", "Bash", "WebFetch", "WebSearch", "mcp__*"] : ["Bash", "WebFetch", "WebSearch", "mcp__*"],
         ...(deps.groupText ? groupTextOptions() : {})
         } } };
       }

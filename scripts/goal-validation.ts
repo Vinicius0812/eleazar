@@ -1,11 +1,14 @@
 import { randomUUID } from "node:crypto";
-import { lstat, mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import { isDeepStrictEqual } from "node:util";
 
+import { LocalGoalControls } from "../src/control-room/goal-controls.js";
+import { GoalExecutor } from "../src/control-room/goal-executor.js";
 import { LocalGoalPlanService } from "../src/control-room/goal-plans.js";
+import { LocalGoalVerifier } from "../src/control-room/goal-verifier.js";
 import { LocalGoalService } from "../src/control-room/goals.js";
 import { ProjectAreas } from "../src/control-room/project-areas.js";
 import { ControlRoomService } from "../src/core/control-room-service.js";
@@ -18,8 +21,10 @@ import { changedTables, copyStable, integrityOf, isInside, open, same, sourceDig
 const databaseName = "control-room.sqlite";
 /** Tables each version still lacks. */
 const missingTables: ReadonlyMap<number, readonly string[]> = new Map([
-  [6, ["goal_areas", "goal_events", "goal_plan_decisions", "goal_plans", "goal_reservations", "goal_versions", "goals"]],
-  [7, ["goal_plan_decisions", "goal_plans"]]
+  [6, ["goal_areas", "goal_events", "goal_plan_decisions", "goal_plans", "goal_reservations", "goal_reviews", "goal_run_events", "goal_runs", "goal_step_attempts", "goal_versions", "goals"]],
+  [7, ["goal_plan_decisions", "goal_plans", "goal_reviews", "goal_run_events", "goal_runs", "goal_step_attempts"]],
+  [8, ["goal_reviews", "goal_run_events", "goal_runs", "goal_step_attempts"]],
+  [9, ["goal_reviews"]]
 ]);
 const goalTableNames = missingTables.get(6)!;
 const syntheticTables = new Set(["projects", "project_directories", "project_areas"]);
@@ -44,7 +49,10 @@ export interface GoalValidationReport {
   timesMs: Record<string, number>;
 }
 
-/** Migrates a copy of a version 6 or 7 database, exercises synthetic goals and plans in it and removes the copy, also after a failure. */
+/**
+ * Migrates a copy of a version 6 to 9 database to the current one, exercises synthetic goals, plans and a simulated execution
+ * in it, with a restart and a recovery, and removes the copy, also after a failure.
+ */
 export async function validateGoals({ source, temporary = tmpdir(), signal }: GoalValidationOptions): Promise<GoalValidationReport> {
   const directory = resolve(source);
   const live = join(directory, databaseName);
@@ -89,8 +97,11 @@ async function rehearse(live: string, folder: string, signal?: AbortSignal): Pro
 
   const exercise = await timed("syntheticGoals", () => exerciseGoals(copy, folder));
   const final = await timed("checkCopy", () => open(copy, (db) => ({ version: schemaVersion(db), integrity: integrityOf(db), tables: tableDigests(db) })));
-  const { baseline } = exercise;
+  const { baseline, planned } = exercise;
   const changed = changedTables(baseline, final.tables);
+  const changedByPlans = changedTables(baseline, planned);
+  /** An older database may already have goals, so only what was added counts. */
+  const added = (from: Digests, to: Digests, name: string) => (to.get(name)?.rows ?? 0) - (from.get(name)?.rows ?? 0);
 
   const checks = {
     sourceUnchanged: same(before, await timed("checkSource", () => sourceDigest(live))),
@@ -103,9 +114,12 @@ async function rehearse(live: string, folder: string, signal?: AbortSignal): Pro
     consumptionUntouched: !changed.some((name) => name.startsWith("consumption_")),
     tasksUntouched: !changed.some((name) => /^(?:task|execution|automation|coordination|delegation|conversation)/.test(name)),
     onlyGoalTablesChanged: final.tables.size === baseline.size && changed.every((name) => goalTableNames.includes(name)),
-    nothingReserved: !changed.includes("goal_reservations"),
-    // Both tables start empty, so these are only the synthetic versions and decisions.
-    onlySyntheticPlans: final.tables.get("goal_plans")?.rows === 3 && final.tables.get("goal_plan_decisions")?.rows === 3
+    planningReservedNothing: !changedByPlans.includes("goal_reservations"),
+    planningExecutedNothing: !changedByPlans.some((name) => /^goal_(?:review|run|step)/.test(name)),
+    onlySyntheticPlans: ["goal_plans", "goal_plan_decisions"].every((name) => added(baseline, planned, name) === 3 && added(planned, final.tables, name) === 2),
+    // Three starts of the first goal, with one send, and the start that was cut.
+    onlySyntheticRuns: added(planned, final.tables, "goal_runs") === 4 && added(planned, final.tables, "goal_step_attempts") === 2
+      && added(planned, final.tables, "goal_reservations") === 2 && added(planned, final.tables, "goal_reviews") === 2
   };
   return {
     formatVersion: 1, ok: Object.values(checks).every(Boolean), checks, timesMs,
@@ -118,7 +132,7 @@ async function rehearse(live: string, folder: string, signal?: AbortSignal): Pro
 }
 
 /** Each `withGoals` opens and closes the database, so every step after the first one already is a restart. */
-async function exerciseGoals(copy: string, folder: string): Promise<{ checks: Record<string, boolean>; baseline: Digests }> {
+async function exerciseGoals(copy: string, folder: string): Promise<{ checks: Record<string, boolean>; baseline: Digests; planned: Digests }> {
   const withGoals = <T>(work: (goals: LocalGoalService, store: SqliteControlRoomStore, service: ControlRoomService) => T): T => {
     const store = new SqliteControlRoomStore(copy);
     try {
@@ -196,7 +210,92 @@ async function exerciseGoals(copy: string, folder: string): Promise<{ checks: Re
   const last = withPlans((plans) => plans.decide(id, decision(third)));
   const planHistory = withPlans((plans) => ({ ...plans.history(id), titles: [1, 2, 3].map((version) => plans.get(id, version).plan.steps[0]!.title) }));
 
-  return { baseline, checks: {
+  const afterPlans = open(copy, (db) => tableDigests(db));
+
+  // The real executor, verifier and controls. Only the agent is simulated: no process, no network and no consumption record.
+  let sends = 0;
+  const withExecution = async <T>(work: (parts: { controls: LocalGoalControls; executor: GoalExecutor; plans: LocalGoalPlanService; goals: LocalGoalService; store: SqliteControlRoomStore }) => T | Promise<T>): Promise<T> => {
+    const store = new SqliteControlRoomStore(copy);
+    try {
+      const service = new ControlRoomService(store);
+      const providers = () => [provider];
+      const goals = new LocalGoalService({ store: store.goals, service, providers });
+      const plans = new LocalGoalPlanService({ goals, store: store.goals, service, providers });
+      const verifier = new LocalGoalVerifier({ service, runs: store.goalRuns });
+      const executor = new GoalExecutor({ goals: store.goals, runs: store.goalRuns, check: (goal, record, steps) => { plans.assertRunnable(goal, record, steps); }, verifier,
+        dispatcher: {
+          prepare: async () => ({ provider, model: null }),
+          send: async () => { sends += 1; return { sent: true, ok: true, tokens: 120, durationMs: 5, model: null, executionId: null, failure: null }; }
+        } });
+      const answers = { answer: (attemptId: string) => ({ attemptId, state: "unavailable" as const, text: null, truncated: false }) };
+      const controls = new LocalGoalControls({ goals, plans, store: store.goals, runs: store.goalRuns, executor, verifier, answers });
+      try { return await work({ controls, executor, plans, goals, store }); } finally { await executor.closeAll(); }
+    } finally { store.close(); }
+  };
+  const approve = (title: string): string => {
+    const created = withPlans((_plans, goals) => goals.create({ ...definition, title }));
+    const saved = withPlans((plans) => plans.save(created.id, { expectedRevision: plans.move(created.id, "planning", { expectedRevision: created.revision }).revision, previousVersion: null, plan: planOf(title) }));
+    withPlans((plans) => plans.decide(created.id, decision(saved)));
+    return created.id;
+  };
+  const request = (goal: Goal, change: object = {}) =>
+    ({ requestId: randomUUID(), expectedRevision: goal.revision, planVersion: 1, definitionVersion: goal.definitionVersion, confirmExternal: true, ...change });
+  await writeFile(join(project, "area", "resultado.md"), "Conteúdo sintético.\n");
+  // What the copied database had open would otherwise be counted below.
+  await withExecution(({ executor }) => { executor.recoverInterrupted(); });
+
+  const runId = approve("Execução sintética");
+  const answered = await withExecution(async ({ controls, executor, goals }) => {
+    const body = request(goals.get(runId));
+    controls.start(runId, body);
+    await executor.settled(runId);
+    // The same request again, as a lost response would make a client do.
+    controls.start(runId, body);
+    await executor.settled(runId);
+    return controls.view(runId);
+  });
+  const waitedForOperator = answered.goal.status === "paused" && answered.goal.usage.tokens === 120 && answered.attempts.length === 1 && answered.attempts[0]!.state === "verifying"
+    && answered.decisions.length === 1 && answered.decisions[0]!.criterionId === "revisao";
+  /** Each round is another opening of the database: the decision, and then the start that only verifies. */
+  const acceptAndResume = async () => {
+    await withExecution(({ controls, goals }) => {
+      const { attemptId, source, criterionId } = controls.view(runId).decisions[0]!;
+      controls.review(runId, { requestId: randomUUID(), expectedRevision: goals.get(runId).revision, attemptId, source, criterionId, accepted: true });
+    });
+    return withExecution(async ({ controls, executor, goals }) => {
+      controls.resume(runId, request(goals.get(runId), { confirmResume: true }));
+      await executor.settled(runId);
+      return controls.view(runId);
+    });
+  };
+  const verified = await acceptAndResume();
+  const finished = await acceptAndResume();
+  const sentOnce = sends === 1;
+
+  const cutId = approve("Queda sintética");
+  // Closing the database between the reservation and the answer leaves exactly what a killed host leaves.
+  await withExecution(({ goals, plans, store }) => {
+    const { requestId, expectedRevision, planVersion, definitionVersion } = request(goals.get(cutId));
+    const check: Parameters<typeof store.goalRuns.startGoalRun>[1] = (goal, record, steps) => { plans.assertRunnable(goal, record, steps); };
+    const { run } = store.goalRuns.startGoalRun({ id: requestId, goalId: cutId, expectedRevision, planVersion, definitionVersion, now: new Date() }, check);
+    store.goalRuns.beginGoalStep({ runId: run.id, stepId: "conferir", provider, model: null, expectedRevision: goals.get(cutId).revision, now: new Date() }, check);
+  });
+  const recovery = await withExecution(({ controls, executor, goals }) => {
+    const recovered = executor.recoverInterrupted();
+    const view = controls.view(cutId);
+    const resumeRefused = refused(() => controls.resume(cutId, request(goals.get(cutId), { confirmResume: true })), 409);
+    return { recovered, view, resumeRefused, again: executor.recoverInterrupted() };
+  });
+  const cut = recovery.view;
+
+  return { baseline, planned: afterPlans, checks: {
+    executionWaitedForOperator: waitedForOperator,
+    executionSurvivedRestart: verified.goal.status === "paused" && verified.attempts[0]?.state === "completed" && verified.decisions[0]?.attemptId === null,
+    executionCompletedByChecks: finished.goal.status === "completed" && finished.goal.usage.attempts === 1
+      && isDeepStrictEqual(finished.goal.completion?.checks.map(({ kind }) => kind).sort(), ["file", "operator_review"]),
+    executionSentOnce: sentOnce,
+    recoveryPausedTheCut: recovery.recovered === 1 && recovery.again === 0 && cut.goal.status === "paused" && cut.run?.status === "paused" && cut.attempts[0]?.state === "interrupted",
+    recoveryResentNothing: recovery.resumeRefused && cut.next?.action === "replan" && sends === 1,
     stalePlanRefused, lateReviewRefused, approvalSurvivedRestart,
     replanningDroppedApproval: approvalDropped && third.approval === null && last.approval?.planVersion === 3,
     approvalStartedNothing: last.goal.status === "ready" && last.goal.usage.attempts === 0 && last.goal.usage.tokens === 0,

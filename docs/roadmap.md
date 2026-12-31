@@ -775,7 +775,7 @@ Passo 6 do [plano de migração](contrato-consumo.md#plano-de-migração-sem-per
 - O benchmark de orçamentos confirmou paridade nos dois volumes. Em cinco iterações com 100 mil chamadas, as medianas foram 745,821 ms sem cache, 323,09 ms na primeira leitura e 0,547 ms com reuso.
 - O [roteiro operacional](contrato-consumo.md#validação-operacional-sintética) descreve os comandos, a comparação de desempenho e os limites dos resultados.
 
-## Etapa 10. Execução contínua de metas (10.0 a 10.2 concluídas)
+## Etapa 10. Execução contínua de metas (10.0 a 10.3 concluídas)
 
 ### Entrada 10.0. Diagnóstico técnico e validação operacional (concluída)
 
@@ -810,11 +810,25 @@ Passo 6 do [plano de migração](contrato-consumo.md#plano-de-migração-sem-per
 - **Limitações:** o teto de tokens não interrompe o turno ACP, só o tempo interrompe. Não foram validados o modo Automático, outros provedores ou modelos no planejador, o aplicativo instalado nem a primeira abertura do banco original com este código.
 - **Fora desta entrada:** tela e conclusão pela API.
 
+### Entrada 10.3. Execução supervisionada (concluída nos quatro lotes, com a validação confirmada pelo mantenedor)
+
+- **Lotes A a C:** execuções e tentativas gravadas antes do envio, despacho só de leitura em uma pasta, verificação pelo host e decisões do operador. Veja o [motor](metas.md#motor-de-execução-103).
+- **Lote D:** o host monta o executor, recupera execuções interrompidas antes de escutar e o encerra com os demais serviços. A [API de execução](metas.md#execução) tem eventos SSE com retomada e memórias aprovadas, escolhidas a cada início.
+- **10.3.8:** testes simulados da API, dos eventos, do encerramento e da recuperação. O ensaio `validate:goals` cobre a execução simulada e uma queda, e há um [smoke real opcional](metas.md#smoke-real-da-execução).
+- **Migrações 9 e 10 do banco:** criam só as tabelas de execução e de decisões. Um banco nas versões 6 a 9 passa direto para a 10 na primeira abertura com este código, sem caminho de volta. **Antes de abrir, faça o [backup](INSTALACAO.md#backup-antes-de-atualizar)** e guarde-o fora da pasta de dados; o ensaio não cria um.
+- **Implementação:** feita pelo Claude Opus 5.6.
+- **Validação automatizada,** informada pelo mantenedor: `npm run check:all` aprovou 1.133 testes do núcleo, 401 da interface e os builds.
+- **Ensaio em cópia do banco real,** informado pelo mantenedor: `npm run validate:goals` aprovou as 32 verificações do [roteiro](metas.md#ensaio-da-migração-em-uma-cópia), com o WAL incluído. O esquema passou da versão 6 para a 10 e de 43 para 54 tabelas, com as 1.876 linhas de origem preservadas e sem problemas de chave estrangeira. O banco original continua na versão 6.
+- **Smoke real via ACP,** informado pelo mantenedor: só com o Claude Haiku e um plano manual. Um prompt levou 5.875 ms e os 9.282 tokens foram conferidos. O agente leu no arquivo o código que não estava no prompt, e a resposta aguardou a decisão, simulada pelo teste. As 16 verificações passaram, a conclusão sobreviveu ao reinício e a pasta descartável foi removida.
+- **Limitações:** só leitura e uma meta por vez. Só o Claude atende às exigências da sessão. O teto de tokens não interrompe um turno. A restrição não é um sandbox do sistema operacional. Um envio sem consumo conhecido exige outro plano.
+- **Não validado:** decisão de uma pessoa durante uma execução real, API com o host aberto e CLI real, queda com o CLI real, memórias em envio real, aplicativo instalado e primeira abertura do banco original com este código.
+- **Fora desta entrada:** tela, escrita e execução sem acompanhamento.
+- **Próximos passos:** fazer o backup antes de abrir o banco original e seguir para a 10.4, com escrita só em worktree. A execução sem acompanhamento continua bloqueada até a 10.5.
+
 ### Próximas entradas (não iniciadas)
 
 | Entrada | Foco | Condição principal |
 | --- | --- | --- |
-| 10.3 | Executor contínuo | Uma etapa por vez, em modo restrito e com acompanhamento |
 | 10.4 | Perfis de autonomia | Escrita só em worktree |
 | 10.5 | Checkpoints e recuperação | Tratar processos remanescentes e fila interrompida |
 | 10.6 | Painel | Progresso, pausas e decisões pendentes |

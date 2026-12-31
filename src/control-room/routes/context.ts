@@ -8,6 +8,7 @@ import type { PullRequestService } from "../../core/pull-requests.js";
 import type { AutomationService } from "../automations.js";
 import type { CommitSuggestionService } from "../commit-suggestion.js";
 import type { TaskFileExplorer } from "../file-explorer.js";
+import type { GoalExecution } from "../goal-execution.js";
 import type { LocalGoalPlanService } from "../goal-plans.js";
 import type { LocalGoalService } from "../goals.js";
 import type { HostMaintenance } from "../host-maintenance.js";
@@ -35,6 +36,7 @@ export interface ControlRoomApiServices {
   automations?: AutomationService | undefined;
   goals?: LocalGoalService | undefined;
   goalPlans?: LocalGoalPlanService | undefined;
+  goalExecution?: Pick<GoalExecution, "controls" | "events"> | undefined;
 }
 
 /** One request, with the services its route may need. */

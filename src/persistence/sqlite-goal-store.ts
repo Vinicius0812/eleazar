@@ -8,6 +8,8 @@ import type {
   GoalPlan, GoalPlanDecide, GoalPlanDecision, GoalPlanOrigin, GoalPlanRecord, GoalPlanReview, GoalPlanSave, GoalPlanStore, GoalPlanSummary
 } from "../core/goal-plan-types.js";
 import { assertGoalReferences, createGoal, restoreGoal, updateGoalDefinition } from "../core/goal.js";
+import { goalStepStatusOf } from "../core/goal-run.js";
+import type { GoalAttemptState } from "../core/goal-run-types.js";
 import { goalLimitReached, isTerminalGoalStatus, transitionGoal } from "../core/goal-state.js";
 import type {
   Goal, GoalActor, GoalAuditAction, GoalAuditEvent, GoalChange, GoalDefinition, GoalEvent, GoalFilter, GoalReservation,
@@ -59,7 +61,8 @@ export class SqliteGoalStore implements GoalStore, GoalPlanStore {
       .all(...values, filter.limit) as Row[]).map(fromRow);
   }
 
-  replaceGoal(change: GoalChange, expectedRevision: number): boolean {
+  /** `verifyOnly` belongs to the runs, as in `GoalTransition`. */
+  replaceGoal(change: GoalChange, expectedRevision: number, verifyOnly = false): boolean {
     const goal = restoreGoal(change.goal);
     const { event } = change;
     return this.#db.transaction(() => {
@@ -69,7 +72,7 @@ export class SqliteGoalStore implements GoalStore, GoalPlanStore {
       const edited = goal.definitionVersion !== stored.definitionVersion;
       assertSameChange(edited
         ? updateGoalDefinition(stored, goal.definition, expectedRevision, now)
-        : transitionGoal(stored, { to: goal.status, actor: event.actor, expectedRevision, reason: event.reason,
+        : transitionGoal(stored, { to: goal.status, actor: event.actor, expectedRevision, reason: event.reason, verifyOnly,
           ...(goal.completion ? { checks: goal.completion.checks } : {}) }, now), goal, event);
       // With a plan, only `saveGoalPlan` asks for a decision and only `decideGoalPlan` records one.
       if ((stored.status === "planning" && goal.status === "waiting_approval" || stored.status === "waiting_approval" && goal.status === "ready")
@@ -182,7 +185,18 @@ export class SqliteGoalStore implements GoalStore, GoalPlanStore {
     const row = (version === undefined
       ? this.#db.prepare("SELECT * FROM goal_plans WHERE goal_id = ? ORDER BY version DESC LIMIT 1").get(goalId)
       : this.#db.prepare("SELECT * FROM goal_plans WHERE goal_id = ? AND version = ?").get(goalId, version)) as Row | undefined;
-    return row ? planFromRow(row) : null;
+    return row ? this.#withProgress(planFromRow(row)) : null;
+  }
+
+  /** Whether the last answered turn finished a step. Written by the runs, after the verification and with the attempt. */
+  recordGoalProgress(goalId: string, progressed: boolean, now: Date): void {
+    this.#db.transaction(() => {
+      const stored = this.getGoal(goalId)!;
+      const goal = restoreGoal({ ...stored, revision: stored.revision + 1, updatedAt: now.toISOString(),
+        usage: { ...stored.usage, stepsWithoutProgress: progressed ? 0 : stored.usage.stepsWithoutProgress + 1 } });
+      this.#update(goal, stored.revision);
+      this.#insertEvent(sameStatusEvent(goal, "host"), "usage", goal.definitionVersion);
+    }).immediate();
   }
 
   listGoalPlans(goalId: string): GoalPlanSummary[] {
@@ -272,6 +286,17 @@ export class SqliteGoalStore implements GoalStore, GoalPlanStore {
       || this.#db.prepare(`SELECT 1 FROM goals g JOIN goal_plans p ON p.goal_id = g.id AND p.definition_version = g.definition_version
         AND p.version = (SELECT MAX(version) FROM goal_plans WHERE goal_id = g.id), json_tree(p.plan_json, '$.steps') t
         WHERE g.status NOT IN ('completed', 'failed', 'cancelled', 'expired') AND t.key = 'directoryId' AND t.atom = ? LIMIT 1`).get(directoryId) !== undefined;
+  }
+
+  /** The stored version never changes: the status of what already ran comes from its attempts. */
+  #withProgress(record: GoalPlanRecord): GoalPlanRecord {
+    const { plan } = record;
+    const rows = this.#db.prepare(`SELECT step_id, state, EXISTS (SELECT 1 FROM goal_runs r WHERE r.goal_id = a.goal_id AND r.status = 'running') AS active
+      FROM goal_step_attempts a WHERE goal_id = ? AND plan_version = ? AND state <> 'not_sent' ORDER BY attempt`).all(plan.goalId, plan.version) as Row[];
+    if (!rows.length) return record;
+    const status = new Map(rows.map((row) => [stringValue(row, "step_id"),
+      goalStepStatusOf(stringValue(row, "state") as Exclude<GoalAttemptState, "not_sent">, Number(row.active) === 1)]));
+    return { ...record, plan: restoreGoalPlan({ ...plan, steps: plan.steps.map((step) => ({ ...step, status: status.get(step.id) ?? step.status })) }) };
   }
 
   #expected(goalId: string, revision: number): Goal {

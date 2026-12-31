@@ -53,9 +53,10 @@ import { listPrices } from "./consumption-plan-rows.js";
 import { readUnifiedUsage } from "./consumption-readings.js";
 import { SqliteAutomationStore } from "./sqlite-automation-store.js";
 import { SqliteConsumptionStore } from "./sqlite-consumption-store.js";
+import { SqliteGoalRunStore } from "./sqlite-goal-run-store.js";
 import { SqliteGoalStore } from "./sqlite-goal-store.js";
 import type { BudgetTurn } from "../core/budget-admission.js";
-import { assertSupportedSchema, automationLeanContext, automationTables, consumptionRecords, executionPreferences, goalPlanTables, goalTables, lookupIndexes, migrateSchema, type Migration } from "./control-room-migrations.js";
+import { assertSupportedSchema, automationLeanContext, automationTables, consumptionRecords, executionPreferences, goalPlanTables, goalReviewTables, goalRunTables, goalTables, lookupIndexes, migrateSchema, type Migration } from "./control-room-migrations.js";
 import {
   groupRows, isPresent, mapAgentProfile, mapConversation, mapConversationMessage, mapDelegation, mapDirectory, mapEvent, mapExecution, mapExecutionFileChange, mapExecutionSummary,
   mapFeedback, mapLog, mapOutboundAction, mapPermission, mapPreferences, mapProject, mapSkill, mapTask, mapTransition, nullableString, parseUsage, stringValue, type Row
@@ -82,18 +83,21 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
   readonly consumption: SqliteConsumptionStore;
   /** Records only. Nothing here starts or schedules a goal. */
   readonly goals: SqliteGoalStore;
+  /** History of the supervised runs. Opening the database neither recovers nor resumes them: that belongs to the host. */
+  readonly goalRuns: SqliteGoalRunStore;
 
   constructor(databasePath: string) {
     mkdirSync(dirname(databasePath), { recursive: true });
     this.#db = new Database(databasePath);
     this.consumption = new SqliteConsumptionStore(this.#db);
     this.goals = new SqliteGoalStore(this.#db);
+    this.goalRuns = new SqliteGoalRunStore(this.#db, this.goals);
     this.automations = new SqliteAutomationStore(this.#db, (run, projectId) => {
       const mirror = automationConsumption(run, projectId);
       if (mirror) this.consumption.record([mirror]);
     });
     try {
-      const migrations: Migration[] = [{ version: 1, up: () => this.#createBaseSchema() }, lookupIndexes, executionPreferences, automationTables, automationLeanContext, consumptionRecords, goalTables, goalPlanTables];
+      const migrations: Migration[] = [{ version: 1, up: () => this.#createBaseSchema() }, lookupIndexes, executionPreferences, automationTables, automationLeanContext, consumptionRecords, goalTables, goalPlanTables, goalRunTables, goalReviewTables];
       assertSupportedSchema(this.#db, migrations);
       this.#db.pragma("journal_mode = WAL");
       this.#db.pragma("foreign_keys = ON");

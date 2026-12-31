@@ -34,6 +34,8 @@ export type GoalCriterionCheck = { criterionId: string; definitionVersion: numbe
   | { kind: "command"; /** Null when the command did not finish. */ exitCode: number | null }
   | { kind: "file"; exists: boolean }
   | { kind: "operator_review"; accepted: boolean }
+  /** The operator answered for a command or file that the host could not observe. The reason is in the recorded review. */
+  | { kind: "operator_confirmation"; accepted: boolean }
 );
 
 export interface GoalLimits {
@@ -113,6 +115,8 @@ export interface GoalTransition {
   reason: string | null;
   /** Required to complete, ignored otherwise. */
   checks?: readonly GoalCriterionCheck[];
+  /** Set by the runs when only a verification is missing: spent tokens or attempts do not prevent it. The deadline does. */
+  verifyOnly?: boolean;
 }
 /** What the local API accepts. The actor is always the operator, set by the server. */
 export type GoalTransitionRequest = Pick<GoalTransition, "to" | "expectedRevision" | "reason">;

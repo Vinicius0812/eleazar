@@ -163,11 +163,13 @@ describe("API de metas", () => {
   });
 });
 
-describe("ensaio das versões 6 e 7 em cópia", () => {
+describe("ensaio das versões 6 a 9 em cópia", () => {
   const older = (version: number) => {
     const connection = new Database(join(data, "control-room.sqlite"));
     try {
       connection.pragma("foreign_keys = OFF");
+      connection.exec("DROP TABLE goal_reviews");
+      if (version < 9) connection.exec("DROP TABLE goal_run_events; DROP TABLE goal_step_attempts; DROP TABLE goal_runs");
       if (version < 8) connection.exec("DROP TABLE goal_plan_decisions; DROP TABLE goal_plans");
       if (version < 7) connection.exec("DROP TABLE goal_reservations; DROP TABLE goal_events; DROP TABLE goal_areas; DROP TABLE goal_versions; DROP TABLE goals");
       connection.pragma(`user_version = ${version}`);
@@ -190,15 +192,15 @@ describe("ensaio das versões 6 e 7 em cópia", () => {
     expect(readdirSync(temporary)).toEqual([]);
     const shown = JSON.stringify(report);
     for (const secret of ["PRIVAD", project.id, "eleazar-metas-api-"]) expect(shown).not.toContain(secret);
-  });
+  }, 20_000);
 
-  it("aceita um banco da versão 7 com metas e as preserva", async () => {
+  it.each([7, 8, 9])("aceita um banco da versão %i com metas e as preserva", async (version) => {
     goals.create(input());
-    older(7);
+    older(version);
     const report = await validateGoals({ source: data, temporary });
     expect(report.checks).toEqual(Object.fromEntries(Object.keys(report.checks).map((name) => [name, true])));
-    expect(report).toMatchObject({ ok: true, metrics: { schemaBefore: 7, schemaAfter: currentSchemaVersion } });
-  });
+    expect(report).toMatchObject({ ok: true, metrics: { schemaBefore: version, schemaAfter: currentSchemaVersion } });
+  }, 20_000);
 
   it("recusa outra versão, origem ausente, temporário nos dados e interrupção, sem deixar cópia", async () => {
     await expect(validateGoals({ source: data, temporary })).rejects.toMatchObject({ code: "schema_unexpected" });

@@ -1,0 +1,327 @@
+import { isDeepStrictEqual } from "node:util";
+
+import type Database from "better-sqlite3";
+
+import { conflict, statusError } from "../core/errors.js";
+import type { GoalPlanRecord } from "../core/goal-plan-types.js";
+import { assertReadOnlySteps, evaluateGoalStep, goalRunReason, nextGoalAction, remainingGoalSteps, remainingStepLimits } from "../core/goal-run.js";
+import type {
+  GoalAttemptState, GoalReview, GoalReviewRequest, GoalRun, GoalRunCheck, GoalRunEnd, GoalRunEvent, GoalRunStart, GoalRunStatus, GoalRunStore, GoalStepAnswer, GoalStepAttempt, GoalStepBegin,
+  GoalStepChecks
+} from "../core/goal-run-types.js";
+import { goalLimitReached, transitionGoal } from "../core/goal-state.js";
+import { parseGoalChecks } from "../core/goal.js";
+import type { Goal, GoalTransition } from "../core/goal-types.js";
+import { stringValue, type Row } from "./control-room-rows.js";
+import type { SqliteGoalStore } from "./sqlite-goal-store.js";
+
+const textOrNull = (row: Row, key: string) => row[key] === null ? null : stringValue(row, key);
+const numberOrNull = (row: Row, key: string) => row[key] === null ? null : Number(row[key]);
+const changed = () => conflict("A meta mudou. Recarregue antes de continuar.");
+
+/** Runs, attempts and their events. The state of the goal and the reservations are always written by `SqliteGoalStore`. */
+export class SqliteGoalRunStore implements GoalRunStore {
+  constructor(private readonly db: Database.Database, private readonly goals: SqliteGoalStore) {}
+
+  getGoalRun(id: string): GoalRun | null {
+    const row = this.db.prepare("SELECT * FROM goal_runs WHERE id = ?").get(id) as Row | undefined;
+    return row ? runFromRow(row) : null;
+  }
+
+  listGoalRuns(goalId: string): GoalRun[] {
+    return (this.db.prepare("SELECT * FROM goal_runs WHERE goal_id = ? ORDER BY started_at, rowid").all(goalId) as Row[]).map(runFromRow);
+  }
+
+  listGoalStepAttempts(goalId: string, planVersion?: number): GoalStepAttempt[] {
+    return (this.db.prepare(`SELECT * FROM goal_step_attempts WHERE goal_id = ? AND plan_version = COALESCE(?, plan_version) ORDER BY rowid`)
+      .all(goalId, planVersion ?? null) as Row[]).map(attemptFromRow);
+  }
+
+  listGoalRunEvents(goalId: string, after = 0, limit = 500): GoalRunEvent[] {
+    if (!Number.isSafeInteger(after) || after < 0) throw statusError("Posição do histórico inválida.", 400);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 1_000) throw statusError("O limite do histórico deve ficar entre 1 e 1000.", 400);
+    return (this.db.prepare("SELECT * FROM goal_run_events WHERE goal_id = ? AND sequence > ? ORDER BY sequence LIMIT ?").all(goalId, after, limit) as Row[]).map((row) => ({
+      goalId: stringValue(row, "goal_id"), sequence: Number(row.sequence), runId: stringValue(row, "run_id"), attemptId: textOrNull(row, "attempt_id"),
+      stepId: textOrNull(row, "step_id"), type: stringValue(row, "type") as GoalRunEvent["type"], reason: textOrNull(row, "reason"), at: stringValue(row, "at")
+    }));
+  }
+
+  startGoalRun(request: GoalRunStart, check: GoalRunCheck): { run: GoalRun; created: boolean } {
+    const { id, goalId, expectedRevision, planVersion, definitionVersion, now } = request;
+    return this.db.transaction(() => {
+      const known = this.getGoalRun(id);
+      if (known) {
+        if (known.goalId !== goalId || known.planVersion !== planVersion || known.definitionVersion !== definitionVersion) {
+          throw conflict("Este identificador já foi usado em outro início.");
+        }
+        return { run: known, created: false };
+      }
+      let goal = this.goals.getGoal(goalId);
+      if (!goal) throw statusError("Meta não encontrada.", 404);
+      if (goal.revision !== expectedRevision) throw changed();
+      if (this.#openRun(goalId)) throw conflict("Esta meta já está em execução.");
+      if (goal.status !== "ready" && goal.status !== "paused" && goal.status !== "blocked") throw conflict("Só uma meta aprovada pode ser iniciada.");
+      const record = this.#approved(goal, planVersion, definitionVersion);
+      this.#assertNothingOpen(goalId);
+      assertReadOnlySteps(record.plan.steps);
+      const attempts = this.listGoalStepAttempts(goalId, planVersion);
+      check(goal, record, remainingGoalSteps(record.plan.steps, attempts));
+      // The last answer may have used the last attempt of the goal and still wait for the operator.
+      const { action } = nextGoalAction(record.plan.steps, attempts);
+      const verifyOnly = action === "verify" || action === "finish";
+      // Resuming goes through "ready", where the limits and the approval are checked again.
+      if (goal.status !== "ready") goal = this.#move(goal, { to: "ready", actor: "operator", reason: null, verifyOnly }, now);
+      this.#move(goal, { to: "running", actor: "host", reason: null, verifyOnly }, now);
+      const at = now.toISOString();
+      this.db.prepare(`INSERT INTO goal_runs (id, goal_id, plan_version, definition_version, status, reason, started_at, ended_at)
+        VALUES (?, ?, ?, ?, 'running', NULL, ?, NULL)`).run(id, goalId, planVersion, definitionVersion, at);
+      const run = this.getGoalRun(id)!;
+      this.#event(run, "run_started", null, null, at);
+      return { run, created: true };
+    }).immediate();
+  }
+
+  beginGoalStep(request: GoalStepBegin, check: GoalRunCheck): GoalStepAttempt {
+    const { runId, stepId, provider, model, expectedRevision, now } = request;
+    return this.db.transaction(() => {
+      const run = this.#open(runId);
+      const { goalId, planVersion, definitionVersion } = run;
+      const goal = this.goals.getGoal(goalId)!;
+      if (goal.revision !== expectedRevision || goal.status !== "running") throw changed();
+      const record = this.#approved(goal, planVersion, definitionVersion);
+      const { steps } = record.plan;
+      const step = steps.find(({ id }) => id === stepId);
+      if (!step) throw statusError("Etapa não encontrada no plano.", 404);
+      const attempts = this.listGoalStepAttempts(goalId, planVersion);
+      if (attempts.some(({ state }) => state === "sending" || state === "verifying")) throw conflict("Há uma etapa em andamento. As etapas rodam uma de cada vez.");
+      this.#assertNothingOpen(goalId);
+      if (step.status === "completed") throw conflict(`A etapa ${stepId} já foi concluída.`);
+      assertReadOnlySteps(steps);
+      const missing = step.dependsOn.filter((id) => steps.find((item) => item.id === id)?.status !== "completed");
+      if (missing.length) throw conflict(`A etapa ${stepId} ainda depende de: ${missing.join(", ")}.`);
+      if (!goal.definition.allowedProviders.includes(provider)) throw conflict("O agente escolhido não é permitido por esta meta.");
+      const left = remainingStepLimits(step, attempts);
+      if (left.maxAttempts < 1 || left.maxTokens < 1 || left.maxDurationMinutes <= 0) {
+        throw conflict(`A etapa ${stepId} esgotou o próprio teto de tentativas, tokens ou tempo. Salve e aprove uma nova versão do plano para continuar.`);
+      }
+      check(goal, record, remainingGoalSteps(steps, attempts));
+      const ordinal = Number(this.db.prepare("SELECT COUNT(*) FROM goal_step_attempts WHERE run_id = ?").pluck().get(runId)) + 1;
+      const id = `goal-step-${runId}-${ordinal}`;
+      this.goals.reserveGoalTurn({ id, goalId, expectedRevision, estimatedTokens: left.maxTokens }, now);
+      const at = now.toISOString();
+      this.db.prepare(`INSERT INTO goal_step_attempts (id, run_id, goal_id, plan_version, definition_version, step_id, attempt, state, provider, model, estimated_tokens, started_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 'sending', ?, ?, ?, ?)`)
+        .run(id, runId, goalId, planVersion, definitionVersion, stepId, attempts.filter((item) => item.stepId === stepId).length + 1, provider, model, left.maxTokens, at);
+      const attempt = this.#attempt(id);
+      this.#event(run, "step_sending", attempt, null, at);
+      return attempt;
+    }).immediate();
+  }
+
+  answerGoalStep(attemptId: string, answer: GoalStepAnswer, now: Date): GoalStepAttempt {
+    if (answer.sent && answer.durationMs !== null && !(Number.isFinite(answer.durationMs) && answer.durationMs >= 0)) throw statusError("Duração inválida.", 400);
+    return this.db.transaction(() => {
+      const attempt = this.#attempt(attemptId);
+      if (attempt.state !== "sending") throw conflict("O resultado desta tentativa já foi registrado.");
+      return this.#settle(attempt, answer, now);
+    }).immediate();
+  }
+
+  verifyGoalStep(attemptId: string, input: GoalStepChecks, now: Date): GoalStepAttempt {
+    const checks: GoalStepChecks = { goal: parseGoalChecks(input.goal), step: parseGoalChecks(input.step) };
+    return this.db.transaction(() => {
+      const attempt = this.#attempt(attemptId);
+      if (attempt.state !== "verifying" || attempt.answeredAt === null) throw conflict("Esta tentativa não aguarda verificação.");
+      const run = this.#openRun(attempt.goalId);
+      const goal = this.goals.getGoal(attempt.goalId)!;
+      if (!run || goal.status !== "running" || run.planVersion !== attempt.planVersion) throw changed();
+      const step = this.#approved(goal, attempt.planVersion, attempt.definitionVersion).plan.steps.find(({ id }) => id === attempt.stepId)!;
+      const at = now.toISOString();
+      const state = evaluateGoalStep(goal, step, checks, { since: attempt.answeredAt, until: at });
+      const failure = state === "failed" ? "Um critério da etapa não foi atendido." : null;
+      this.db.prepare("UPDATE goal_step_attempts SET state = ?, checks_json = ?, failure = ?, finished_at = ? WHERE id = ?")
+        .run(state, JSON.stringify(checks), failure, state === "verifying" ? null : at, attemptId);
+      if (state !== "verifying") this.goals.recordGoalProgress(goal.id, state === "completed", now);
+      this.#event(run, state === "completed" ? "step_completed" : state === "failed" ? "step_failed" : "verification_pending", attempt, failure, at);
+      return this.#attempt(attemptId);
+    }).immediate();
+  }
+
+  listGoalReviews(goalId: string): GoalReview[] {
+    return (this.db.prepare("SELECT * FROM goal_reviews WHERE goal_id = ? ORDER BY rowid").all(goalId) as Row[]).map(reviewFromRow);
+  }
+
+  recordGoalReview({ expectedRevision, now, ...request }: GoalReviewRequest): GoalReview {
+    const { id, goalId, planVersion, definitionVersion, attemptId, source, criterionId, accepted, hostIssue, reason } = request;
+    return this.db.transaction(() => {
+      const row = this.db.prepare("SELECT * FROM goal_reviews WHERE id = ?").get(id) as Row | undefined;
+      if (row) {
+        const known = reviewFromRow(row);
+        if (!isDeepStrictEqual({ ...known, ...request }, known)) throw conflict("Este identificador já foi usado em outra decisão.");
+        return known;
+      }
+      const goal = this.goals.getGoal(goalId);
+      if (!goal) throw statusError("Meta não encontrada.", 404);
+      if (goal.revision !== expectedRevision) throw changed();
+      const run = this.listGoalRuns(goalId).at(-1);
+      if (goal.status !== "paused" || !run || run.status === "running") throw conflict("Só uma meta pausada recebe decisões de verificação.");
+      const { steps } = this.#approved(goal, planVersion, definitionVersion).plan;
+      const { criteria } = goal.definition;
+      let wanted = criteria;
+      let attempt: GoalStepAttempt | null = null;
+      if (attemptId === null) {
+        if (source !== "goal" || steps.some(({ status }) => status !== "completed")) throw conflict("A meta ainda não chegou à verificação final.");
+      } else {
+        attempt = this.#attempt(attemptId);
+        if (attempt.goalId !== goalId || attempt.planVersion !== planVersion || attempt.state !== "verifying") throw conflict("Esta tentativa não aguarda verificação.");
+        const step = steps.find((item) => item.id === attempt!.stepId)!;
+        wanted = source === "step" ? step.criteria : criteria.filter((item) => step.goalCriterionIds.includes(item.id));
+      }
+      const criterion = wanted.find((item) => item.id === criterionId);
+      if (!criterion) throw statusError("Critério não encontrado nesta verificação.", 404);
+      if ((criterion.kind === "operator_review") !== (hostIssue === null)) throw conflict("A decisão não corresponde ao tipo do critério.");
+      if (!reason && (!accepted || hostIssue !== null)) throw statusError("Informe o motivo da decisão.", 400);
+      const review: GoalReview = { ...request, runId: run.id, at: now.toISOString() };
+      this.db.prepare(`INSERT INTO goal_reviews (id, goal_id, run_id, plan_version, definition_version, attempt_id, source, criterion_id, accepted, host_issue, reason, at)
+        VALUES (@id, @goalId, @runId, @planVersion, @definitionVersion, @attemptId, @source, @criterionId, @accepted, @hostIssue, @reason, @at)`)
+        .run({ ...review, accepted: accepted ? 1 : 0 });
+      this.#event(run, "review_recorded", attempt, `Critério ${criterionId} ${accepted ? "aceito" : "recusado"} pelo operador.`, review.at);
+      return review;
+    }).immediate();
+  }
+
+  endGoalRun(runId: string, end: GoalRunEnd, now: Date): GoalRun {
+    return this.db.transaction(() => {
+      const run = this.getGoalRun(runId);
+      if (!run) throw statusError("Execução não encontrada.", 404);
+      if (run.status !== "running") return run;
+      for (const attempt of this.listGoalStepAttempts(run.goalId)) {
+        // The agent may have the prompt and may have answered: the ceiling stays committed.
+        if (attempt.state === "sending") {
+          this.#settle(attempt, { sent: true, outcome: "interrupted", tokens: null, durationMs: null, model: null, executionId: null, failure: "O envio foi interrompido sem resultado conhecido." }, now);
+        }
+      }
+      let goal = this.goals.getGoal(run.goalId)!;
+      let status: GoalRunStatus = "stopped";
+      let reason: string | null = "A meta saiu da execução por outra decisão.";
+      if (goal.status === "running") {
+        if (end.to === "completed") {
+          const { plan } = this.#approved(goal, run.planVersion, run.definitionVersion);
+          if (plan.steps.some((step) => step.status !== "completed")) throw conflict("A meta ainda tem etapas sem conclusão verificada.");
+          goal = this.#move(goal, { to: "completed", actor: "host", reason: null, checks: parseGoalChecks(end.checks) }, now);
+          status = "completed";
+          reason = null;
+        } else {
+          status = goalLimitReached(goal, now) === "deadline" ? "expired" : "paused";
+          reason = status === "expired" ? "O prazo da meta terminou." : goalRunReason(end.reason);
+          goal = this.#move(goal, { to: status, actor: "host", reason }, now);
+        }
+      }
+      const at = now.toISOString();
+      this.db.prepare("UPDATE goal_runs SET status = ?, reason = ?, ended_at = ? WHERE id = ?").run(status, reason, at, runId);
+      this.#event(run, "run_ended", null, reason, at);
+      return this.getGoalRun(runId)!;
+    }).immediate();
+  }
+
+  recoverGoalRuns(now: Date): number {
+    return this.db.transaction(() => {
+      const ids = this.db.prepare("SELECT id FROM goal_runs WHERE status = 'running'").pluck().all() as string[];
+      for (const id of ids) this.endGoalRun(id, { to: "paused", reason: "O Eleazar foi encerrado durante a execução. Nada foi reenviado." }, now);
+      return ids.length;
+    }).immediate();
+  }
+
+  /** Charges the goal as soon as the consumption is known. The progress is only counted after the verification. */
+  #settle(attempt: GoalStepAttempt, answer: GoalStepAnswer, now: Date): GoalStepAttempt {
+    const run = this.getGoalRun(attempt.runId)!;
+    const at = now.toISOString();
+    const failure = answer.failure === null ? null : goalRunReason(answer.failure);
+    const state: GoalAttemptState = !answer.sent ? "not_sent" : answer.outcome === "answered" ? "verifying" : answer.outcome;
+    const closed = this.goals.closeGoalReservation(attempt.id, answer.sent
+      ? { sent: true, tokens: answer.tokens, progressed: answer.outcome === "failed" ? false : null } : { sent: false }, now);
+    if (!closed) throw conflict("A reserva desta tentativa já foi encerrada.");
+    this.db.prepare(`UPDATE goal_step_attempts SET state = @state, model = COALESCE(@model, model), tokens = @tokens, duration_ms = @durationMs, execution_id = @executionId,
+      failure = @failure, answered_at = @answeredAt, finished_at = @finishedAt WHERE id = @id`).run({
+      id: attempt.id, state, failure, model: answer.sent ? answer.model : null, tokens: answer.sent ? answer.tokens : null,
+      durationMs: answer.sent && answer.durationMs !== null ? Math.round(answer.durationMs) : null, executionId: answer.sent ? answer.executionId : null,
+      answeredAt: state === "verifying" ? at : null, finishedAt: state === "verifying" ? null : at
+    });
+    const type = state === "verifying" ? "step_answered" : state === "failed" ? "step_failed" : state === "not_sent" ? "step_not_sent" : "step_interrupted";
+    this.#event(run, type, attempt, failure, at);
+    return this.#attempt(attempt.id);
+  }
+
+  /** The current plan, only while the decision of the operator is valid for these exact versions. */
+  #approved(goal: Goal, planVersion: number, definitionVersion: number): GoalPlanRecord {
+    const approval = this.goals.goalPlanApproval(goal.id);
+    const record = this.goals.getGoalPlan(goal.id);
+    if (!record || approval?.planVersion !== planVersion || approval.definitionVersion !== definitionVersion
+      || record.plan.version !== planVersion || goal.definitionVersion !== definitionVersion) {
+      throw conflict("Esta versão do plano não está aprovada. Revise a versão atual antes de continuar.");
+    }
+    return record;
+  }
+
+  #assertNothingOpen(goalId: string): void {
+    if (this.goals.listGoalReservations(goalId).some(({ state }) => state === "open")) throw conflict("A meta ainda tem um envio sem resultado registrado.");
+  }
+
+  #move(goal: Goal, request: Omit<GoalTransition, "expectedRevision">, now: Date): Goal {
+    const change = transitionGoal(goal, { ...request, expectedRevision: goal.revision }, now);
+    if (!this.goals.replaceGoal(change, goal.revision, request.verifyOnly)) throw changed();
+    return change.goal;
+  }
+
+  #openRun(goalId: string): GoalRun | null {
+    const row = this.db.prepare("SELECT * FROM goal_runs WHERE goal_id = ? AND status = 'running'").get(goalId) as Row | undefined;
+    return row ? runFromRow(row) : null;
+  }
+  #open(runId: string): GoalRun {
+    const run = this.getGoalRun(runId);
+    if (run?.status !== "running") throw conflict("Esta execução já terminou.");
+    return run;
+  }
+  #attempt(id: string): GoalStepAttempt {
+    const row = this.db.prepare("SELECT * FROM goal_step_attempts WHERE id = ?").get(id) as Row | undefined;
+    if (!row) throw statusError("Tentativa não encontrada.", 404);
+    return attemptFromRow(row);
+  }
+
+  #event({ id, goalId }: GoalRun, type: GoalRunEvent["type"], attempt: GoalStepAttempt | null, reason: string | null, at: string): void {
+    this.db.prepare(`INSERT INTO goal_run_events (goal_id, sequence, run_id, attempt_id, step_id, type, reason, at)
+      VALUES (@goalId, (SELECT COALESCE(MAX(sequence), 0) + 1 FROM goal_run_events WHERE goal_id = @goalId), @runId, @attemptId, @stepId, @type, @reason, @at)`)
+      .run({ goalId, runId: id, attemptId: attempt?.id ?? null, stepId: attempt?.stepId ?? null, type, reason, at });
+  }
+}
+
+function runFromRow(row: Row): GoalRun {
+  return { id: stringValue(row, "id"), goalId: stringValue(row, "goal_id"), planVersion: Number(row.plan_version), definitionVersion: Number(row.definition_version),
+    status: stringValue(row, "status") as GoalRunStatus, reason: textOrNull(row, "reason"), startedAt: stringValue(row, "started_at"), endedAt: textOrNull(row, "ended_at") };
+}
+
+function reviewFromRow(row: Row): GoalReview {
+  return { id: stringValue(row, "id"), goalId: stringValue(row, "goal_id"), runId: stringValue(row, "run_id"), planVersion: Number(row.plan_version),
+    definitionVersion: Number(row.definition_version), attemptId: textOrNull(row, "attempt_id"), source: stringValue(row, "source") as GoalReview["source"],
+    criterionId: stringValue(row, "criterion_id"), accepted: Number(row.accepted) === 1, hostIssue: textOrNull(row, "host_issue"), reason: textOrNull(row, "reason"),
+    at: stringValue(row, "at") };
+}
+
+function attemptFromRow(row: Row): GoalStepAttempt {
+  return {
+    id: stringValue(row, "id"), runId: stringValue(row, "run_id"), goalId: stringValue(row, "goal_id"), planVersion: Number(row.plan_version),
+    definitionVersion: Number(row.definition_version), stepId: stringValue(row, "step_id"), attempt: Number(row.attempt), state: stringValue(row, "state") as GoalAttemptState,
+    provider: stringValue(row, "provider"), model: textOrNull(row, "model"), estimatedTokens: Number(row.estimated_tokens), tokens: numberOrNull(row, "tokens"),
+    durationMs: numberOrNull(row, "duration_ms"), executionId: textOrNull(row, "execution_id"), failure: textOrNull(row, "failure"), checks: checksFromRow(row),
+    startedAt: stringValue(row, "started_at"), answeredAt: textOrNull(row, "answered_at"), finishedAt: textOrNull(row, "finished_at")
+  };
+}
+
+function checksFromRow(row: Row): GoalStepChecks | null {
+  const text = textOrNull(row, "checks_json");
+  if (text === null) return null;
+  try {
+    const { goal, step } = JSON.parse(text) as Record<keyof GoalStepChecks, unknown>;
+    return { goal: parseGoalChecks(goal), step: parseGoalChecks(step) };
+  } catch { throw new Error("Registro de verificação ilegível."); }
+}

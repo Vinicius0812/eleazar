@@ -145,13 +145,16 @@ export class LocalGoalPlanService {
   decide(goalId: string, input: unknown): GoalPlanView {
     const request = read(decisionSchema, input);
     const now = this.#now();
-    this.options.store.decideGoalPlan({ goalId, ...request, now }, (goal, { plan, review }) => {
-      const context = this.#assertCurrent(goal, plan.steps, now);
-      if (context.references.project?.directoryIds[0] !== review.directoryIds[0]) {
-        throw conflict("A pasta principal do projeto mudou depois deste plano. Salve uma nova versão antes de aprovar.");
-      }
-    });
+    this.options.store.decideGoalPlan({ goalId, ...request, now }, (goal, record) => { this.assertRunnable(goal, record, record.plan.steps, now); });
     return this.view(goalId);
+  }
+
+  /** The same conditions of an approval, with the current registrations, policies and limits. Runs use it before every step. */
+  assertRunnable(goal: Goal, { review }: GoalPlanRecord, steps: readonly GoalStep[], now = this.#now()): void {
+    const context = this.#assertCurrent(goal, steps, now);
+    if (context.references.project?.directoryIds[0] !== review.directoryIds[0]) {
+      throw conflict("A pasta principal do projeto mudou depois deste plano. Salve uma nova versão antes de aprovar.");
+    }
   }
 
   #savePlanned({ plan, analysis, goalRevision, previousVersion, requestId, schedule, balance, recommendations, warnings, planner }: GoalPlanningResult): void {
@@ -177,7 +180,8 @@ export class LocalGoalPlanService {
   #analyze(goal: Goal, steps: readonly GoalStep[], now: Date): GoalPlanAnalysis {
     const context = this.#context(goal, now);
     const available = goalAvailable(goal, this.options.store.listGoalReservations(goal.id), now);
-    const analysis = analyzeGoalPlan(chargedGoal(goal, available), steps, context);
+    // A turn that passed its ceiling leaves nothing, not less than nothing: what spends no more can still be verified.
+    const analysis = analyzeGoalPlan(chargedGoal(goal, { ...available, tokens: Math.max(0, available.tokens) }), steps, context);
     return { ...analysis, issues: [...analysis.issues, ...safeTimeIssues(analysis, goal, scheduleGoalSteps(steps, context), now),
       ...physicalScopeIssues(this.options.service, goal.definition, steps, context)] };
   }

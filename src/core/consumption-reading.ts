@@ -12,7 +12,7 @@ export const consumptionRoles: Readonly<Record<ConsumptionOrigin, UsageRole>> = 
   coordination_consolidation: "consolidation", chat: "chat", chat_coordinator: "chat", group_chat: "group_chat", editor_suggestion: "suggestion", commit_suggestion: "suggestion",
   cli_run: "cli", cli_probe: "cli", cross_review: "cli",
   // Not "planning": that role belongs to the coordinations, which the original records also list.
-  goal_planning: "suggestion"
+  goal_planning: "suggestion", goal_step: "suggestion"
 };
 /** What the original records never listed. */
 const added: ReadonlySet<UsageRole> = new Set(["chat", "group_chat", "suggestion", "cli"]);

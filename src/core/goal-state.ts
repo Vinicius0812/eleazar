@@ -34,17 +34,22 @@ export function goalLimitReached(goal: Pick<Goal, "definition" | "usage">, now: 
   return null;
 }
 
-/** Compares observations with the criteria. Anything absent, repeated, of another version or outside the window does not count. */
+/**
+ * Compares observations with the criteria. Anything absent, repeated, of another version or outside the window does not count.
+ * `humanSince`: decisions of the operator are taken while the goal is paused, so they may be older than the current run.
+ */
 export function evaluateGoalCriteria(goal: Pick<Goal, "definition" | "definitionVersion">, checks: readonly GoalCriterionCheck[],
-  window: { since: string; until: string }): Array<{ criterionId: string; state: GoalCriterionState }> {
-  const since = Date.parse(window.since);
+  window: { since: string; until: string; humanSince?: string }): Array<{ criterionId: string; state: GoalCriterionState }> {
   const until = Date.parse(window.until);
   return goal.definition.criteria.map((criterion) => {
     const found = checks.filter((check) => check.criterionId === criterion.id);
     const check = found[0];
     const state = (): GoalCriterionState => {
-      if (!check || found.length !== 1 || check.kind !== criterion.kind) return "missing";
+      if (!check || found.length !== 1) return "missing";
+      const confirmed = check.kind === "operator_confirmation";
+      if (confirmed ? criterion.kind === "operator_review" : check.kind !== criterion.kind) return "missing";
       const at = Date.parse(check.checkedAt);
+      const since = Date.parse(confirmed || check.kind === "operator_review" ? window.humanSince ?? window.since : window.since);
       if (check.definitionVersion !== goal.definitionVersion || !(at >= since && at <= until)) return "stale";
       return isMet(criterion, check) ? "met" : "unmet";
     };
@@ -53,6 +58,7 @@ export function evaluateGoalCriteria(goal: Pick<Goal, "definition" | "definition
 }
 
 function isMet(criterion: GoalCriterion, check: GoalCriterionCheck): boolean {
+  if (check.kind === "operator_confirmation") return check.accepted === true;
   if (criterion.kind === "command") return check.kind === "command" && check.exitCode === criterion.expectedExitCode;
   if (criterion.kind === "file") return check.kind === "file" && check.exists === (criterion.expectation === "exists");
   return check.kind === "operator_review" && check.accepted === true;
@@ -86,13 +92,14 @@ export function transitionGoal(goal: Goal, request: GoalTransition, now: Date): 
   if (to === "expired" && limit !== "deadline") throw conflict("O prazo da meta ainda não terminou.");
   if (limit === "deadline" && (to === "planning" || to === "waiting_approval" || to === "completed")) throw conflict("O prazo da meta terminou.");
   if (to === "ready" || to === "running") {
-    if (limit) throw conflict(`Limite da meta atingido: ${limit}.`);
+    // Only verifying spends nothing. Any new turn is still refused by the reservation.
+    if (limit === "deadline" || limit && !request.verifyOnly) throw conflict(`Limite da meta atingido: ${limit}.`);
     if (next.approval?.definitionVersion !== goal.definitionVersion) throw conflict("A definição atual da meta ainda não foi aprovada.");
   }
   if (to === "completed") {
     const checks = [...(request.checks ?? [])];
-    // Only observations made during the current run count.
-    const states = evaluateGoalCriteria(goal, checks, { since: goal.statusChangedAt, until: at });
+    // Only observations made during the current run count, and only decisions taken after the approval in force.
+    const states = evaluateGoalCriteria(goal, checks, { since: goal.statusChangedAt, until: at, humanSince: goal.approval?.approvedAt ?? goal.statusChangedAt });
     const pending = states.filter(({ state }) => state !== "met");
     if (!states.length || pending.length || checks.length !== states.length) {
       throw conflict(`A meta só termina com todos os critérios verificados. Pendentes: ${pending.map(({ criterionId, state }) => `${criterionId} (${state})`).join(", ") || "verificações inválidas"}.`);
