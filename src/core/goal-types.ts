@@ -146,8 +146,17 @@ export interface GoalReservation {
   createdAt: string;
   closedAt: string | null;
 }
-export interface GoalReservationRequest { id: string; goalId: string; expectedRevision: number; estimatedTokens: number }
-export type GoalReservationResult = { sent: false } | { sent: true; tokens: number | null; progressed: boolean };
+export interface GoalReservationRequest {
+  id: string;
+  goalId: string;
+  expectedRevision: number;
+  /** For "planning" it is the ceiling the operator accepted. */
+  estimatedTokens: number;
+  /** Only valid while the goal is being planned. Absent: a turn of a running goal. */
+  purpose?: "planning";
+}
+/** `progressed` null: the turn was not a step, as in a planning, so the consecutive count stays as it was. */
+export type GoalReservationResult = { sent: false } | { sent: true; tokens: number | null; progressed: boolean | null };
 
 /** Lot B. Goal and event are written in the same transaction; rows are read through `restoreGoal`. */
 export interface GoalStore {

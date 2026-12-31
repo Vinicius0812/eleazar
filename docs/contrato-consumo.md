@@ -119,10 +119,10 @@ Pontos que estavam em aberto e foram definidos na implementação da 9.3:
 
 ### Versão do esquema
 
-O banco passa à versão 7 com a migração que cria as tabelas de [metas](metas.md), na primeira abertura do host. Ela não altera nenhuma tabela existente, e o registro de consumo continua igual ao da versão 6.
+O banco passa à versão 8 na primeira abertura do host. A migração 7 cria as tabelas de [metas](metas.md), e a 8, as de planos e decisões. Nenhuma altera tabelas existentes, e o registro de consumo continua igual ao da versão 6.
 
-- A CLI grava o consumo, confere orçamentos e executa `eleazar consumption` em bancos das versões 6 e 7, sem migrá-los.
-- As metas ainda não geram consumo nem aparecem em `consumption_records`.
+- A CLI grava o consumo, confere orçamentos e executa `eleazar consumption` em bancos das versões 6 a 8, sem migrá-los.
+- Nas metas, só o planejamento automático gera consumo, com origem `goal_planning`.
 - **Faça o [backup](INSTALACAO.md#backup-antes-de-atualizar) antes da primeira abertura.** A migração não tem volta, e uma versão anterior do Eleazar não deve usar o banco migrado. O [ensaio em cópia](metas.md#ensaio-da-migração-em-uma-cópia) confere a mudança sem tocar no original.
 
 ### Pasta de dados da CLI

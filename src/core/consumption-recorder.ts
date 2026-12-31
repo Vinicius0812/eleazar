@@ -5,7 +5,10 @@ import type { AgentAdapter, AgentRunRequest, AgentRunResult, AgentUpdate, Provid
 import type { Orchestrator, OrchestratorRun } from "./orchestrator.js";
 import { describeError } from "./pending-writes.js";
 
-export type RecordedCall = Pick<ConsumptionCall, "origin" | "projectId" | "areaId" | "links">;
+export type RecordedCall = Pick<ConsumptionCall, "origin" | "projectId" | "areaId" | "links"> & {
+  /** Only when the caller already has a unique id for this attempt, such as its reservation. Never reuse one. */
+  callId?: string;
+};
 type Warn = (message: string) => void;
 
 /** Model the session announced as active. Null when it has no model selector. */
@@ -21,11 +24,13 @@ function announcedModel({ kind, payload }: AgentUpdate): string | null {
  * id. A refusal before sending records nothing. Failing to write warns once and never changes the call.
  */
 class CallRecorder {
-  readonly #callId = randomUUID();
+  readonly #callId: string;
   #sent: { provider: ProviderName; at: string } | null = null;
   #warned = false;
 
-  constructor(private readonly sink: ConsumptionSink, private readonly call: RecordedCall, private model: string | null, private readonly warn: Warn) {}
+  constructor(private readonly sink: ConsumptionSink, private readonly call: RecordedCall, private model: string | null, private readonly warn: Warn) {
+    this.#callId = call.callId ?? randomUUID();
+  }
 
   sending(provider: ProviderName): void {
     if (this.#sent) return;

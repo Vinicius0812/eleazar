@@ -6,7 +6,7 @@ import type { RouteContext } from "./context.js";
 const root = "/api/control-room/goals";
 const bodyLimit = 131_072;
 
-/** Registration of goals. No address here plans, approves, runs, completes or reserves anything. */
+/** Registration of goals. No address here plans, approves, runs, completes or reserves anything: see `goal-plans.ts`. */
 export async function routeGoals({ goals, request, response, method, url }: RouteContext): Promise<boolean> {
   if (url.pathname !== root && !url.pathname.startsWith(`${root}/`)) return false;
   if (method !== "GET" && method !== "POST") return false;

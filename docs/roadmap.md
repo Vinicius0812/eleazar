@@ -775,7 +775,7 @@ Passo 6 do [plano de migração](contrato-consumo.md#plano-de-migração-sem-per
 - O benchmark de orçamentos confirmou paridade nos dois volumes. Em cinco iterações com 100 mil chamadas, as medianas foram 745,821 ms sem cache, 323,09 ms na primeira leitura e 0,547 ms com reuso.
 - O [roteiro operacional](contrato-consumo.md#validação-operacional-sintética) descreve os comandos, a comparação de desempenho e os limites dos resultados.
 
-## Etapa 10. Execução contínua de metas (10.0 e 10.1 concluídas)
+## Etapa 10. Execução contínua de metas (10.0 a 10.2 concluídas)
 
 ### Entrada 10.0. Diagnóstico técnico e validação operacional (concluída)
 
@@ -797,11 +797,23 @@ Passo 6 do [plano de migração](contrato-consumo.md#plano-de-migração-sem-per
 - **Ensaio em cópia temporária do banco real,** informado pelo mantenedor: `npm run validate:goals` aprovou as 17 verificações do [roteiro](metas.md#ensaio-da-migração-em-uma-cópia). O esquema passou da versão 6 para a 7 e de 43 para 48 tabelas, com as 1.876 linhas originais preservadas, sem problemas de chave estrangeira e com tarefas e consumo intactos. Reinício, histórico e recusa de revisão obsoleta também passaram. A cópia foi removida.
 - **Não validado:** primeira abertura do banco original com este código, no host ou no aplicativo instalado.
 
+### Entrada 10.2. Planejamento com revisão humana (concluída nos quatro lotes, com a validação confirmada pelo mantenedor)
+
+- **Lotes A a C:** contrato e análise dos planos, planejador automático sem ferramentas e [API de revisão](metas.md#planos), com versões e decisões imutáveis.
+- **Lote D, 10.2.7:** a aprovação confere de novo os tetos de tempo contra o prazo, e o plano automático reserva margem para a revisão. O ensaio `validate:goals` passou a cobrir planos, e há um [smoke real opcional](metas.md#smoke-real-do-planejador).
+- **Migração 8 do banco:** cria só as tabelas de planos e decisões. O banco original continua na versão 6 e passará direto para a 8 na primeira abertura com este código, sem caminho de volta. **Antes de abrir, faça o [backup](INSTALACAO.md#backup-antes-de-atualizar)** e guarde-o fora da pasta de dados; o ensaio não cria um.
+- **Sem execução:** aprovar leva a meta a `ready` e não cria tarefa nem envio. A execução é da 10.3.
+- **Implementação:** feita pelo Claude Opus 5.6.
+- **Validação automatizada,** informada pelo mantenedor: `npm run check:all` aprovou 1.072 testes do núcleo, 401 da interface e os builds.
+- **Ensaio em cópia isolada do banco real,** informado pelo mantenedor: `npm run validate:goals` aprovou as 24 verificações do [roteiro](metas.md#ensaio-da-migração-em-uma-cópia), com o WAL incluído. O esquema passou da versão 6 para a 8 e de 43 para 50 tabelas, com as 1.876 linhas de origem preservadas e sem problemas de chave estrangeira. O banco original seguiu intacto na versão 6.
+- **Smoke real pelo Eleazar via ACP,** informado pelo mantenedor: só com o Claude Haiku, sem ferramentas. Um prompt gerou um plano na versão 1, com uma etapa de leitura, e os 5.238 tokens foram conferidos. As 11 verificações passaram, a aprovação sobreviveu ao reinício sem disparar nada e o ambiente descartável foi removido.
+- **Limitações:** o teto de tokens não interrompe o turno ACP, só o tempo interrompe. Não foram validados o modo Automático, outros provedores ou modelos no planejador, o aplicativo instalado nem a primeira abertura do banco original com este código.
+- **Fora desta entrada:** tela e conclusão pela API.
+
 ### Próximas entradas (não iniciadas)
 
 | Entrada | Foco | Condição principal |
 | --- | --- | --- |
-| 10.2 | Planejamento | Etapas com critério verificável e limite próprio |
 | 10.3 | Executor contínuo | Uma etapa por vez, em modo restrito e com acompanhamento |
 | 10.4 | Perfis de autonomia | Escrita só em worktree |
 | 10.5 | Checkpoints e recuperação | Tratar processos remanescentes e fila interrompida |

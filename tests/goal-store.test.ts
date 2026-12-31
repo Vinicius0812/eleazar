@@ -77,7 +77,7 @@ describe("esquema de metas", () => {
     db.close();
     raw((connection) => {
       connection.pragma("foreign_keys = OFF");
-      connection.exec("DROP TABLE goal_reservations; DROP TABLE goal_events; DROP TABLE goal_areas; DROP TABLE goal_versions; DROP TABLE goals");
+      connection.exec("DROP TABLE goal_plan_decisions; DROP TABLE goal_plans; DROP TABLE goal_reservations; DROP TABLE goal_events; DROP TABLE goal_areas; DROP TABLE goal_versions; DROP TABLE goals");
       connection.pragma("user_version = 6");
     });
     db = new SqliteControlRoomStore(path);
@@ -92,7 +92,7 @@ describe("esquema de metas", () => {
     db.close();
     raw((connection) => {
       connection.pragma("foreign_keys = OFF");
-      connection.exec("DROP TABLE goal_reservations; DROP TABLE goal_events; DROP TABLE goal_areas; DROP TABLE goal_versions; DROP TABLE goals; CREATE TABLE goals_by_project (id TEXT)");
+      connection.exec("DROP TABLE goal_plan_decisions; DROP TABLE goal_plans; DROP TABLE goal_reservations; DROP TABLE goal_events; DROP TABLE goal_areas; DROP TABLE goal_versions; DROP TABLE goals; CREATE TABLE goals_by_project (id TEXT)");
       connection.pragma("user_version = 6");
     });
     const schema = () => raw((connection) => [connection.pragma("user_version", { simple: true }), connection.prepare("SELECT name, sql FROM sqlite_master ORDER BY name").all()]);

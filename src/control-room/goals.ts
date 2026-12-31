@@ -17,12 +17,14 @@ export interface LocalGoalServiceOptions {
   service: ControlRoomService;
   /** Ids of the registered providers. Reading them must not start or query any provider. */
   providers: () => readonly ProviderName[];
+  /** After an edit or a cancellation was saved, so a planning in progress can stop. */
+  onChanged?: (goalId: string) => void;
   now?: () => Date;
 }
 
 /**
  * Registration of goals by the operator. It has no executor, task or provider, and `transition` is left out on purpose:
- * planning and approval belong to later entries, so the only move offered here is the cancellation.
+ * planning and approval belong to `LocalGoalPlanService`, so the only move offered here is the cancellation.
  */
 export class LocalGoalService implements Omit<GoalService, "transition"> {
   readonly #areas: ProjectAreas;
@@ -94,6 +96,7 @@ export class LocalGoalService implements Omit<GoalService, "transition"> {
   /** The store compares the revision again inside its transaction, so another writer may still win here. */
   #replace(change: GoalChange, expectedRevision: number): Goal {
     if (!this.options.store.replaceGoal(change, expectedRevision)) throw changed();
+    this.options.onChanged?.(change.goal.id);
     return change.goal;
   }
 

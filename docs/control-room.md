@@ -398,7 +398,7 @@ O endpoint `GET /api/control-room/host/status` é independente da sessão do nav
 
 ### Metas
 
-A API local cadastra metas com critérios, limites e histórico, sem tela e sem execução. Veja as [rotas, os limites e o ensaio da migração](metas.md).
+A API local cadastra metas com critérios, limites e histórico, e planeja, revisa e aprova as etapas, sem tela e sem execução. Veja as [rotas, os limites e o ensaio da migração](metas.md).
 
 ### Erros da API local
 

@@ -12,7 +12,7 @@ type Range = Parameters<ConsumptionCenterStore["readConsumptionFacts"]>[0];
 /** The purpose is a fact of these origins. The others only have the one of their task, if any. */
 const purposes: Partial<Record<ConsumptionOrigin, string>> = {
   coordination_planning: "planning", coordination_review: "review", cross_review: "review", chat: "conversation", chat_coordinator: "conversation", group_chat: "conversation",
-  editor_suggestion: "editor", commit_suggestion: "commit"
+  editor_suggestion: "editor", commit_suggestion: "commit", goal_planning: "planning"
 };
 
 /** Facts from the unified registry. Only ids and counts leave the database. */

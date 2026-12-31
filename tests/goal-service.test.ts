@@ -163,11 +163,12 @@ describe("API de metas", () => {
   });
 });
 
-describe("ensaio da versão 6 em cópia", () => {
+describe("ensaio das versões 6 e 7 em cópia", () => {
   const older = (version: number) => {
     const connection = new Database(join(data, "control-room.sqlite"));
     try {
       connection.pragma("foreign_keys = OFF");
+      if (version < 8) connection.exec("DROP TABLE goal_plan_decisions; DROP TABLE goal_plans");
       if (version < 7) connection.exec("DROP TABLE goal_reservations; DROP TABLE goal_events; DROP TABLE goal_areas; DROP TABLE goal_versions; DROP TABLE goals");
       connection.pragma(`user_version = ${version}`);
     } finally { connection.close(); }
@@ -189,6 +190,14 @@ describe("ensaio da versão 6 em cópia", () => {
     expect(readdirSync(temporary)).toEqual([]);
     const shown = JSON.stringify(report);
     for (const secret of ["PRIVAD", project.id, "eleazar-metas-api-"]) expect(shown).not.toContain(secret);
+  });
+
+  it("aceita um banco da versão 7 com metas e as preserva", async () => {
+    goals.create(input());
+    older(7);
+    const report = await validateGoals({ source: data, temporary });
+    expect(report.checks).toEqual(Object.fromEntries(Object.keys(report.checks).map((name) => [name, true])));
+    expect(report).toMatchObject({ ok: true, metrics: { schemaBefore: 7, schemaAfter: currentSchemaVersion } });
   });
 
   it("recusa outra versão, origem ausente, temporário nos dados e interrupção, sem deixar cópia", async () => {

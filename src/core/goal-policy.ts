@@ -20,6 +20,13 @@ export function restrictGoalAutonomy(base: EffectiveAutonomy | null, profile: Go
   };
 }
 
+/** Every policy a plan may need: a step can name an Area even when the goal covers the whole project. */
+export function goalPlanAutonomy(store: Parameters<typeof autonomySettings>[0],
+  definition: Pick<GoalDefinition, "projectId" | "areaIds" | "autonomyProfile">, projectAreaIds: readonly string[]): ReturnType<typeof goalAutonomy> {
+  const base = goalAutonomy(store, definition);
+  return definition.areaIds.length || !projectAreaIds.length ? base : [...base, ...goalAutonomy(store, { ...definition, areaIds: [...projectAreaIds] })];
+}
+
 /** One policy per Area, or a single one for the whole project. Read it again before each step: it follows the current settings. */
 export function goalAutonomy(store: Parameters<typeof autonomySettings>[0],
   definition: Pick<GoalDefinition, "projectId" | "areaIds" | "autonomyProfile">): Array<{ areaId: string | null; policy: EffectiveAutonomy }> {

@@ -35,7 +35,7 @@ const stampAt = (path: string) => { const info = inspectItem(path); return info 
 const isWrite = (subtask: CoordinationSubtask): subtask is WriteSubtask => subtask.write !== undefined;
 
 /** From the item itself up to the drive. */
-function identityChain(absolute: string): string[] {
+export function identityChain(absolute: string): string[] {
   let current = parse(absolute).root;
   const ids: string[] = [];
   for (const part of ["", ...absolute.slice(current.length).split(sep).filter(Boolean)]) {

@@ -10,7 +10,9 @@ import { usagePeriods, type UsagePeriod, type UsageRole } from "./usage-history-
 export const consumptionRoles: Readonly<Record<ConsumptionOrigin, UsageRole>> = {
   task: "task", automation: "automation", coordination_write: "write", coordination_text: "text", coordination_planning: "planning", coordination_review: "review",
   coordination_consolidation: "consolidation", chat: "chat", chat_coordinator: "chat", group_chat: "group_chat", editor_suggestion: "suggestion", commit_suggestion: "suggestion",
-  cli_run: "cli", cli_probe: "cli", cross_review: "cli"
+  cli_run: "cli", cli_probe: "cli", cross_review: "cli",
+  // Not "planning": that role belongs to the coordinations, which the original records also list.
+  goal_planning: "suggestion"
 };
 /** What the original records never listed. */
 const added: ReadonlySet<UsageRole> = new Set(["chat", "group_chat", "suggestion", "cli"]);

@@ -55,7 +55,7 @@ import { SqliteAutomationStore } from "./sqlite-automation-store.js";
 import { SqliteConsumptionStore } from "./sqlite-consumption-store.js";
 import { SqliteGoalStore } from "./sqlite-goal-store.js";
 import type { BudgetTurn } from "../core/budget-admission.js";
-import { assertSupportedSchema, automationLeanContext, automationTables, consumptionRecords, executionPreferences, goalTables, lookupIndexes, migrateSchema, type Migration } from "./control-room-migrations.js";
+import { assertSupportedSchema, automationLeanContext, automationTables, consumptionRecords, executionPreferences, goalPlanTables, goalTables, lookupIndexes, migrateSchema, type Migration } from "./control-room-migrations.js";
 import {
   groupRows, isPresent, mapAgentProfile, mapConversation, mapConversationMessage, mapDelegation, mapDirectory, mapEvent, mapExecution, mapExecutionFileChange, mapExecutionSummary,
   mapFeedback, mapLog, mapOutboundAction, mapPermission, mapPreferences, mapProject, mapSkill, mapTask, mapTransition, nullableString, parseUsage, stringValue, type Row
@@ -93,7 +93,7 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
       if (mirror) this.consumption.record([mirror]);
     });
     try {
-      const migrations: Migration[] = [{ version: 1, up: () => this.#createBaseSchema() }, lookupIndexes, executionPreferences, automationTables, automationLeanContext, consumptionRecords, goalTables];
+      const migrations: Migration[] = [{ version: 1, up: () => this.#createBaseSchema() }, lookupIndexes, executionPreferences, automationTables, automationLeanContext, consumptionRecords, goalTables, goalPlanTables];
       assertSupportedSchema(this.#db, migrations);
       this.#db.pragma("journal_mode = WAL");
       this.#db.pragma("foreign_keys = ON");

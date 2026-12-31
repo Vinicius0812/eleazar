@@ -143,8 +143,36 @@ export const goalTables: Migration = {
   }
 };
 
+/**
+ * Plans of the goals by version and the decisions of the operator. Additive, and both tables are append-only: a decision
+ * points at the exact version of the plan and of the definition it was made for.
+ */
+export const goalPlanTables: Migration = {
+  version: 8,
+  up: (db) => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS goal_plans (goal_id TEXT NOT NULL REFERENCES goals(id), version INTEGER NOT NULL CHECK (version >= 1),
+        definition_version INTEGER NOT NULL, goal_revision INTEGER NOT NULL, schema_version INTEGER NOT NULL,
+        origin TEXT NOT NULL CHECK (origin IN ('planner', 'operator')), request_id TEXT, plan_json TEXT NOT NULL, review_json TEXT NOT NULL,
+        reason TEXT, created_at TEXT NOT NULL, PRIMARY KEY (goal_id, version), UNIQUE (goal_id, version, definition_version),
+        FOREIGN KEY (goal_id, definition_version) REFERENCES goal_versions(goal_id, version),
+        FOREIGN KEY (goal_id, goal_revision) REFERENCES goal_events(goal_id, revision));
+      CREATE TABLE IF NOT EXISTS goal_plan_decisions (goal_id TEXT NOT NULL, goal_revision INTEGER NOT NULL, plan_version INTEGER NOT NULL,
+        definition_version INTEGER NOT NULL, decision TEXT NOT NULL CHECK (decision IN ('approved', 'rejected')), reason TEXT, at TEXT NOT NULL,
+        PRIMARY KEY (goal_id, goal_revision), CHECK (decision = 'approved' OR reason IS NOT NULL),
+        FOREIGN KEY (goal_id, plan_version, definition_version) REFERENCES goal_plans(goal_id, version, definition_version),
+        FOREIGN KEY (goal_id, goal_revision) REFERENCES goal_events(goal_id, revision));
+      CREATE UNIQUE INDEX IF NOT EXISTS goal_plans_by_request ON goal_plans(request_id) WHERE request_id IS NOT NULL;
+      CREATE TRIGGER IF NOT EXISTS goal_plans_no_update BEFORE UPDATE ON goal_plans BEGIN SELECT RAISE(ABORT, 'goal_plans is append-only'); END;
+      CREATE TRIGGER IF NOT EXISTS goal_plans_no_delete BEFORE DELETE ON goal_plans BEGIN SELECT RAISE(ABORT, 'goal_plans is append-only'); END;
+      CREATE TRIGGER IF NOT EXISTS goal_plan_decisions_no_update BEFORE UPDATE ON goal_plan_decisions BEGIN SELECT RAISE(ABORT, 'goal_plan_decisions is append-only'); END;
+      CREATE TRIGGER IF NOT EXISTS goal_plan_decisions_no_delete BEFORE DELETE ON goal_plan_decisions BEGIN SELECT RAISE(ABORT, 'goal_plan_decisions is append-only'); END;
+    `);
+  }
+};
+
 /** Version of the schema this release writes. */
-export const currentSchemaVersion = 7;
+export const currentSchemaVersion = 8;
 /**
  * First version with the consumption registry as it is today. The terminal, which never migrates, keeps recording and
  * applying budgets from here on. Raise it only when a step changes what `SqliteConsumptionStore` reads or writes.

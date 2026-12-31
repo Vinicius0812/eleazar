@@ -1,5 +1,5 @@
 /**
- * Rehearses the migration from version 6 to the goals over an isolated copy of a real database (docs/metas.md).
+ * Rehearses the migration from version 6 or 7 to the goals and their plans over an isolated copy of a real database (docs/metas.md).
  *
  *   npm run validate:goals -- --source "<pasta de dados>" [--json]
  *

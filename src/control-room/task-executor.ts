@@ -45,8 +45,13 @@ import { buildResumeMessage } from "../core/resume-context.js";
 import { SkillCatalog } from "../core/skill-catalog.js";
 import type { WriteScope } from "../core/write-scope.js";
 import type { RoutingFallback, RoutingFallbackStage, RoutingPreview, RoutingScope, RoutingSimulation, RoutingSimulationInput, RoutingTarget } from "../core/routing-intelligence-types.js";
+import type { RoutingStrategy } from "../core/routing-intelligence-types.js";
+import { routingSettings } from "../core/routing-intelligence.js";
 import { RoutingSelector, type RoutingHost } from "./routing-selector.js";
 import { simulateRouting } from "./routing-simulator.js";
+
+/** What a goal imposes on the choice: its own strategy and only the providers it allows. */
+export interface RoutingRestriction { strategy: RoutingStrategy; providers: readonly ProviderName[]; toolDenial?: true }
 
 /** Host control over one approved write subtask. The executor calls it; the coordination owns the expected file state. */
 export interface CoordinatedTurn {
@@ -200,9 +205,14 @@ export class ControlRoomTaskExecutor {
   }
 
   /** The choice Automatico would make now for a new task of this scope, with its estimate. No prompt is sent and nothing is recorded. */
-  async previewRouting(scope: RoutingScope): Promise<RoutingPreview> {
+  async previewRouting(scope: RoutingScope, limits?: RoutingRestriction): Promise<RoutingPreview> {
     const { request, directoryId } = this.routingRequest(scope);
-    return this.selector.preview(scope, await this.runner.router.route(request), this.routingHost(scope, directoryId));
+    const route = await this.runner.router.route(limits?.toolDenial ? { ...request, requireToolDenial: true } : request);
+    const host = this.routingHost(scope, directoryId);
+    if (!limits) return this.selector.preview(scope, route, host);
+    const candidates = route.candidates.filter(({ provider }) => limits.providers.includes(provider));
+    const settings = { ...routingSettings(this.service.store, scope.projectId, scope.kind).effective, strategy: limits.strategy };
+    return this.selector.preview(scope, { ...route, candidates, selected: candidates.find(({ eligible }) => eligible)?.provider ?? null }, host, { settings, now: new Date() });
   }
 
   /** A hypothetical task: only local readings, without refreshing a quota, opening a provider or recording anything. */

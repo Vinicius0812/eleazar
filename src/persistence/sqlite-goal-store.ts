@@ -3,6 +3,10 @@ import { isDeepStrictEqual } from "node:util";
 import type Database from "better-sqlite3";
 
 import { conflict, statusError } from "../core/errors.js";
+import { restoreGoalPlan } from "../core/goal-plan.js";
+import type {
+  GoalPlan, GoalPlanDecide, GoalPlanDecision, GoalPlanOrigin, GoalPlanRecord, GoalPlanReview, GoalPlanSave, GoalPlanStore, GoalPlanSummary
+} from "../core/goal-plan-types.js";
 import { assertGoalReferences, createGoal, restoreGoal, updateGoalDefinition } from "../core/goal.js";
 import { goalLimitReached, isTerminalGoalStatus, transitionGoal } from "../core/goal-state.js";
 import type {
@@ -21,7 +25,7 @@ const textOrNull = (row: Row, key: string) => row[key] === null ? null : stringV
  * Goals over a connection that already has the schema. It never starts anything. Every write is recalculated from the
  * stored record with the rules of the core, so a caller cannot persist a state, an approval or a completion they refuse.
  */
-export class SqliteGoalStore implements GoalStore {
+export class SqliteGoalStore implements GoalStore, GoalPlanStore {
   readonly #db: Database.Database;
   constructor(db: Database.Database) { this.#db = db; }
 
@@ -67,6 +71,11 @@ export class SqliteGoalStore implements GoalStore {
         ? updateGoalDefinition(stored, goal.definition, expectedRevision, now)
         : transitionGoal(stored, { to: goal.status, actor: event.actor, expectedRevision, reason: event.reason,
           ...(goal.completion ? { checks: goal.completion.checks } : {}) }, now), goal, event);
+      // With a plan, only `saveGoalPlan` asks for a decision and only `decideGoalPlan` records one.
+      if ((stored.status === "planning" && goal.status === "waiting_approval" || stored.status === "waiting_approval" && goal.status === "ready")
+        && this.#db.prepare("SELECT 1 FROM goal_plans WHERE goal_id = ? LIMIT 1").get(goal.id)) {
+        throw conflict("Esta meta tem um plano. A aprovação precisa indicar a versão dele.");
+      }
       if (edited || needsReferences.has(goal.status)) this.#assertReferences(goal.definition);
       if (goal.status === "completed" && this.#commitment(goal.id).open) throw conflict("A meta ainda tem um envio sem resultado registrado.");
       if (edited) this.#insertVersion(goal);
@@ -116,13 +125,17 @@ export class SqliteGoalStore implements GoalStore {
       const goal = this.getGoal(goalId);
       if (!goal) throw statusError("Meta não encontrada.", 404);
       if (goal.revision !== expectedRevision) throw conflict("A meta mudou. Recarregue antes de continuar.");
-      if (goal.status !== "running") throw conflict("Só uma meta em execução pode reservar um envio.");
+      const planning = request.purpose === "planning";
+      if (planning && goal.status !== "planning") throw conflict("Só uma meta em planejamento pode reservar o envio ao planejador.");
+      if (!planning && goal.status !== "running") throw conflict("Só uma meta em execução pode reservar um envio.");
       if (this.#db.prepare("SELECT 1 FROM goal_reservations WHERE id = ?").get(id)) throw conflict("Este envio já foi reservado.");
       this.#assertReferences(goal.definition);
       const reached = goalLimitReached(goal, now);
-      if (reached) throw conflict(`Limite da meta atingido: ${reached}.`);
+      // Lack of progress is a reason to plan again.
+      if (reached && !(planning && reached === "no_progress")) throw conflict(`Limite da meta atingido: ${reached}.`);
       const { limits } = goal.definition;
       const { open, tokens } = this.#commitment(goalId);
+      if (planning && open) throw conflict("A meta já tem um envio sem resultado registrado.");
       if (goal.usage.attempts + open >= limits.maxAttempts) throw conflict("Limite da meta atingido: attempts.");
       if (goal.usage.tokens + tokens + estimatedTokens > limits.maxTokens) throw conflict("Limite da meta atingido: tokens.");
       const reservation: GoalReservation = { id, goalId, definitionVersion: goal.definitionVersion, estimatedTokens, state: "open",
@@ -148,7 +161,7 @@ export class SqliteGoalStore implements GoalStore {
       const { usage } = stored;
       const goal = restoreGoal({ ...stored, revision: stored.revision + 1, updatedAt: at, usage: {
         tokens: usage.tokens + (tokens ?? 0), tokensComplete: usage.tokensComplete && tokens !== null, attempts: usage.attempts + 1,
-        stepsWithoutProgress: result.progressed ? 0 : usage.stepsWithoutProgress + 1
+        stepsWithoutProgress: result.progressed === null ? usage.stepsWithoutProgress : result.progressed ? 0 : usage.stepsWithoutProgress + 1
       } });
       this.#update(goal, stored.revision);
       this.#insertEvent(sameStatusEvent(goal, "host"), "usage", goal.definitionVersion);
@@ -165,11 +178,107 @@ export class SqliteGoalStore implements GoalStore {
     }));
   }
 
-  /** A folder named by a criterion of a goal that has not ended. */
+  getGoalPlan(goalId: string, version?: number): GoalPlanRecord | null {
+    const row = (version === undefined
+      ? this.#db.prepare("SELECT * FROM goal_plans WHERE goal_id = ? ORDER BY version DESC LIMIT 1").get(goalId)
+      : this.#db.prepare("SELECT * FROM goal_plans WHERE goal_id = ? AND version = ?").get(goalId, version)) as Row | undefined;
+    return row ? planFromRow(row) : null;
+  }
+
+  listGoalPlans(goalId: string): GoalPlanSummary[] {
+    return (this.#db.prepare(`SELECT version, definition_version, goal_revision, origin, request_id, reason, created_at,
+      json_array_length(plan_json, '$.steps') AS step_count FROM goal_plans WHERE goal_id = ? ORDER BY version`).all(goalId) as Row[]).map((row) => ({
+      version: Number(row.version), goalDefinitionVersion: Number(row.definition_version), goalRevision: Number(row.goal_revision),
+      origin: stringValue(row, "origin") as GoalPlanOrigin, requestId: textOrNull(row, "request_id"), reason: textOrNull(row, "reason"),
+      stepCount: Number(row.step_count), createdAt: stringValue(row, "created_at")
+    }));
+  }
+
+  /** Oldest first. */
+  listGoalPlanDecisions(goalId: string): GoalPlanDecision[] {
+    return (this.#db.prepare("SELECT * FROM goal_plan_decisions WHERE goal_id = ? ORDER BY goal_revision").all(goalId) as Row[]).map((row) => ({
+      goalId: stringValue(row, "goal_id"), planVersion: Number(row.plan_version), definitionVersion: Number(row.definition_version),
+      goalRevision: Number(row.goal_revision), decision: stringValue(row, "decision") as GoalPlanDecision["decision"], reason: textOrNull(row, "reason"), at: stringValue(row, "at")
+    }));
+  }
+
+  goalPlanApproval(goalId: string): GoalPlanDecision | null {
+    const goal = this.getGoal(goalId);
+    const last = this.listGoalPlanDecisions(goalId).at(-1);
+    if (!goal?.approval || last?.decision !== "approved") return null;
+    const latest = this.#db.prepare("SELECT MAX(version) FROM goal_plans WHERE goal_id = ?").pluck().get(goalId);
+    return last.planVersion === latest && last.definitionVersion === goal.definitionVersion && last.at === goal.approval.approvedAt ? last : null;
+  }
+
+  saveGoalPlan(request: GoalPlanSave, build: (goal: Goal, current: GoalPlanRecord | null) => { plan: GoalPlan; review: GoalPlanReview }): Goal {
+    const { goalId, expectedRevision, previousVersion, reason, now } = request;
+    return this.#db.transaction(() => {
+      const goal = this.#expected(goalId, expectedRevision);
+      const current = this.getGoalPlan(goalId);
+      if ((current?.plan.version ?? null) !== previousVersion) throw conflict("O plano mudou. Recarregue antes de salvar.");
+      if (this.#commitment(goalId).open) throw conflict("A meta ainda tem um envio sem resultado registrado.");
+      this.#assertReferences(goal.definition);
+      const { plan: built, review } = build(goal, current);
+      const plan = restoreGoalPlan(built);
+      if (plan.goalId !== goalId || plan.goalDefinitionVersion !== goal.definitionVersion || plan.version !== (previousVersion ?? 0) + 1
+        || plan.steps.some((step) => step.status !== "pending" && !current?.plan.steps.some((other) => isDeepStrictEqual(other, step)))) {
+        throw conflict("O plano não corresponde à versão atual da meta. Nada foi gravado.");
+      }
+      const change = transitionGoal(goal, { to: "waiting_approval", actor: "host", expectedRevision, reason }, now);
+      this.#update(change.goal, expectedRevision);
+      this.#insertEvent(change.event, "moved", goal.definitionVersion);
+      this.#db.prepare(`INSERT INTO goal_plans (goal_id, version, definition_version, goal_revision, schema_version, origin, request_id, plan_json, review_json, reason, created_at)
+        VALUES (@goalId, @version, @definitionVersion, @goalRevision, @schemaVersion, @origin, @requestId, @plan, @review, @reason, @createdAt)`).run({
+        goalId, version: plan.version, definitionVersion: plan.goalDefinitionVersion, goalRevision: change.goal.revision, schemaVersion: plan.schemaVersion,
+        origin: plan.origin, requestId: review.requestId, plan: JSON.stringify(plan), review: JSON.stringify(review), reason: change.event.reason, createdAt: plan.createdAt
+      });
+      return change.goal;
+    }).immediate();
+  }
+
+  decideGoalPlan(request: GoalPlanDecide, check: (goal: Goal, record: GoalPlanRecord) => void): Goal {
+    const { goalId, expectedRevision, planVersion, definitionVersion, decision, now } = request;
+    const reason = request.reason?.trim() || null;
+    const approved = decision === "approved";
+    if (!approved && !reason) throw statusError("Informe o motivo da rejeição.", 400);
+    return this.#db.transaction(() => {
+      const goal = this.#expected(goalId, expectedRevision);
+      const record = this.getGoalPlan(goalId);
+      if (goal.status !== "waiting_approval" || !record) throw conflict("A meta não tem um plano aguardando decisão.");
+      if (record.plan.version !== planVersion) throw conflict("O plano mudou. Revise a versão atual antes de decidir.");
+      if (goal.definitionVersion !== definitionVersion || record.plan.goalDefinitionVersion !== definitionVersion) {
+        throw conflict("A definição da meta mudou. Revise-a antes de decidir.");
+      }
+      if (approved) {
+        if (this.#commitment(goalId).open) throw conflict("A meta ainda tem um envio sem resultado registrado.");
+        this.#assertReferences(goal.definition);
+        check(goal, record);
+      }
+      const to = approved ? "ready" : goalLimitReached(goal, now) === "deadline" ? "draft" : "planning";
+      const change = transitionGoal(goal, { to, actor: "operator", expectedRevision, reason }, now);
+      this.#update(change.goal, expectedRevision);
+      this.#insertEvent(change.event, "moved", goal.definitionVersion);
+      this.#db.prepare(`INSERT INTO goal_plan_decisions (goal_id, goal_revision, plan_version, definition_version, decision, reason, at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)`).run(goalId, change.goal.revision, planVersion, definitionVersion, decision, reason, change.event.at);
+      return change.goal;
+    }).immediate();
+  }
+
+  /** A folder named by the definition or by the current plan of a goal that has not ended. */
   usesDirectory(directoryId: string): boolean {
     return this.#db.prepare(`SELECT 1 FROM goals g JOIN goal_versions v ON v.goal_id = g.id AND v.version = g.definition_version,
       json_each(v.definition_json, '$.criteria') c
-      WHERE g.status NOT IN ('completed', 'failed', 'cancelled', 'expired') AND json_extract(c.value, '$.directoryId') = ? LIMIT 1`).get(directoryId) !== undefined;
+      WHERE g.status NOT IN ('completed', 'failed', 'cancelled', 'expired') AND json_extract(c.value, '$.directoryId') = ? LIMIT 1`).get(directoryId) !== undefined
+      || this.#db.prepare(`SELECT 1 FROM goals g JOIN goal_plans p ON p.goal_id = g.id AND p.definition_version = g.definition_version
+        AND p.version = (SELECT MAX(version) FROM goal_plans WHERE goal_id = g.id), json_tree(p.plan_json, '$.steps') t
+        WHERE g.status NOT IN ('completed', 'failed', 'cancelled', 'expired') AND t.key = 'directoryId' AND t.atom = ? LIMIT 1`).get(directoryId) !== undefined;
+  }
+
+  #expected(goalId: string, revision: number): Goal {
+    const goal = this.getGoal(goalId);
+    if (!goal) throw statusError("Meta não encontrada.", 404);
+    if (goal.revision !== revision) throw conflict("A meta mudou. Recarregue antes de continuar.");
+    return goal;
   }
 
   /** Open turns, and the tokens to count besides the reported ones: open estimates and those of turns that reported nothing. */
@@ -182,7 +291,7 @@ export class SqliteGoalStore implements GoalStore {
   #assertReferences(definition: GoalDefinition): void {
     const { projectId } = definition;
     const project = this.#db.prepare("SELECT id FROM projects WHERE id = ?").get(projectId);
-    const directoryIds = this.#db.prepare("SELECT id FROM project_directories WHERE project_id = ?").pluck().all(projectId) as string[];
+    const directoryIds = this.#db.prepare("SELECT id FROM project_directories WHERE project_id = ? ORDER BY position").pluck().all(projectId) as string[];
     const areas = this.#db.prepare("SELECT id, project_id, directory_id, name, path, archived_at FROM project_areas WHERE project_id = ?").all(projectId) as Row[];
     assertGoalReferences(definition, {
       project: project ? { id: projectId, directoryIds } : null,
@@ -231,6 +340,17 @@ function columns(goal: Goal) {
 /** The original parser error could repeat part of the record. */
 function parseJson(row: Row, key: string): unknown {
   try { return JSON.parse(stringValue(row, key)); } catch { throw new Error("Registro de meta ilegível."); }
+}
+
+function planFromRow(row: Row): GoalPlanRecord {
+  const plan = restoreGoalPlan(parseJson(row, "plan_json"));
+  if (plan.goalId !== row.goal_id || plan.version !== row.version || plan.goalDefinitionVersion !== row.definition_version || plan.origin !== row.origin) {
+    throw new Error("Registro de plano inconsistente: versão diferente.");
+  }
+  // Only the host writes the review, and nothing is decided from it except the order of the folders.
+  const review = parseJson(row, "review_json") as GoalPlanReview | null;
+  if (!review || !Array.isArray(review.directoryIds) || !Array.isArray(review.analysis?.issues) || !Array.isArray(review.recommendations)) throw new Error("Registro de plano ilegível.");
+  return { plan, review, goalRevision: Number(row.goal_revision), reason: textOrNull(row, "reason") };
 }
 
 function fromRow(row: Row): Goal {

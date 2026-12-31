@@ -146,7 +146,7 @@ function outOfScope(origin: ConsumptionOrigin): DifferenceCode {
   switch (origin) {
     case "chat": case "chat_coordinator": return "chat";
     case "group_chat": return "group_chat";
-    case "editor_suggestion": case "commit_suggestion": return "suggestions";
+    case "editor_suggestion": case "commit_suggestion": case "goal_planning": return "suggestions";
     case "cli_run": case "cli_probe": case "cross_review": return "cli";
     // The old reading lists every task and coordination that still exists.
     default: return "source_removed";

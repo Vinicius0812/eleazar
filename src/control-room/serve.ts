@@ -16,6 +16,8 @@ import { CommitSuggestionService } from "./commit-suggestion.js";
 import { createConversationService } from "./conversations.js";
 import { createCoordinationService } from "./coordinations.js";
 import { AutomationService } from "./automations.js";
+import { GoalPlanner } from "./goal-planner.js";
+import { LocalGoalPlanService } from "./goal-plans.js";
 import { LocalGoalService } from "./goals.js";
 import { configureGroupApis } from "../adapters/group-chat-http.js";
 import { createGroupAcp } from "../adapters/group-acp.js";
@@ -70,7 +72,13 @@ const conversations = createConversationService(store, service, orchestrator.reg
 const automations = new AutomationService({ store: store.automations, service, executor,
   quota: (provider, scope) => providers.quotaReading(provider, scope), blocked: (): boolean => host.inMaintenance });
 // Registration only: it receives the ids of the providers, never the executor or an adapter.
-const goals = new LocalGoalService({ store: store.goals, service, providers: () => orchestrator.registry.ids() });
+const goals = new LocalGoalService({ store: store.goals, service, providers: () => orchestrator.registry.ids(),
+  onChanged: (id: string): void => { goalPlanner.cancel(id); } });
+// It sends one turn, only when the operator asks. Nothing here receives a way to run a step.
+const goalPlanner: GoalPlanner = new GoalPlanner({ goals, store: store.goals, service, registry: orchestrator.registry, routing: executor, consumption: store.consumption,
+  quota: (id) => orchestrator.router.quota(id), currentPlan: (id) => store.goals.getGoalPlan(id)?.plan ?? null });
+goalPlanner.recoverInterrupted();
+const goalPlans = new LocalGoalPlanService({ goals, store: store.goals, service, providers: () => orchestrator.registry.ids(), planner: goalPlanner });
 const automaticBackupHours = Number(process.env.ELEAZAR_CONTROL_ROOM_BACKUP_HOURS ?? "0");
 if (!Number.isInteger(automaticBackupHours) || automaticBackupHours < 0 || automaticBackupHours > 168) {
   throw new Error("ELEAZAR_CONTROL_ROOM_BACKUP_HOURS deve ser um número inteiro entre 0 e 168.");
@@ -81,6 +89,7 @@ const host = new HostMaintenance({
     ...(conversations.hasActiveTurns() ? ["respostas de chat em andamento"] : []),
     ...(coordinations.hasActive() ? ["coordenação de modelos em andamento"] : []),
     ...(automations.hasActive() ? ["automação em preparação"] : []),
+    ...(goalPlanner.hasActive() ? ["planejamento de meta em andamento"] : []),
     ...(terminals.hasOpenSessions() ? ["terminais abertos"] : []),
     ...(providers.login.active ? ["login de provedor em andamento"] : [])
   ],
@@ -96,7 +105,7 @@ const host = new HostMaintenance({
   } } : {})
 });
 const server = createControlRoomApi({ service, executor, providers, actions, pullRequests, terminals,
-  suggestions: new CommitSuggestionService(store, publisher, orchestrator, store.consumption), conversations, host, coordinations, automations, goals });
+  suggestions: new CommitSuggestionService(store, publisher, orchestrator, store.consumption), conversations, host, coordinations, automations, goals, goalPlans });
 if (Number.isFinite(pollSeconds) && pollSeconds > 0) {
   // Not a request: a slow GitHub answer must not refuse a backup or a restart. The pass stops when one begins.
   setInterval(() => {
@@ -118,6 +127,7 @@ const shutdown = () => {
   void shutDownHost({
     stop: [
       () => automations.close(),
+      () => goalPlanner.closeAll(),
       () => executor.closeAll(`${reason} Use Retomar para continuar de onde parou.`),
       () => conversations.closeAll(`${reason} Envie a mensagem de novo.`),
       () => coordinations.closeAll(),

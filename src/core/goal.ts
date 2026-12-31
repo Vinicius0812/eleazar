@@ -44,6 +44,9 @@ const criterion = z.discriminatedUnion("kind", [
   z.strictObject({ ...criterionBase, kind: z.literal("operator_review") })
 ]);
 
+/** Building blocks shared with the plans, so a step is never validated more loosely than its goal. */
+export const goalFields = { line, text, id, key: criterionId, version, instant, unique, criterion };
+
 const approvalRequired = z.literal("external_approval");
 const definitionSchema = z.strictObject({
   title: line(160),
@@ -92,7 +95,7 @@ const goalSchema = z.strictObject({
 });
 
 /** Names the field but never repeats the received value, which may be sensitive. */
-function invalid(subject: string, issues: ReadonlyArray<{ path: ReadonlyArray<PropertyKey> }>): Error {
+export function invalid(subject: string, issues: ReadonlyArray<{ path: ReadonlyArray<PropertyKey> }>): Error {
   const fields = [...new Set(issues.map(({ path }) => path.map(String).join(".") || "formato"))].slice(0, 5);
   return statusError(`${subject}: revise ${fields.join(", ")}.`, 400);
 }

@@ -5,16 +5,23 @@ import { basename, join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import { isDeepStrictEqual } from "node:util";
 
+import { LocalGoalPlanService } from "../src/control-room/goal-plans.js";
 import { LocalGoalService } from "../src/control-room/goals.js";
 import { ProjectAreas } from "../src/control-room/project-areas.js";
 import { ControlRoomService } from "../src/core/control-room-service.js";
+import type { GoalPlanView } from "../src/core/goal-plan-types.js";
+import type { Goal } from "../src/core/goal-types.js";
 import { currentSchemaVersion, schemaVersion } from "../src/persistence/control-room-migrations.js";
 import { SqliteControlRoomStore } from "../src/persistence/sqlite-control-room-store.js";
 import { changedTables, copyStable, integrityOf, isInside, open, same, sourceDigest, tableDigests, ValidationError, type Digests } from "./consumption-validation.js";
 
 const databaseName = "control-room.sqlite";
-const rehearsedVersion = 6;
-const goalTableNames = ["goal_areas", "goal_events", "goal_reservations", "goal_versions", "goals"];
+/** Tables each version still lacks. */
+const missingTables: ReadonlyMap<number, readonly string[]> = new Map([
+  [6, ["goal_areas", "goal_events", "goal_plan_decisions", "goal_plans", "goal_reservations", "goal_versions", "goals"]],
+  [7, ["goal_plan_decisions", "goal_plans"]]
+]);
+const goalTableNames = missingTables.get(6)!;
 const syntheticTables = new Set(["projects", "project_directories", "project_areas"]);
 /** Not a real provider: the rehearsal never loads an adapter. */
 const provider = "ensaio-local";
@@ -37,7 +44,7 @@ export interface GoalValidationReport {
   timesMs: Record<string, number>;
 }
 
-/** Migrates a copy of a version 6 database, exercises a synthetic goal in it and removes the copy, also after a failure. */
+/** Migrates a copy of a version 6 or 7 database, exercises synthetic goals and plans in it and removes the copy, also after a failure. */
 export async function validateGoals({ source, temporary = tmpdir(), signal }: GoalValidationOptions): Promise<GoalValidationReport> {
   const directory = resolve(source);
   const live = join(directory, databaseName);
@@ -67,8 +74,8 @@ async function rehearse(live: string, folder: string, signal?: AbortSignal): Pro
   // The first opening applies the copied WAL, so what follows also covers the last changes.
   const initial = await timed("inspect", () => open(copy, (db) => {
     const version = schemaVersion(db);
-    if (version !== rehearsedVersion) {
-      throw new ValidationError("schema_unexpected", `Este ensaio exige um banco na versão ${rehearsedVersion}; o copiado está na versão ${version}.`);
+    if (!missingTables.has(version)) {
+      throw new ValidationError("schema_unexpected", `Este ensaio exige um banco na versão ${[...missingTables.keys()].join(" ou ")}; o copiado está na versão ${version}.`);
     }
     return { version, integrity: integrityOf(db), tables: tableDigests(db) };
   }));
@@ -88,7 +95,7 @@ async function rehearse(live: string, folder: string, signal?: AbortSignal): Pro
   const checks = {
     sourceUnchanged: same(before, await timed("checkSource", () => sourceDigest(live))),
     schemaMigrated: migrated.version === currentSchemaVersion && final.version === currentSchemaVersion,
-    onlyGoalTablesCreated: isDeepStrictEqual(created.map(([name]) => name).sort(), goalTableNames) && created.every(([, { rows }]) => rows === 0),
+    onlyGoalTablesCreated: isDeepStrictEqual(created.map(([name]) => name).sort(), missingTables.get(initial.version)) && created.every(([, { rows }]) => rows === 0),
     migrationPreservedTables: changedTables(initial.tables, migrated.known).length === 0,
     integrity: [migrated.integrity, final.integrity].every(({ ok, foreignKeys }) => ok && foreignKeys <= initial.integrity.foreignKeys),
     syntheticSetupIsolated: changedTables(migrated.tables, baseline).every((name) => syntheticTables.has(name)),
@@ -96,7 +103,9 @@ async function rehearse(live: string, folder: string, signal?: AbortSignal): Pro
     consumptionUntouched: !changed.some((name) => name.startsWith("consumption_")),
     tasksUntouched: !changed.some((name) => /^(?:task|execution|automation|coordination|delegation|conversation)/.test(name)),
     onlyGoalTablesChanged: final.tables.size === baseline.size && changed.every((name) => goalTableNames.includes(name)),
-    nothingReserved: final.tables.get("goal_reservations")?.rows === 0
+    nothingReserved: !changed.includes("goal_reservations"),
+    // Both tables start empty, so these are only the synthetic versions and decisions.
+    onlySyntheticPlans: final.tables.get("goal_plans")?.rows === 3 && final.tables.get("goal_plan_decisions")?.rows === 3
   };
   return {
     formatVersion: 1, ok: Object.values(checks).every(Boolean), checks, timesMs,
@@ -157,7 +166,42 @@ async function exerciseGoals(copy: string, folder: string): Promise<{ checks: Re
   const [details, history, visible, stored] = withGoals((goals) => [goals.details(draft.id), goals.history(draft.id),
     goals.list({ projectId, limit: 10 }), goals.list({ projectId, archived: true, limit: 10 })] as const);
 
+  // Plans, by hand and without a planner: no provider exists here to be called.
+  const withPlans = <T>(work: (plans: LocalGoalPlanService, goals: LocalGoalService) => T, now?: () => Date): T => withGoals((_goals, store, service) => {
+    const providers = () => [provider];
+    const goals = new LocalGoalService({ store: store.goals, service, providers, ...(now ? { now } : {}) });
+    return work(new LocalGoalPlanService({ goals, store: store.goals, service, providers, ...(now ? { now } : {}) }), goals);
+  });
+  const planOf = (title: string) => ({ summary: "Plano sintético", steps: [{
+    id: "conferir", title, description: "Etapa do ensaio.", instructions: "Somente conferir.", projectId, areaIds: [areaId], dependsOn: [], goalCriterionIds: ["arquivo", "revisao"], criteria: [],
+    limits: { maxTokens: 500, maxDurationMinutes: 60, maxAttempts: 1 }, permissions: { create: false, edit: false, targets: [] }, priority: "normal"
+  }] });
+  const planned = withPlans((_plans, goals) => goals.create({ ...definition, title: "Plano sintético" }));
+  const { id } = planned;
+  const save = (goal: Goal, previousVersion: number | null, title: string) =>
+    withPlans((plans) => plans.save(id, { expectedRevision: goal.revision, previousVersion, plan: planOf(title) }));
+  const decision = ({ goal, record }: GoalPlanView, change: object = {}) =>
+    ({ expectedRevision: goal.revision, planVersion: record!.plan.version, definitionVersion: goal.definitionVersion, decision: "approved", ...change });
+  const first = save(withPlans((plans) => plans.move(id, "planning", { expectedRevision: planned.revision })), null, "Versão um");
+  const stalePlanRefused = withPlans((plans) => [{ planVersion: 2 }, { definitionVersion: 2 }, { expectedRevision: planned.revision }]
+    .every((change) => refused(() => plans.decide(id, decision(first, change)), 409)));
+  const lateReviewRefused = withPlans((plans) => refused(() => plans.decide(id, decision(first)), 409), () => new Date(Date.parse(definition.limits.deadline) - 1_800_000));
+  const rejected = withPlans((plans) => plans.decide(id, decision(first, { decision: "rejected", reason: "Ensaio da rejeição" })));
+  const second = save(rejected.goal, 1, "Versão dois");
+  const approved = withPlans((plans) => plans.decide(id, decision(second)));
+  const approvalSurvivedRestart = approved.goal.status === "ready" && approved.approval?.planVersion === 2 && withPlans((plans) => isDeepStrictEqual(plans.view(id), approved));
+  const reopened = withPlans((plans) => plans.move(id, "planning", { expectedRevision: approved.goal.revision, reason: "Ensaio do replanejamento" }));
+  const approvalDropped = withPlans((plans) => plans.view(id).approval === null);
+  const third = save(reopened, 2, "Versão três");
+  const last = withPlans((plans) => plans.decide(id, decision(third)));
+  const planHistory = withPlans((plans) => ({ ...plans.history(id), titles: [1, 2, 3].map((version) => plans.get(id, version).plan.steps[0]!.title) }));
+
   return { baseline, checks: {
+    stalePlanRefused, lateReviewRefused, approvalSurvivedRestart,
+    replanningDroppedApproval: approvalDropped && third.approval === null && last.approval?.planVersion === 3,
+    approvalStartedNothing: last.goal.status === "ready" && last.goal.usage.attempts === 0 && last.goal.usage.tokens === 0,
+    planHistoryComplete: isDeepStrictEqual(planHistory.titles, ["Versão um", "Versão dois", "Versão três"]) && isDeepStrictEqual(planHistory.versions.map(({ version }) => version), [1, 2, 3])
+      && isDeepStrictEqual(planHistory.decisions.map((item) => [item.planVersion, item.decision]), [[1, "rejected"], [2, "approved"], [3, "approved"]]),
     validationWroteNothing, referencesRefused, staleRevisionRefused: staleRefused, goalSurvivedRestart: survived,
     policyOnlyRestricts: validation.autonomy.length === 1 && validation.autonomy.every(({ policy }) => policy.rules.create !== "allow" && policy.rules.edit !== "allow"),
     cancelledAndArchived: cancelled.status === "cancelled" && details.archived && isDeepStrictEqual(details.goal, archived) && visible.length === 0 && stored.length === 1,
