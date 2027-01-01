@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, powerMonitor, session, shell: system, Tray } = require("electron");
+const { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, net, Notification, powerMonitor, session, shell: system, Tray } = require("electron");
 const { spawn } = require("node:child_process");
 const { createServer } = require("node:http");
 const { readFileSync, readdirSync, mkdtempSync, writeFileSync } = require("node:fs");
@@ -12,6 +12,7 @@ const { createShell, loginArg, registerSettings, stateLabel } = require("./shell
 const { createLog, failureMessage, wholeLines } = require("./desktop-log.cjs");
 const { countsLabel, createNotices } = require("./notices.cjs");
 const { createSupervisor, describeResources, stateText } = require("./supervisor.cjs");
+const { createConditions } = require("./conditions.cjs");
 
 const runtime = join(process.resourcesPath, "runtime");
 const ui = "http://127.0.0.1:4173";
@@ -43,6 +44,8 @@ const supervisor = createSupervisor({ start: startBackend, onState: serverChange
   if (child?.connected) child.send("eleazar:resources", () => undefined); // the answer is kept for the diagnostics
   return Boolean(await readApi("host/status", 5000));
 } });
+const conditions = createConditions({ online: () => net.isOnline(),
+  send: message => { if (child?.connected) child.send(message, () => undefined); } });
 const notices = createNotices({
   enabled: () => !stopping && preferences.get().notifications,
   supported: () => smoke || Notification.isSupported(),
@@ -189,6 +192,7 @@ function shutdown(code = 0, destroyWindow = true) {
   ready = false;
   clearInterval(resourceLog);
   supervisor.stop();
+  conditions.stop();
   notices.stop();
   shell.stop();
   server?.close();
@@ -302,6 +306,7 @@ function startBackend() {
       clearTimeout(timer);
       started = true;
       ready = true;
+      conditions.serverReady();
       resolve();
     });
   });
@@ -373,8 +378,10 @@ async function openPanel() {
   supervisor.watch();
   notices.sync();
   // The computer is never kept awake. Unlocking also counts as a return, in case Windows does not report one.
-  powerMonitor.on("suspend", () => { log.write("app", "O computador foi suspenso."); supervisor.suspend(); notices.suspend(); });
-  for (const event of ["resume", "unlock-screen"]) powerMonitor.on(event, () => { supervisor.resume(); notices.resume(); });
+  // Hibernating is reported as a suspension. The server is told first: Windows gives only a moment.
+  powerMonitor.on("suspend", () => { conditions.suspend(); log.write("app", "O computador foi suspenso."); supervisor.suspend(); notices.suspend(); });
+  for (const event of ["resume", "unlock-screen"]) powerMonitor.on(event, () => { conditions.resume(); supervisor.resume(); notices.resume(); });
+  conditions.watch();
   resourceLog = setInterval(() => log.write("app", resources()), 3600000);
   if (smoke) {
     step = "verificar o aplicativo";

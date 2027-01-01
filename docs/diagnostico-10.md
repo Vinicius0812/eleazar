@@ -36,15 +36,15 @@ O Eleazar executa bem **um turno** ou **um plano aprovado de até seis subtarefa
 
 | Id | Prioridade | Risco | Evidência | Tratamento |
 | --- | --- | --- | --- | --- |
-| R1 | Alta | Depois de uma queda, comandos iniciados pelos agentes podem continuar escrevendo. O registro de processos fica só na memória | `process-tree.ts`: limites descritos em `terminateProcessTree` | Os ensaios não deixaram comandos, mas com agente simulado. Na 10.5, avaliar Job Object do Windows ou registro persistido com PID e horário de criação |
-| R2 | Alta | Uma queda transforma a fila inteira em falhas, inclusive o que nem começou. Uma meta longa pararia ali | `recoverInterruptedExecutions` trata `planned` e `running` da mesma forma | Na 10.5, distinguir "não enviado" de "interrompido" e retomar só o que comprovadamente não foi enviado |
-| R3 | Alta | Coordenação de texto, revisão e chat não ocupam as vagas do executor. O total de agentes pode passar do limite global | `coordination-service.ts`: `#turn` chama `respond` direto; só `runCoordinated` passa pelo executor | Uma etapa por vez na 10.3 e vagas únicas no host antes de qualquer paralelismo |
+| R1 | Alta | Depois de uma queda, comandos iniciados pelos agentes podem continuar escrevendo. O registro de processos fica só na memória | `process-tree.ts`: limites descritos em `terminateProcessTree` | Implementado na [10.5, lote B](metas.md#processos-e-vagas-105-lote-b) e validado com agente simulado: Job Object do Windows e registro com PID e horário de criação |
+| R2 | Alta | Uma queda transforma a fila inteira em falhas, inclusive o que nem começou. Uma meta longa pararia ali | `recoverInterruptedExecutions` trata `planned` e `running` da mesma forma | Implementado na [10.5, lote A](metas.md#checkpoints-e-recuperação-105-lote-a) e validado com agente simulado: o que não foi enviado volta para a fila, sem recomeçar sozinho |
+| R3 | Alta | Coordenação de texto, revisão e chat não ocupam as vagas do executor. O total de agentes pode passar do limite global | `coordination-service.ts`: `#turn` chama `respond` direto; só `runCoordinated` passa pelo executor | Uma etapa por vez na 10.3. Vagas únicas no host implementadas na [10.5, lote B](metas.md#processos-e-vagas-105-lote-b) e validadas com agente simulado |
 | R4 | Alta | Não há limite de consumo, tempo ou tentativas para um objetivo inteiro. Sem regra cadastrada ou fora do estágio `budget`, nada bloqueia | `budget-admission.ts`: retorno antecipado de `admit` | Limites obrigatórios no contrato (10.1), aplicados pelo executor (10.3) |
 | R5 | Alta | Concluir significa que o agente encerrou o turno, não que o objetivo foi atingido | `acp-client.ts`: `end_turn` vira `success`; `testEvidence` lê o texto da resposta | Critérios definidos na 10.1 e na 10.2, verificados pelo host na 10.3 e na entrega (10.7) |
 | R6 | Média | Uma tarefa na mesma pasta de outra ativa é recusada, e não enfileirada, quando a fila está vazia. Ela fica parada até nova ação | `task-executor.ts`: `mustWait` só consulta a pasta se `queue.size` for maior que zero; `claimDispatch` devolve nulo | Tratar a recusa no ciclo da meta ou enfileirar, como já ocorre com `unattended` |
 | R7 | Média | A inatividade não conta enquanto uma ferramenta roda. Um comando preso só para no limite total, de 60 minutos por padrão | `acp-client.ts`: `watchdog` e `runningTools` | Limite por ferramenta ou por etapa |
 | R8 | Média | Turnos de coordenação têm 120 s, pouco para análises longas | `coordination-service.ts`: `turnTimeoutMs ?? 120_000` | Limite por etapa, dentro do limite da meta |
-| R9 | Média | Suspensão do computador interrompe o trabalho, e horários perdidos não são recuperados | `main.cjs`: o computador nunca é mantido acordado; `automations.ts`: `lateToleranceMs` | Estado "pausada por suspensão" e retomada explícita |
+| R9 | Média | Suspensão do computador interrompe o trabalho, e horários perdidos não são recuperados | `main.cjs`: o computador nunca é mantido acordado; `automations.ts`: `lateToleranceMs` | Implementado para metas na [10.5, lote C](metas.md#suspensão-relógio-rede-e-cota-105-lote-c), só com testes simulados até aqui: pausa com motivo e retomada explícita |
 | R10 | Média | Vazamento de memória não é detectado, e um servidor travado não é reiniciado | `main.cjs`: registro horário; `supervisor.cjs`: estado `slow` | Sem crescimento relevante em 120 minutos. Repetir na 10.8 com metas reais; mostrar servidor travado na 10.6 |
 | R11 | Média | Os provedores não oferecem as mesmas garantias. Edição em Área e autonomia existem só no Claude Code | `built-in-providers.ts`: `areaExecution`, `supportsAutonomy` | Escrita contínua só no Claude Code no início |
 | R12 | Baixa | O histórico cresce sem retenção, e a tela lê o conjunto inteiro | `routes/executions.ts`: `snapshot` | Leitura limitada no painel (10.6) e medição com histórico maior (10.8) |
@@ -107,7 +107,7 @@ O Eleazar executa bem **um turno** ou **um plano aprovado de até seis subtarefa
 
 Os 150 MB são um teto inicial. O primeiro ensaio longo ficou bem abaixo; a 10.8 deve rever o valor com metas reais.
 
-`commandsLeftAfterCrash` não reprova o ensaio. Um valor maior que zero confirma o R1; zero com o agente simulado não o descarta.
+Desde a 10.5, um agente ou comando que continue aberto 30 segundos depois da queda reprova o ensaio (`orphan_process`). `commandsLeftAfterCrash` mostra só a primeira leitura depois do reinício. Zero com o agente simulado não prova o mesmo para as CLIs reais.
 
 ## 7. Roteiro de validação
 
@@ -137,6 +137,18 @@ Usa o host real, um agente ACP simulado e cinco projetos sintéticos. Confere:
 - rodadas paralelas e encerramento ordenado;
 - integridade do SQLite e do consumo contra o diário do agente.
 
+Desde a 10.5, também exercita metas pelo motor real, com um Claude simulado e um repositório Git sintético. Exige o Git no `PATH` e uma rede conectada, porque o host não envia etapas sem ela:
+
+| Risco | Verificação |
+| --- | --- |
+| R1 | Nenhum agente ou comando aberto depois de duas quedas e do encerramento |
+| R2 | A fila volta sem reenvio. Uma queda com arquivo já escrito só continua com outro plano e o aceite da mudança (`goal-crash-write`). A aprovação pendente é encerrada (`goal-crash-approval`) |
+| R3 | Com as vagas ocupadas, a etapa espera e, se pausada, fica como não enviada (`goal-waits-for-slot`) |
+| R4 | O teto de tokens da meta barra a etapa seguinte (`goal-limits`) |
+| R5 | A resposta do agente não conclui a etapa sem o arquivo esperado (`goal-verification`) |
+
+`goal-write`, `goal-approval` e `goal-cancel` cobrem a escrita, a decisão do operador e o cancelamento. O Claude simulado entra por `scripts/goal-lab-preload.mjs`, carregado só nos servidores do ensaio.
+
 ### Ensaio prolongado no Electron, sem modelos
 
 Feche o Eleazar antes: as portas 4173 e 4317 são fixas. Se estiverem ocupadas, o ensaio para sem tocar em quem as usa. A janela fica visível e não deve ser usada nem fechada.
@@ -146,6 +158,8 @@ Feche o Eleazar antes: as portas 4173 e 4317 são fixas. Se estiverem ocupadas, 
 npm run validate:endurance -- --json
 # Duas horas, com três quedas nos primeiros 40 minutos
 npm run validate:endurance -- --minutes 120 --crashes 3 --json
+# O mesmo, também com metas do motor real e o Claude simulado
+npm run validate:endurance -- --minutes 120 --crashes 3 --goals --json
 ```
 
 | Opção | Padrão | Faixa |
@@ -155,6 +169,7 @@ npm run validate:endurance -- --minutes 120 --crashes 3 --json
 | `--sample-seconds` | 30 | 10 a 300 |
 | `--task-seconds` | 20 | 5 a 600 |
 | `--max-growth-mb` | 150 | 10 a 2000 |
+| `--goals` | Desligada | Uma meta curta a cada três ciclos e uma interrompida em cada queda |
 
 O ensaio executa o `main.cjs`, o supervisor, o servidor e a interface reais, com pasta de dados própria. As quedas ficam no primeiro terço, e a memória é avaliada no restante. Com menos de 60 minutos, o crescimento é só informativo.
 
@@ -188,7 +203,9 @@ Sem `--model`, só um modelo reconhecido como econômico é usado, da lista `eco
 - O smoke usa o adaptador ACP, a política e o registro de consumo do Eleazar, mas não a fila do host. Para o caminho completo com o Codex, use `scripts/smoke-automations.ts`.
 - O smoke não lê a cota da conta antes do envio nem compara com a fatura do provedor.
 - Cada CLI usa a própria sessão e pode renovar credenciais ou gravar histórico no perfil dela. O Eleazar não lê nem copia esses arquivos.
-- Os projetos sintéticos não são repositórios Git. Worktrees e publicação seguem cobertas por `tests/task-worktrees.test.ts` e `tests/project-git.test.ts`.
+- As metas dos ensaios usam o adaptador real do Claude com uma ponte simulada. Isso antecipa parte da 10.8, sem substituir o piloto com a CLI real.
+- Uma queda enquanto a etapa espera vaga e a retomada após a cota ficam só nos testes automatizados.
+- Os projetos das tarefas sintéticas não são repositórios Git. Worktrees de tarefas e publicação seguem cobertas por `tests/task-worktrees.test.ts` e `tests/project-git.test.ts`.
 - Coordenação e automações ficam fora do ensaio longo. Elas têm testes simulados próprios.
 - A lista de processos do Windows é lida sem linhas de comando. Nada é encerrado por PID descoberto nela.
 
@@ -231,4 +248,5 @@ Nos três, a resposta foi a esperada, o consumo ficou em `matches` com um regist
 
 - **Go para a 10.1:** os critérios de entrada foram atendidos.
 - **No-go para execução contínua sem acompanhamento:** o ensaio longo e os smokes passaram, mas R1 a R5 seguem em aberto. Reavaliar ao concluir a 10.5.
+- **Depois da 10.5:** a [validação](roadmap.md#entrada-105-checkpoints-e-recuperação-concluída-com-a-validação-confirmada-pelo-mantenedor) passou, mas o no-go continua. A liberação depende do piloto da 10.8 e de uma aprovação humana própria.
 - **Limites da evidência:** os ensaios longos usam agente simulado. Não provam o comportamento das CLIs reais em quedas ou sessões longas, nem cobrem o aplicativo instalado, suspensão ou escrita contínua.

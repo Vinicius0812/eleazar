@@ -182,6 +182,11 @@ export async function smokeGoalWrite({ registration, endProcesses, signal, timeo
 
     const after = connect();
     checks.survivedRestart = after.execution.executor.recoverInterrupted() === 0 && after.goals.get(id).status === "completed" && actions().length === audited.length;
+    const checkpoints = after.db.goalRuns.listGoalCheckpoints(id);
+    checks.checkpointsSurvivedRestart = checkpoints.filter(({ moment }) => moment === "step_dispatching").length === 1
+      && checkpoints.find(({ moment }) => moment === "step_answered")?.send === "confirmed" && checkpoints.at(-1)?.status === "completed"
+      && checkpoints.at(-1)?.next === null && checkpoints.at(-1)?.approvals.pending === 0;
+    checks.nothingToReconcile = after.execution.controls.view(id).changes.length === 0;
     checks.nothingElseCreated = after.service.listTasks().length === 0 && after.db.consumption.list().length === 1 && report.promptsSent === 1;
   } catch (error) {
     report.reason = error instanceof Stop ? error.reason : signal.aborted ? "interrupted" : "execution_failed";

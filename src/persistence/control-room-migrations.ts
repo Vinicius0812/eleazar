@@ -284,8 +284,36 @@ export const goalActionTables: Migration = {
   }
 };
 
+/**
+ * What a restart needs to go on without guessing: the state around each critical operation, how far each send got and the
+ * state of the worktrees around it. Additive and append-only. Attempts from before it have no phase, so they stay uncertain.
+ */
+export const goalCheckpointTables: Migration = {
+  version: 15,
+  up: (db) => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS goal_checkpoints (goal_id TEXT NOT NULL REFERENCES goals(id), sequence INTEGER NOT NULL CHECK (sequence >= 1),
+        run_id TEXT NOT NULL REFERENCES goal_runs(id), attempt_id TEXT REFERENCES goal_step_attempts(id), step_id TEXT, moment TEXT NOT NULL,
+        phase TEXT NOT NULL CHECK (phase IN ('before', 'after')), send TEXT CHECK (send IN ('not_started', 'dispatching', 'confirmed', 'uncertain')),
+        state_json TEXT NOT NULL, reason TEXT, at TEXT NOT NULL, PRIMARY KEY (goal_id, sequence));
+      CREATE TABLE IF NOT EXISTS goal_send_phases (attempt_id TEXT NOT NULL REFERENCES goal_step_attempts(id),
+        phase TEXT NOT NULL CHECK (phase IN ('reserved', 'dispatching', 'confirmed')), at TEXT NOT NULL, PRIMARY KEY (attempt_id, phase));
+      CREATE TABLE IF NOT EXISTS goal_worktree_states (goal_id TEXT NOT NULL, directory_id TEXT NOT NULL, sequence INTEGER NOT NULL CHECK (sequence >= 1),
+        run_id TEXT NOT NULL REFERENCES goal_runs(id), attempt_id TEXT REFERENCES goal_step_attempts(id),
+        kind TEXT NOT NULL CHECK (kind IN ('before_send', 'after_send', 'changed', 'accepted')), digest TEXT NOT NULL, at TEXT NOT NULL,
+        PRIMARY KEY (goal_id, directory_id, sequence), FOREIGN KEY (goal_id, directory_id) REFERENCES goal_worktrees(goal_id, directory_id));
+      CREATE TRIGGER IF NOT EXISTS goal_checkpoints_no_update BEFORE UPDATE ON goal_checkpoints BEGIN SELECT RAISE(ABORT, 'goal_checkpoints is append-only'); END;
+      CREATE TRIGGER IF NOT EXISTS goal_checkpoints_no_delete BEFORE DELETE ON goal_checkpoints BEGIN SELECT RAISE(ABORT, 'goal_checkpoints is append-only'); END;
+      CREATE TRIGGER IF NOT EXISTS goal_send_phases_no_update BEFORE UPDATE ON goal_send_phases BEGIN SELECT RAISE(ABORT, 'goal_send_phases is append-only'); END;
+      CREATE TRIGGER IF NOT EXISTS goal_send_phases_no_delete BEFORE DELETE ON goal_send_phases BEGIN SELECT RAISE(ABORT, 'goal_send_phases is append-only'); END;
+      CREATE TRIGGER IF NOT EXISTS goal_worktree_states_no_update BEFORE UPDATE ON goal_worktree_states BEGIN SELECT RAISE(ABORT, 'goal_worktree_states is append-only'); END;
+      CREATE TRIGGER IF NOT EXISTS goal_worktree_states_no_delete BEFORE DELETE ON goal_worktree_states BEGIN SELECT RAISE(ABORT, 'goal_worktree_states is append-only'); END;
+    `);
+  }
+};
+
 /** Version of the schema this release writes. */
-export const currentSchemaVersion = 14;
+export const currentSchemaVersion = 15;
 /**
  * First version with the consumption registry as it is today. The terminal, which never migrates, keeps recording and
  * applying budgets from here on. Raise it only when a step changes what `SqliteConsumptionStore` reads or writes.

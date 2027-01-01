@@ -10,10 +10,11 @@ import { budgetName } from "../../../../src/core/consumption-budget.js";
 import type { Conversation, ControlRoomClient, ControlRoomSnapshot, ProviderStatus } from "../services/contracts.js";
 import type { InboxItem } from "../services/inbox.js";
 
-export function HomePage({ client, snapshot, inbox, providers, providersLoading, providersError, newChat }: {
+export function HomePage({ client, snapshot, inbox, goalsWaiting = 0, providers, providersLoading, providersError, newChat }: {
   client: ControlRoomClient;
   snapshot: ControlRoomSnapshot;
   inbox: InboxItem[];
+  goalsWaiting?: number;
   providers: ProviderStatus[];
   providersLoading: boolean;
   providersError: string;
@@ -39,7 +40,7 @@ export function HomePage({ client, snapshot, inbox, providers, providersLoading,
   const running = tasks.filter((task) => task.status === "running" || task.status === "planning").length;
   const metrics = [
     { label: "Em execução", value: running, icon: Activity, href: "#/tasks", tone: "accent" },
-    { label: "Aguardando você", value: inbox.length, icon: Inbox, href: "#/inbox", tone: "warning" },
+    { label: "Aguardando você", value: inbox.length + goalsWaiting, icon: Inbox, href: "#/inbox", tone: "warning" },
     { label: "Tarefas concluídas hoje", value: completed, icon: CheckCircle2, href: "#/tasks", tone: "success" },
     { label: "Provedores prontos", value: providers.length ? `${providers.filter((provider) => providerState(provider).tone === "completed").length}/${providers.length}` : "—", icon: PlugZap, href: "#/providers", tone: "neutral" },
   ];

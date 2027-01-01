@@ -1,5 +1,6 @@
-import { AlertTriangle, ArrowRight, Check, GitPullRequest, Send, ShieldCheck, ShieldQuestion, X } from "lucide-react";
+import { AlertTriangle, ArrowRight, Check, GitPullRequest, Send, ShieldCheck, ShieldQuestion, Target, X } from "lucide-react";
 
+import type { GoalAttention } from "../../../../src/core/goal-delivery-types.js";
 import { relativeTime } from "../services/board.js";
 import type { InboxItem, InboxReason } from "../services/inbox.js";
 import { PermissionCard } from "./ExecutionSession.js";
@@ -13,12 +14,18 @@ const reasonCopy: Record<InboxReason, { label: string; icon: typeof Send }> = {
   pull_request: { label: "Pull request", icon: GitPullRequest },
 };
 
+const goalReason: Record<GoalAttention["reason"], string> = {
+  plan: "Plano de meta", approval: "Permissão da meta", decision: "Critérios da meta", stopped: "Meta parada", delivery: "Entrega da meta"
+};
+
 /**
  * One list of every decision waiting on the operator. Agent permissions and the folders of a
  * task can be decided right here; the rest links to where the decision is taken.
  */
-export function NeedsYouInbox({ items, projectName, limit, permissions = [], busy = false, onPermission, onScope }: {
+export function NeedsYouInbox({ items, goals = [], projectName, limit, permissions = [], busy = false, onPermission, onScope }: {
   items: InboxItem[];
+  /** Goals are always decided on their own page, where the content is. */
+  goals?: readonly GoalAttention[];
   projectName(projectId: string): string;
   /** Shows only the first items, as on the overview. */
   limit?: number;
@@ -30,7 +37,8 @@ export function NeedsYouInbox({ items, projectName, limit, permissions = [], bus
   onScope?(taskId: string, decision: "approve" | "reject"): void;
 }) {
   const visible = limit === undefined ? items : items.slice(0, limit);
-  if (!items.length) {
+  const visibleGoals = limit === undefined ? goals : goals.slice(0, Math.max(0, limit - visible.length));
+  if (!items.length && !goals.length) {
     return (
       <div className="empty success-empty">
         <Check size={24} aria-hidden="true" />
@@ -70,6 +78,14 @@ export function NeedsYouInbox({ items, projectName, limit, permissions = [], bus
           </li>
         );
       })}
+      {visibleGoals.map(({ goalId, projectId, title, reason, fact, at }) => (
+        <li key={`goal-${goalId}`} className="inbox-item">
+          <span className="inbox-reason"><Target size={14} aria-hidden="true" /> {goalReason[reason]}</span>
+          <span className="inbox-copy"><strong>{title}</strong><small>{projectName(projectId)} · {fact}</small></span>
+          <time dateTime={at} title={new Date(at).toLocaleString("pt-BR")}>{relativeTime(at)}</time>
+          <a className="text-button" href={`#/goals/${encodeURIComponent(goalId)}`} aria-label={`Abrir meta: ${title}`}>Abrir meta <ArrowRight size={14} aria-hidden="true" /></a>
+        </li>
+      ))}
     </ul>
   );
 }

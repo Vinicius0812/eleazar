@@ -775,7 +775,7 @@ Passo 6 do [plano de migração](contrato-consumo.md#plano-de-migração-sem-per
 - O benchmark de orçamentos confirmou paridade nos dois volumes. Em cinco iterações com 100 mil chamadas, as medianas foram 745,821 ms sem cache, 323,09 ms na primeira leitura e 0,547 ms com reuso.
 - O [roteiro operacional](contrato-consumo.md#validação-operacional-sintética) descreve os comandos, a comparação de desempenho e os limites dos resultados.
 
-## Etapa 10. Execução contínua de metas (10.0 a 10.4 concluídas)
+## Etapa 10. Execução contínua de metas (10.0 a 10.5 concluídas)
 
 ### Entrada 10.0. Diagnóstico técnico e validação operacional (concluída)
 
@@ -838,13 +838,80 @@ Passo 6 do [plano de migração](contrato-consumo.md#plano-de-migração-sem-per
 - **Não validado:** edição de arquivo existente em envio real, corte do turno com o CLI real (só simulado), decisão de uma pessoa durante uma execução real, API com o host aberto e CLI real, aplicativo instalado e primeira abertura do banco original com este código.
 - **Próximos passos:** fazer o [backup](INSTALACAO.md#backup-antes-de-atualizar) antes de abrir o banco original, que migrará sem caminho de volta, e seguir para a 10.5.
 
-### Próximas entradas (não iniciadas)
+### Entrada 10.5. Checkpoints e recuperação (concluída, com a validação confirmada pelo mantenedor)
 
-| Entrada | Foco | Condição principal |
-| --- | --- | --- |
-| 10.5 | Checkpoints e recuperação | Tratar processos remanescentes e fila interrompida |
-| 10.6 | Painel | Progresso, pausas e decisões pendentes |
-| 10.7 | Consolidação e entrega | Publicação e merge com aprovação |
-| 10.8 | Validação longa | Ensaio com metas e piloto real limitado |
+- **Lote A:** [checkpoints, estado do envio, mudanças externas e fila](metas.md#checkpoints-e-recuperação-105-lote-a), com a migração 15, sem caminho de volta. Trata o risco R2.
+- **Lote B:** [processos e vagas](metas.md#processos-e-vagas-105-lote-b), sem migração. Trata os riscos R1 e R3.
+- **Lote C:** [suspensão, relógio, rede e cota](metas.md#suspensão-relógio-rede-e-cota-105-lote-c), sem migração. Trata o risco R9 nas metas. A retomada após a cota ainda não tem um provedor embutido que atenda às exigências.
+- **Lote D:** [validação operacional](diagnostico-10.md#7-roteiro-de-validação) ampliada. `validate:recovery` cobre os riscos R1 a R5 com metas do motor real e um Claude simulado, `validate:endurance` ganhou `--goals`, e `validate:goals` e os smokes conferem as regras novas.
+- **Validação automatizada,** informada pelo mantenedor: `npm run check:all` aprovou 1.267 testes do núcleo, 401 da interface e os builds.
+- **Recuperação,** informada pelo mantenedor: `validate:recovery` aprovou as 15 verificações.
+- **Ensaio de 120 minutos com `--goals`,** informado pelo mantenedor: no Electron local, com agente simulado, 3 de 3 quedas recuperadas e nenhum comando órfão. A memória cresceu 4 MB no aplicativo e 11 MB no servidor.
+- **Ensaio em cópia do banco real,** informado pelo mantenedor: `validate:goals` aprovou as 44 verificações, da versão 6 para a 15 do esquema.
+- **Smokes reais via ACP,** informados pelo mantenedor: só com o Claude Haiku, a leitura usou 9.293 tokens e a escrita, 11.805. Os dois passaram.
+- **Não validado:** suspensão, hibernação e queda de rede reais, queda com o CLI real, aplicativo instalado e primeira abertura do banco original com este código.
+- **Sem acompanhamento:** continua bloqueado até uma aprovação humana própria, mesmo com tudo aprovado.
+
+### Entrada 10.6. Painel de metas (implementada, validada na 10.8)
+
+- **Entrega:** [painel](metas.md#painel-106) no menu Metas, com cadastro, planos, execução supervisionada, decisões, evidências e registros, sobre um cliente tipado da API existente.
+- **Sem mudança:** núcleo, rotas, banco e permissões. Não há migração, e a execução sem acompanhamento continua desligada.
+- **Testes:** simulados, da interface e do cliente HTTP.
+- **Limites:** a caixa geral e as notificações vieram na 10.7, e a escolha de memórias, na 10.8.1.
+
+### Entrada 10.7. Consolidação e entrega (implementada, validada na 10.8)
+
+- **Entrega:** [relatório, commit e push com aprovação](metas.md#entrega-107), texto de PR, acesso pela Central Git, caixa geral e notificações. Sem migração.
+- **Manual:** abertura de PR, merge e remoção de worktrees.
+
+### Entrada 10.8. Validação prolongada e piloto limitado (em andamento)
+
+- **Ensaio de 120 minutos com `--goals`,** informado pelo mantenedor, no motor da 10.5: 118 metas exercitadas, 3 quedas recuperadas em 2.157, 5.848 e 1.903 ms, nenhum processo órfão e crescimento de 4 MB no aplicativo e 11 MB no servidor.
+- **Ensaio adicional de 55 minutos na versão integrada,** informado pelo mantenedor: no Electron local, com agente simulado, 53 metas exercitadas, 3 de 3 quedas recuperadas em 2.171, 5.835 e 15.820 ms e nenhum comando órfão. O resultado de memória é inconclusivo pela duração. Não substitui o ensaio de 120 minutos.
+- **`check:all`,** informado pelo mantenedor: 1.284 testes do núcleo e 427 da interface aprovados, antes do ajuste de contraste.
+- **Validação visual,** informada pelo mantenedor: [`validate:goals-ui`](metas.md#validação-visual-108) aprovou 616 de 616 verificações depois do ajuste de contraste, no roteiro anterior à 10.8.1.
+- **Piloto real supervisionado,** informado pelo mantenedor: [`pilot:goal`](metas.md#piloto-real-supervisionado-108) aprovou 29 verificações com o Claude Haiku, em 2 prompts, 22.389 tokens e 11.840 ms. Criou um arquivo na worktree, com uma única aprovação, dada pelo roteiro, e fez a leitura dependente. Diff, entrega e checkpoints conferidos; pasta principal intacta.
+- **Correção:** fechar a aprovação de commit ou push devolve o foco ao botão que a abriu.
+- **Pendente:** usar um leitor de tela real; testar suspensão e rede reais; decidir uma meta com o CLI real pelo painel.
+- **Sem acompanhamento:** continua bloqueado. Nada nesta entrada o libera.
+
+#### Rodada 10.8.1. Lacunas do painel (implementada e validada)
+
+- **Memórias por etapa:** [escolha explícita](metas.md#painel-106) ao iniciar, retomar ou repetir, com a API existente. Sem migração nem rota nova.
+- **Validação ampliada:** `validate:goals-ui` passa a criar, editar, planejar e decidir pelo painel, no host sintético, e a ler um histórico maior. O total de verificações muda.
+- **Correções:** o foco vai ao título quando o controle usado some; o fim dos registros recebe o foco de "Carregar mais"; o editor do plano aponta a etapa sem critério.
+- **Validação,** informada pelo mantenedor: 1.384 de 1.384 verificações visuais aprovadas no Edge e no Electron, e 129 testes focados.
 
 Os riscos e pré-requisitos de cada entrada estão na [sequência da Etapa 10](diagnostico-10.md#5-sequência-de-101-a-108).
+
+## Etapa 11. Biblioteca de skills e agentes
+
+### Entrada 11.0. Impacto e uso das skills (implementada e validada)
+
+- **Diagnóstico:** os vínculos já existiam em `agent_profiles` e nas tarefas, mas a tela de skills não os mostrava. Cancelar a exclusão fechava o editor e perdia o rascunho, e falhas ao salvar ou excluir não apareciam.
+- **Entrega:** [impacto por skill, links para os agentes, filtro por uso e avisos](control-room.md#skills-e-agentes) antes de editar, excluir ou substituir na importação. As falhas do catálogo agora aparecem na tela.
+- **Sem mudança:** núcleo, API, banco e permissões. Não há migração nem chamada externa.
+- **Validação,** informada pelo mantenedor: 168 verificações visuais de `validate:catalog-ui` e 105 testes selecionados da interface aprovados.
+- **Limites:** só conta tarefas em aberto que escolheram a skill diretamente. A falta de aviso no editor de agentes foi resolvida na 11.1.
+
+### Entrada 11.1. Revisão da importação do catálogo (implementada e validada)
+
+- **Entrega:** [comparação por linha, decisão por conflito e resumo dos efeitos](control-room.md#skills-e-agentes) para skills e agentes. A escolha geral continua disponível.
+- **Vínculos:** o agente importado segue a skill dos arquivos, inclusive quando ela entra como cópia. Antes, ficava ligado à skill atual.
+- **Segurança:** prévia obsoleta recusada, gravação em uma única transação e segredos aparentes omitidos da comparação. Nada é executado.
+- **Rascunhos:** skills e agentes pedem confirmação antes de qualquer saída que perca o texto.
+- **Mudanças de comportamento:** cópias idênticas nos arquivos são lidas uma vez; itens acima do limite ou com provedor inválido são ignorados com aviso; dois itens não podem substituir o mesmo.
+- **Sem mudança:** esquema do banco, permissões e formato antigo da API.
+- **Testes:** núcleo, API e interface, simulados, e `validate:catalog-ui` ampliado.
+- **Validação,** informada pelo mantenedor: `npm run check:all` aprovou 1.291 testes do núcleo e 440 da interface, e `validate:catalog-ui` aprovou 232 verificações visuais.
+- **Limites:** comparações longas são resumidas, e a detecção de segredos é heurística. Clientes antigos não enviam a revisão e não têm a recusa de prévia obsoleta.
+
+### Entrada 11.2. Desfazer a última importação (implementada e validada)
+
+- **Entrega:** [prévia e confirmação para desfazer a última importação](control-room.md#skills-e-agentes) em Skills e Agentes. Os substituídos voltam com ID, vínculos e datas originais, e os adicionados saem, em uma única transação.
+- **Bloqueios:** qualquer mudança posterior no catálogo, tarefa nova ou em andamento que use itens afetados e citação nova no chat. Nada é mesclado nem apagado à força.
+- **Limites:** uma reversão por host, só em memória, por 30 minutos. Reiniciar o host a descarta. Importações pelo comando `eleazar skills import` não podem ser desfeitas.
+- **Sem mudança:** esquema do banco, permissões e formato da API de importação.
+- **Testes:** núcleo, API e interface, simulados ou em banco temporário.
+- **Validação,** informada pelo mantenedor: `npm run check:all` aprovou 1.293 testes do núcleo, 442 da interface e os builds. No Edge e no Electron, `validate:catalog-ui` aprovou 232 de 232 verificações do catálogo, e o painel de metas, no roteiro da 10.8.1, 1.384 de 1.384.
+- **Não validado:** o diálogo de desfazer no roteiro visual; ele é coberto apenas pelos testes de componentes.

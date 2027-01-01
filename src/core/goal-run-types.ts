@@ -1,9 +1,9 @@
 import type { ProviderName } from "./contracts.js";
 import type { GoalApproval, GoalApprovalClose, GoalApprovalRequest } from "./goal-approval-types.js";
-import type { GoalWorktreeView } from "./goal-isolation-types.js";
+import type { GoalWorktreeChange, GoalWorktreeView } from "./goal-isolation-types.js";
 import type { GoalNightView } from "./goal-night.js";
 import type { GoalPlanRecord, GoalStep } from "./goal-plan-types.js";
-import type { Goal, GoalCriterion, GoalCriterionCheck } from "./goal-types.js";
+import type { Goal, GoalCriterion, GoalCriterionCheck, GoalStatus, GoalUsage } from "./goal-types.js";
 
 /** Contracts of the supervised execution of a goal. One step at a time; writes only in its worktree. No Node imports here. */
 
@@ -112,6 +112,49 @@ export type GoalNextAction =
   /** Never sent again: the result is uncertain or the ceilings are over. */
   | { action: "replan"; stepId: string; attemptId: string; reason: string };
 
+/** How far a send got, in order. "reserved": the host promised to write "dispatching" before handing over the prompt. */
+export type GoalSendPhase = "reserved" | "dispatching" | "confirmed";
+/**
+ * "not_started": proven. "dispatching": being handed over right now. "confirmed": the agent worked on it, even if the
+ * result was lost. "uncertain": nobody can tell. Only the first one may be sent again without another plan or confirmation.
+ */
+export type GoalSendState = "not_started" | "dispatching" | "confirmed" | "uncertain";
+
+/** The goal around one critical operation, written in the same transaction. Facts of the host only: no text of an agent and no path. */
+export interface GoalCheckpoint {
+  goalId: string;
+  /** From 1, by goal. */
+  sequence: number;
+  runId: string;
+  attemptId: string | null;
+  stepId: string | null;
+  moment: GoalRunEvent["type"] | "step_dispatching" | "step_confirmed";
+  /** "before": the operation was only announced, and a crash right after it leaves it undone or unknown. */
+  phase: "before" | "after";
+  /** Of the attempt. Null when the operation is not about one. */
+  send: GoalSendState | null;
+  /** What happened. Null when the moment says it all. */
+  reason: string | null;
+  at: string;
+  status: GoalStatus;
+  revision: number;
+  /** Approved versions in force in the run. */
+  planVersion: number;
+  definitionVersion: number;
+  /** Of the step and plan version, from 1. */
+  attempt: number | null;
+  progress: { completed: number; total: number };
+  usage: GoalUsage;
+  /** What is left of the goal. A send without a known consumption counts as its whole ceiling. */
+  limits: { deadline: string; tokens: number; attempts: number; stepsWithoutProgress: number };
+  approvals: { pending: number; decided: number };
+  /** `digest`: last recorded state of the checkout. Null before the first send. */
+  worktrees: Array<{ directoryId: string; branch: string; digest: string | null }>;
+  /** What a restart at this point would offer. Null when the goal ended. */
+  next: GoalNextAction | null;
+  nextReason: string;
+}
+
 export interface GoalPendingDecision {
   attemptId: string | null;
   stepId: string | null;
@@ -145,6 +188,10 @@ export interface GoalRunView {
   reviews: GoalReview[];
   /** Where the work of the goal is. Empty while it never wrote. */
   worktrees: GoalWorktreeView[];
+  /** Latest one. Null for goals that only ran before the checkpoints. */
+  checkpoint: GoalCheckpoint | null;
+  /** Changes made outside of the goal. While there is any, resuming needs their digests. */
+  changes: GoalWorktreeChange[];
   /** Actions of the agent waiting for the operator. Their content is only in the list of approvals. */
   approvals: GoalApproval[];
   /** Window and final summary of the latest run. Null in other profiles, or after the definition changed. */
@@ -166,6 +213,8 @@ export interface GoalStepBegin {
   model: string | null;
   expectedRevision: number;
   now: Date;
+  /** Whoever sends calls `markGoalDispatch` first. Absent: after a crash the send is always uncertain. */
+  tracked?: true;
 }
 export type GoalStepAnswer =
   | { sent: false; failure: string }
@@ -191,6 +240,11 @@ export interface GoalRunStore {
   startGoalRun(request: GoalRunStart, check: GoalRunCheck): { run: GoalRun; created: boolean };
   /** Checks version, dependencies and limits again, then reserves and records the attempt. Only after it may anything be sent. */
   beginGoalStep(request: GoalStepBegin, check: GoalRunCheck): GoalStepAttempt;
+  /** "dispatching" right before the prompt: when it throws, nothing may be sent. "confirmed" at the first sign of work. Repeating writes nothing. */
+  markGoalDispatch(attemptId: string, phase: "dispatching" | "confirmed", now: Date): void;
+  /** Oldest first, after the given sequence. */
+  listGoalCheckpoints(goalId: string, after?: number, limit?: number): GoalCheckpoint[];
+  latestGoalCheckpoint(goalId: string): GoalCheckpoint | null;
   answerGoalStep(attemptId: string, answer: GoalStepAnswer, now: Date): GoalStepAttempt;
   /** The rules of the core decide the state from the observations. It stays "verifying" while something was not observed. */
   verifyGoalStep(attemptId: string, checks: GoalStepChecks, now: Date): GoalStepAttempt;
@@ -207,7 +261,7 @@ export interface GoalRunStore {
    * "expired" or "cancelled". `closed` false: it already had an outcome, and nothing was written.
    */
   closeGoalApproval(id: string, close: GoalApprovalClose, now: Date): { approval: GoalApproval; closed: boolean };
-  /** Whatever was being sent becomes interrupted. A goal that already left the execution keeps its state. */
+  /** Whatever was being sent becomes interrupted, unless it is proven that it never left the host. A goal that already left the execution keeps its state. */
   endGoalRun(runId: string, end: GoalRunEnd, now: Date): GoalRun;
   /** Once at startup, with the host lock held. Pauses what a restart cut and sends nothing. Returns how many runs. */
   recoverGoalRuns(now: Date): number;
@@ -221,6 +275,10 @@ export interface GoalStepTurn extends GoalStepScope {
   timeoutMs: number;
   /** Throws when the goal left the execution or lost its approval. Call it right before sending and before each read. */
   assertCurrent(): void;
+  /** Also refuses what only prevents a new send, such as a lost connection. Call it before sending and after any wait. */
+  assertSendable?: () => void;
+  /** Persists how far the send got. Always given by the executor. */
+  markDispatch?: (phase: "dispatching" | "confirmed") => void;
 }
 export type GoalDispatchResult =
   | Extract<GoalStepAnswer, { sent: false }>
@@ -228,6 +286,8 @@ export type GoalDispatchResult =
 
 /** Lot B. Failures are written by the host: the message of a provider may have paths and account details. */
 export interface GoalStepDispatcher {
+  /** It always calls `markDispatch` before handing over the prompt. Absent: a cut send is never taken as not sent. */
+  readonly marksDispatch?: true;
   /** Chooses and checks the agent. Sends nothing to a model. */
   prepare(scope: GoalStepScope): Promise<{ provider: ProviderName; model: string | null }>;
   /** Called at most once for each attempt. Must end when `signal` aborts, still reporting what was used. */

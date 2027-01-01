@@ -181,7 +181,10 @@ describe("Claude ACP stdio", () => {
     const exited = await client().run({ cwd: process.cwd(), prompt: "EXIT" });
     expect(exited.status).toBe("error");
     expect(exited).not.toHaveProperty("notStarted");
-    expect(await client().run({ cwd: process.cwd(), prompt: "Edit", model: "invented", signal: AbortSignal.abort() })).not.toHaveProperty("notStarted");
+    // An interruption is told apart from a refusal, with the same proof.
+    const interrupted = await client().run({ cwd: process.cwd(), prompt: "Edit", model: "invented", signal: AbortSignal.abort() });
+    expect(interrupted).not.toHaveProperty("notStarted");
+    expect(interrupted).toHaveProperty("unprompted", true);
   });
   it("fails closed for an edit outside authorized roots", async () => {
     const onPermission = vi.fn(async () => "allow");

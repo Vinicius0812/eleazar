@@ -99,7 +99,7 @@ export function createGroupAcp(preferences: (id: "claude") => Preference = () =>
         { id: "antigravity", label: "Antigravity", available: false, reason: groupUnavailable.antigravity }
       ];
     },
-    async respond({ provider, model, signal, text, task, onText, onUsage }) {
+    async respond({ provider, model, signal, text, task, onText, onUsage, onSlotWait }) {
       signal.throwIfAborted();
       if (provider !== "claude" || model === "default" || !modelId.test(model)) throw new Error("Participante ou modelo indisponível no grupo ACP.");
       try {
@@ -118,6 +118,7 @@ export function createGroupAcp(preferences: (id: "claude") => Preference = () =>
             prompt: JSON.stringify({ contexto: text, atribuicao: task }),
             acceptModel: choice => choice.id === model,
             onPermission: () => null,
+            ...(onSlotWait ? { onSlotWait } : {}),
             onUpdate(update) {
               if (current.aborted) return;
               if (update.kind === "session_ready") { session = update.sessionId; return; }

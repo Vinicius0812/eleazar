@@ -28,7 +28,8 @@ export function expect(condition: unknown, reason: string, detail: string): asse
 
 export interface LabFolders { root: string; data: string; home: string; temporary: string; journal: string; projects: string[] }
 export function createLab(projects = 5): LabFolders {
-  const root = realpathSync(mkdtempSync(join(realpathSync(tmpdir()), folderPrefix)));
+  // The native path has no short names such as VINCIU~1, which the scope of a goal refuses.
+  const root = realpathSync.native(mkdtempSync(join(realpathSync.native(tmpdir()), folderPrefix)));
   const lab = { root, data: join(root, "data"), home: join(root, "home"), temporary: join(root, "tmp"), journal: join(root, "journal"),
     projects: Array.from({ length: projects }, (_, index) => join(root, `project-${index + 1}`)) };
   for (const path of [lab.data, lab.home, lab.temporary, lab.journal, ...lab.projects]) mkdirSync(path);
@@ -45,21 +46,29 @@ export function labProvider(journal: string) {
 }
 /** Only a folder made by `createLab`, and only after any link inside it is gone. */
 export function removeLab({ root }: LabFolders): boolean {
-  if (dirname(root) !== realpathSync(tmpdir()) || !root.includes(folderPrefix)) return false;
+  if (dirname(root) !== realpathSync.native(tmpdir()) || !root.includes(folderPrefix)) return false;
   if (lstatSync(join(root, "resources", "runtime"), { throwIfNoEntry: false })) return false;
   try { rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }); } catch { /* Reported below. */ }
   return !existsSync(root);
 }
 
 /** System variables only. The profile folders are empty, so no real CLI, login, key or option of this machine is found. */
-export function labEnvironment(lab: LabFolders): NodeJS.ProcessEnv {
+export function labEnvironment(lab: LabFolders, goals = false): NodeJS.ProcessEnv {
   const names = ["SystemRoot", "windir", "SystemDrive", "ComSpec", "PATHEXT", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "OS"];
   const system = process.env.SystemRoot ?? "C:\\Windows";
   const git = findOnPath("git");
   return { ...Object.fromEntries(names.flatMap((name) => process.env[name] === undefined ? [] : [[name, process.env[name]]])),
     PATH: [join(system, "System32"), system, ...(git ? [dirname(git)] : [])].join(";"),
     USERPROFILE: lab.home, HOME: lab.home, APPDATA: lab.home, LOCALAPPDATA: lab.home, TEMP: lab.temporary, TMP: lab.temporary,
-    ELEAZAR_CONTROL_ROOM_WORKTREES: "off", ELEAZAR_CONTROL_ROOM_PR_POLL_SECONDS: "0", ELEAZAR_AGENT_TURN_TIMEOUT_MINUTES: "10" };
+    // Goals only write in worktrees. The folders of the simulated tasks have no Git, so they stay direct either way.
+    ...(goals ? { ELEAZAR_LAB_JOURNAL: lab.journal } : { ELEAZAR_CONTROL_ROOM_WORKTREES: "off" }),
+    ELEAZAR_CONTROL_ROOM_PR_POLL_SECONDS: "0", ELEAZAR_AGENT_TURN_TIMEOUT_MINUTES: "10" };
+}
+/** Lets the host find a Claude CLI in the empty profile. It is only a text: without the preload of the goals it cannot run. */
+export function placeSimulatedClaude(lab: LabFolders): void {
+  const folder = join(lab.home, ".local", "bin");
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, process.platform === "win32" ? "claude.exe" : "claude"), "Marcador do ensaio do Eleazar.\n");
 }
 
 export async function waitFor(check: () => Promise<unknown> | unknown, ms: number, reason: string, detail: string, signal: AbortSignal): Promise<void> {
@@ -79,9 +88,18 @@ export class LabHost {
   projects: LocalProject[] = [];
   constructor(private readonly port: number, private readonly lab: LabFolders, readonly signal: AbortSignal) {}
 
-  async call<T>(path: string, body?: unknown): Promise<T> {
-    const response = await fetch(`http://127.0.0.1:${this.port}/api/control-room${path}`, { signal: AbortSignal.any([this.signal, AbortSignal.timeout(20_000)]),
+  #fetch(path: string, body?: unknown): Promise<Response> {
+    return fetch(`http://127.0.0.1:${this.port}/api/control-room${path}`, { signal: AbortSignal.any([this.signal, AbortSignal.timeout(20_000)]),
       ...(body === undefined ? {} : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }) });
+  }
+  /** True only for a conflict: any other failure is not the refusal expected. */
+  async refused(path: string, body: unknown): Promise<boolean> {
+    const response = await this.#fetch(path, body);
+    await response.arrayBuffer();
+    return response.status === 409;
+  }
+  async call<T>(path: string, body?: unknown): Promise<T> {
+    const response = await this.#fetch(path, body);
     const value = await response.json() as T & { error?: string };
     expect(response.ok, "api_error", `A API respondeu ${response.status} em ${path.split("?")[0]!.replace(/[\w-]{20,}/g, ":id")}.`);
     return value;
@@ -137,22 +155,33 @@ export class LabHost {
     return readJournal(this.lab.journal).filter((entry) => entry.event === "prompt" && markers.has(entry.marker ?? "")).length;
   }
 
-  /** After a crash: everything active is interrupted, nothing is sent again by itself, the old agents are gone and one turn resumes. */
+  /** After a crash: what was sent is interrupted, what waited is back in the queue, nothing is sent again by itself, the old agents are gone and one turn resumes. */
   async checkRecovery(tasks: readonly Launched[], crashedAt: number): Promise<{ commandsLeft: number }> {
-    expect((await this.statuses(tasks)).every((status) => status === "failed"), "not_interrupted", "Uma execução ativa na queda não foi registrada como interrompida.");
+    const statuses = await this.statuses(tasks);
+    expect(statuses.filter((status) => status === "failed").length === labLimit, "not_interrupted", "Uma execução ativa na queda não foi registrada como interrompida.");
+    const unsent = tasks.filter((_, index) => statuses[index] === "cancelled");
+    const queued = new Set((await this.call<ControlRoomTask[]>("/tasks")).filter(({ status }) => status === "queued").map(({ id }) => id));
+    expect(unsent.length === tasks.length - labLimit && unsent.every(({ taskId }) => queued.has(taskId)), "queue_lost", "Uma tarefa que nem tinha sido enviada não voltou para a fila.");
     const before = readJournal(this.lab.journal).filter(({ at }) => Date.parse(at) <= crashedAt);
-    let left = { agents: 0, commands: 0 };
-    await waitFor(async () => (left = survivors(await listProcesses(), before)).agents === 0, 30_000, "orphan_agent", "Um agente do servidor que caiu continuou aberto.", this.signal);
+    // What the first reading still found is reported; nothing may be left at the end, not even a command that lost its agent.
+    let commandsLeft: number | null = null;
+    await waitFor(async () => {
+      const left = survivors(await listProcesses(), before);
+      commandsLeft ??= left.commands;
+      return left.agents + left.commands === 0;
+    }, 30_000, "orphan_process", "Um agente ou comando do servidor que caiu continuou aberto.", this.signal);
     await delay(3_000, undefined, { signal: this.signal });
     expect(this.promptsOf(tasks) === labLimit, "prompt_repeated", "Um pedido interrompido foi reenviado sem ação do operador.");
+    // Frees the projects for the next round.
+    for (const { taskId } of unsent) await this.call(`/tasks/${taskId}/transition`, { status: "cancelled" });
     const [first] = tasks;
     await this.call(`/tasks/${first!.taskId}/resume`, {});
     await waitFor(async () => (await this.execution(first!.taskId)).status === "completed", 60_000, "resume_failed", "A retomada pedida não terminou.", this.signal);
-    return { commandsLeft: left.commands };
+    return { commandsLeft: commandsLeft ?? 0 };
   }
 }
 
-export interface JournalEntry { at: string; pid: number; event: "start" | "prompt" | "child" | "end" | "cancel"; session?: string; marker?: string; total?: number; child?: number }
+export interface JournalEntry { at: string; pid: number; event: "start" | "prompt" | "child" | "end" | "cancel" | "goal_prompt" | "goal_write" | "goal_end" | "goal_cancel"; session?: string; marker?: string; total?: number; child?: number }
 export function readJournal(folder: string): JournalEntry[] {
   return readdirSync(folder).filter((name) => name.endsWith(".jsonl")).flatMap((name) => readFileSync(join(folder, name), "utf8").split("\n").flatMap((line): JournalEntry[] => {
     // A process ended by force may leave its last line incomplete.

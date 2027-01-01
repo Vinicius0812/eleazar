@@ -36,7 +36,7 @@ export interface ControlRoomApiServices {
   automations?: AutomationService | undefined;
   goals?: LocalGoalService | undefined;
   goalPlans?: LocalGoalPlanService | undefined;
-  goalExecution?: Pick<GoalExecution, "controls" | "events" | "compatibility" | "approvals" | "actions"> | undefined;
+  goalExecution?: Pick<GoalExecution, "controls" | "events" | "compatibility" | "approvals" | "actions" | "quotaResume"> & Partial<Pick<GoalExecution, "delivery">> | undefined;
 }
 
 /** One request, with the services its route may need. */

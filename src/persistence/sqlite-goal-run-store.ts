@@ -5,12 +5,12 @@ import type Database from "better-sqlite3";
 import { conflict, statusError } from "../core/errors.js";
 import type { GoalApproval, GoalApprovalClose, GoalApprovalOutcome, GoalApprovalRequest } from "../core/goal-approval-types.js";
 import type { GoalPlanRecord } from "../core/goal-plan-types.js";
-import { assertPermittedSteps, evaluateGoalStep, goalRunReason, nextGoalAction, remainingGoalSteps, remainingStepLimits } from "../core/goal-run.js";
+import { assertPermittedSteps, evaluateGoalStep, goalNextReason, goalRunReason, goalSendState, nextGoalAction, remainingGoalSteps, remainingStepLimits } from "../core/goal-run.js";
 import type {
-  GoalAttemptState, GoalReview, GoalReviewRequest, GoalRun, GoalRunCheck, GoalRunEnd, GoalRunEvent, GoalRunStart, GoalRunStatus, GoalRunStore, GoalStepAnswer, GoalStepAttempt, GoalStepBegin,
+  GoalAttemptState, GoalCheckpoint, GoalReview, GoalReviewRequest, GoalRun, GoalRunCheck, GoalRunEnd, GoalRunEvent, GoalRunStart, GoalRunStatus, GoalRunStore, GoalSendPhase, GoalSendState, GoalStepAnswer, GoalStepAttempt, GoalStepBegin,
   GoalStepChecks
 } from "../core/goal-run-types.js";
-import { goalLimitReached, transitionGoal } from "../core/goal-state.js";
+import { goalLimitReached, isTerminalGoalStatus, transitionGoal } from "../core/goal-state.js";
 import { parseGoalChecks } from "../core/goal.js";
 import type { Goal, GoalTransition } from "../core/goal-types.js";
 import { stringValue, type Row } from "./control-room-rows.js";
@@ -119,10 +119,33 @@ export class SqliteGoalRunStore implements GoalRunStore {
       this.db.prepare(`INSERT INTO goal_step_attempts (id, run_id, goal_id, plan_version, definition_version, step_id, attempt, state, provider, model, estimated_tokens, started_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, 'sending', ?, ?, ?, ?)`)
         .run(id, runId, goalId, planVersion, definitionVersion, stepId, attempts.filter((item) => item.stepId === stepId).length + 1, provider, model, left.maxTokens, at);
+      if (request.tracked) this.#mark(id, "reserved", at);
       const attempt = this.#attempt(id);
       this.#event(run, "step_sending", attempt, null, at);
       return attempt;
     }).immediate();
+  }
+
+  markGoalDispatch(attemptId: string, phase: "dispatching" | "confirmed", now: Date): void {
+    this.db.transaction(() => {
+      const attempt = this.#attempt(attemptId);
+      const run = this.#open(attempt.runId);
+      if (attempt.state !== "sending") throw conflict("O resultado desta tentativa já foi registrado.");
+      if (phase === "dispatching" && this.goals.getGoal(attempt.goalId)!.status !== "running") throw conflict("A meta saiu da execução. Nada foi enviado.");
+      const at = now.toISOString();
+      if (this.#mark(attemptId, phase, at)) this.#checkpoint(run, phase === "dispatching" ? "step_dispatching" : "step_confirmed", attempt, null, at);
+    }).immediate();
+  }
+
+  listGoalCheckpoints(goalId: string, after = 0, limit = 100): GoalCheckpoint[] {
+    if (!Number.isSafeInteger(after) || after < 0) throw statusError("Posição do histórico inválida.", 400);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 500) throw statusError("O limite do histórico deve ficar entre 1 e 500.", 400);
+    return (this.db.prepare("SELECT * FROM goal_checkpoints WHERE goal_id = ? AND sequence > ? ORDER BY sequence LIMIT ?").all(goalId, after, limit) as Row[]).map(checkpointFromRow);
+  }
+
+  latestGoalCheckpoint(goalId: string): GoalCheckpoint | null {
+    const row = this.db.prepare("SELECT * FROM goal_checkpoints WHERE goal_id = ? ORDER BY sequence DESC LIMIT 1").get(goalId) as Row | undefined;
+    return row ? checkpointFromRow(row) : null;
   }
 
   answerGoalStep(attemptId: string, answer: GoalStepAnswer, now: Date): GoalStepAttempt {
@@ -233,10 +256,12 @@ export class SqliteGoalRunStore implements GoalRunStore {
       if (!run) throw statusError("Execução não encontrada.", 404);
       if (run.status !== "running") return run;
       for (const attempt of this.listGoalStepAttempts(run.goalId)) {
-        // The agent may have the prompt and may have answered: the ceiling stays committed.
-        if (attempt.state === "sending") {
-          this.#settle(attempt, { sent: true, outcome: "interrupted", tokens: null, durationMs: null, model: null, executionId: null, failure: "O envio foi interrompido sem resultado conhecido." }, now);
-        }
+        if (attempt.state !== "sending") continue;
+        const send = goalSendState(attempt, this.#phase(attempt.id));
+        // Unless the host never got to hand it over, the agent may have the prompt and may have answered: the ceiling stays committed.
+        this.#settle(attempt, send === "not_started" ? { sent: false, failure: "O Eleazar parou antes de entregar a etapa ao agente. Nada foi enviado." }
+          : { sent: true, outcome: "interrupted", tokens: null, durationMs: null, model: null, executionId: null,
+            failure: send === "confirmed" ? "O agente recebeu a etapa, mas o resultado se perdeu." : "O envio foi interrompido sem resultado conhecido." }, now);
       }
       let goal = this.goals.getGoal(run.goalId)!;
       let status: GoalRunStatus = "stopped";
@@ -354,7 +379,62 @@ export class SqliteGoalRunStore implements GoalRunStore {
     this.db.prepare(`INSERT INTO goal_run_events (goal_id, sequence, run_id, attempt_id, step_id, type, reason, at)
       VALUES (@goalId, (SELECT COALESCE(MAX(sequence), 0) + 1 FROM goal_run_events WHERE goal_id = @goalId), @runId, @attemptId, @stepId, @type, @reason, @at)`)
       .run({ goalId, runId: id, attemptId: attempt?.id ?? null, stepId: attempt?.stepId ?? null, type, reason, at });
+    this.#checkpoint({ id, goalId }, type, attempt, reason, at);
   }
+
+  /** False when the phase was already recorded. */
+  #mark(attemptId: string, phase: GoalSendPhase, at: string): boolean {
+    return this.db.prepare("INSERT INTO goal_send_phases (attempt_id, phase, at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING").run(attemptId, phase, at).changes === 1;
+  }
+  #phase(attemptId: string): GoalSendPhase | null {
+    const found = this.db.prepare("SELECT phase FROM goal_send_phases WHERE attempt_id = ?").pluck().all(attemptId) as GoalSendPhase[];
+    return (["confirmed", "dispatching", "reserved"] as const).find((phase) => found.includes(phase)) ?? null;
+  }
+
+  /** Always inside the transaction of the operation: either both are on record or none is. */
+  #checkpoint({ id: runId, goalId }: Pick<GoalRun, "id" | "goalId">, moment: GoalCheckpoint["moment"], about: GoalStepAttempt | null, reason: string | null, at: string): void {
+    const run = this.getGoalRun(runId)!;
+    const goal = this.goals.getGoal(goalId)!;
+    const attempt = about && this.#attempt(about.id);
+    const steps = this.goals.getGoalPlan(goalId, run.planVersion)?.plan.steps ?? [];
+    // A restart now would find this one as not sent.
+    const attempts = this.listGoalStepAttempts(goalId, run.planVersion).map((item) =>
+      item.state === "sending" && goalSendState(item, this.#phase(item.id)) === "not_started" ? { ...item, state: "not_sent" as const } : item);
+    const next = isTerminalGoalStatus(goal.status) ? null : nextGoalAction(steps, attempts);
+    const { limits } = goal.definition;
+    const reservations = this.goals.listGoalReservations(goalId);
+    const committed = reservations.reduce((sum, item) => sum + (item.state === "released" ? 0 : item.reportedTokens ?? item.estimatedTokens), 0);
+    const open = reservations.filter(({ state }) => state === "open").length;
+    const approvals = this.listGoalApprovals(goalId);
+    const pending = approvals.filter(({ outcome }) => outcome === null).length;
+    const state: CheckpointState = {
+      status: goal.status, revision: goal.revision, planVersion: run.planVersion, definitionVersion: run.definitionVersion, attempt: attempt?.attempt ?? null,
+      progress: { completed: steps.filter(({ status }) => status === "completed").length, total: steps.length }, usage: goal.usage,
+      limits: { deadline: limits.deadline, tokens: Math.max(0, limits.maxTokens - committed), attempts: Math.max(0, limits.maxAttempts - goal.usage.attempts - open),
+        stepsWithoutProgress: Math.max(0, limits.maxStepsWithoutProgress - goal.usage.stepsWithoutProgress) },
+      approvals: { pending, decided: approvals.length - pending },
+      worktrees: (this.db.prepare(`SELECT w.directory_id, w.branch, (SELECT s.digest FROM goal_worktree_states s WHERE s.goal_id = w.goal_id AND s.directory_id = w.directory_id
+        ORDER BY s.sequence DESC LIMIT 1) AS digest FROM goal_worktrees w WHERE w.goal_id = ? ORDER BY w.rowid`).all(goalId) as Row[])
+        .map((row) => ({ directoryId: stringValue(row, "directory_id"), branch: stringValue(row, "branch"), digest: textOrNull(row, "digest") })),
+      next, nextReason: next ? goalNextReason(next) : "A meta foi encerrada."
+    };
+    this.db.prepare(`INSERT INTO goal_checkpoints (goal_id, sequence, run_id, attempt_id, step_id, moment, phase, send, state_json, reason, at)
+      VALUES (@goalId, (SELECT COALESCE(MAX(sequence), 0) + 1 FROM goal_checkpoints WHERE goal_id = @goalId), @runId, @attemptId, @stepId, @moment, @phase, @send, @state, @reason, @at)`)
+      .run({ goalId, runId, attemptId: attempt?.id ?? null, stepId: attempt?.stepId ?? null, moment, phase: announced.has(moment) ? "before" : "after",
+        send: attempt && goalSendState(attempt, this.#phase(attempt.id)), state: JSON.stringify(state), reason, at });
+  }
+}
+
+type CheckpointState = Omit<GoalCheckpoint, "goalId" | "sequence" | "runId" | "attemptId" | "stepId" | "moment" | "phase" | "send" | "reason" | "at">;
+/** Moments written before the operation itself. */
+const announced: ReadonlySet<GoalCheckpoint["moment"]> = new Set<GoalCheckpoint["moment"]>(["step_sending", "step_dispatching", "approval_requested"]);
+
+function checkpointFromRow(row: Row): GoalCheckpoint {
+  let state: CheckpointState;
+  try { state = JSON.parse(stringValue(row, "state_json")) as CheckpointState; } catch { throw new Error("Checkpoint da meta ilegível."); }
+  return { goalId: stringValue(row, "goal_id"), sequence: Number(row.sequence), runId: stringValue(row, "run_id"), attemptId: textOrNull(row, "attempt_id"), stepId: textOrNull(row, "step_id"),
+    moment: stringValue(row, "moment") as GoalCheckpoint["moment"], phase: stringValue(row, "phase") as GoalCheckpoint["phase"], send: textOrNull(row, "send") as GoalSendState | null,
+    reason: textOrNull(row, "reason"), at: stringValue(row, "at"), ...state };
 }
 
 function runFromRow(row: Row): GoalRun {

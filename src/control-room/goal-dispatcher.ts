@@ -4,7 +4,7 @@ import { recordedAutonomy, type EffectiveAutonomy } from "../core/autonomy.js";
 import { areaPathDecision, type AutonomyPath } from "../core/autonomy-rules.js";
 import { runAdapterRecorded } from "../core/consumption-recorder.js";
 import { consumptionTokens, type ConsumptionSink } from "../core/consumption.js";
-import type { AgentAdapter, AgentRunResult, ProviderName, ProviderQuotaReader, TaskKind } from "../core/contracts.js";
+import type { AgentAdapter, AgentRunResult, AgentUpdate, ProviderName, ProviderQuotaReader, TaskKind } from "../core/contracts.js";
 import type { ControlRoomService } from "../core/control-room-service.js";
 import type { LocalProject, LocalProjectDirectory } from "../core/control-room.js";
 import { hasSecret, sensitivePath } from "../core/coordination-review.js";
@@ -13,7 +13,7 @@ import { goalCompatibility } from "../core/goal-compatibility.js";
 import type { GoalActionApprovals, GoalActionAudit, GoalWorktree, GoalWriteAction } from "../core/goal-isolation-types.js";
 import { goalNightReserveIssue, goalNightSettings } from "../core/goal-night.js";
 import { strongerDecision } from "../core/goal-permissions.js";
-import type { GoalPlanStore, GoalStep } from "../core/goal-plan-types.js";
+import type { GoalPlanRecord, GoalPlanStore, GoalStep } from "../core/goal-plan-types.js";
 import { goalAutonomy, goalPermissions } from "../core/goal-policy.js";
 import type { GoalAnswerView, GoalDispatchResult, GoalRunStore, GoalStepAttempt, GoalStepDispatcher, GoalStepScope, GoalStepTurn } from "../core/goal-run-types.js";
 import type { Goal } from "../core/goal-types.js";
@@ -32,6 +32,8 @@ const origin = "goal_step";
 const maxContext = 12_000;
 /** Previous answers kept in memory. */
 const maxAnswers = 30;
+/** Only exist after the agent received the prompt, unlike what a session announces when it opens. */
+const workUpdates: ReadonlySet<string> = new Set(["agent_message_chunk", "agent_thought_chunk", "plan", "tool_call", "tool_call_update"]);
 
 export interface LocalGoalStepDispatcherOptions {
   service: ControlRoomService;
@@ -45,7 +47,7 @@ export interface LocalGoalStepDispatcherOptions {
   /** Versions the operator selected for this step. Each one must be approved in its exact scope. Absent: none is sent. */
   memories?: (scope: Pick<GoalStepScope, "run" | "goal" | "step">) => ReadonlyArray<{ id: string; version: number }>;
   /** Without it, plans with writes are refused. */
-  worktrees?: Pick<GoalWorktrees, "ensure" | "locate" | "snapshot"> | undefined;
+  worktrees?: Pick<GoalWorktrees, "ensure" | "locate" | "snapshot" | "observed"> | undefined;
   /** Without it, whatever asks is refused. */
   approvals?: GoalActionApprovals | undefined;
   /** Receives each answer to the agent and what changed in the worktree. */
@@ -68,6 +70,10 @@ interface StepFolder { areaId: string | null; path: string; identity: string; au
 interface Agent { adapter: AgentAdapter; provider: ProviderName; model: string }
 type Choice = { provider: ProviderName; model: string | null };
 
+/** A suggestion without a recommendation of the host was written by the operator, and is never replaced. */
+export function chosenByOperator({ id, suggested }: GoalStep, review: GoalPlanRecord["review"] | undefined): boolean {
+  return suggested !== null && review?.recommendations.find(({ stepId }) => stepId === id)?.manual !== false;
+}
 const kindOf = ({ title, instructions }: GoalStep): TaskKind => classifyTask(`${title}\n${instructions}`);
 const unsent = (failure: string): GoalDispatchResult => ({ sent: false, failure });
 const actionsOf = ({ permissions }: GoalStep): GoalWriteAction[] => (["create", "edit"] as const).filter((action) => permissions[action]);
@@ -78,6 +84,7 @@ const actionsOf = ({ permissions }: GoalStep): GoalWriteAction[] => (["create", 
  * considered while nothing was sent, never in place of a manual choice and never with weaker requirements.
  */
 export class LocalGoalStepDispatcher implements GoalStepDispatcher {
+  readonly marksDispatch = true;
   readonly #areas: ProjectAreas;
   /** Answers by attempt, only in memory. `reader` is who had access to them: provider, folder and policy. */
   readonly #answers = new Map<string, { reader: string; text: string; truncated: boolean; secret: boolean }>();
@@ -99,9 +106,7 @@ export class LocalGoalStepDispatcher implements GoalStepDispatcher {
 
   async #choose({ run, goal, step, signal }: GoalStepScope, areaId: string | null): Promise<Choice> {
     const review = this.options.plans.getGoalPlan(goal.id, run.planVersion)?.review;
-    // A suggestion without a recommendation of the host was written by the operator.
-    const manual = step.suggested !== null && review?.recommendations.find(({ stepId }) => stepId === step.id)?.manual !== false;
-    if (!manual) return this.#automatic(goal, step, areaId, this.#unsentProviders(goal, run.planVersion, step), signal);
+    if (!chosenByOperator(step, review)) return this.#automatic(goal, step, areaId, this.#unsentProviders(goal, run.planVersion, step), signal);
     const agent = await this.#agent(goal, step, areaId, step.suggested!);
     if (typeof agent === "string") throw conflict(`O agente escolhido por você não pode executar a etapa ${step.id} e não será trocado. ${agent}`);
     return { provider: agent.provider, model: agent.model };
@@ -144,27 +149,57 @@ export class LocalGoalStepDispatcher implements GoalStepDispatcher {
     const left = Math.floor(timeoutMs - (Date.now() - began));
     if (signal.aborted) return unsent("A execução foi interrompida antes do envio.");
     if (left < 1) return unsent("O tempo da etapa terminou antes do envio.");
-    try { turn.assertCurrent(); } catch (error) { return unsent(reasonOf(error)); }
+    try { (turn.assertSendable ?? turn.assertCurrent)(); } catch (error) { return unsent(reasonOf(error)); }
 
     const refusal = service.store.budgetRefusal?.({ provider, projectId });
     if (refusal) return unsent(refusal);
-    const admission = service.store.reserveBudget?.({ origin, provider, model, projectId });
+    const reserve = () => service.store.reserveBudget?.({ origin, provider, model, projectId });
+    let admission = reserve();
     if (admission?.refusal) return unsent(admission.refusal);
+    let waitRefusal: string | null = null;
+    /** The wait for a slot has no fixed end, so whatever allowed the send is looked at again. Nothing was sent yet. */
+    const recheck = (): void => {
+      try {
+        (turn.assertSendable ?? turn.assertCurrent)();
+        if (!isDeepStrictEqual(this.#scope(goal, step, run.planVersion), scope)) throw conflict("A pasta ou a política da etapa mudou durante a espera por uma vaga.");
+        const ready = this.#ready(goal, step, provider);
+        if (typeof ready === "string") throw conflict(ready);
+        const spent = service.store.budgetRefusal?.({ provider, projectId });
+        if (spent) throw conflict(spent);
+        // Given back first, so this turn does not compete with itself. Nothing else runs in between.
+        admission?.release?.();
+        admission = reserve();
+        if (admission?.refusal) throw conflict(admission.refusal);
+      } catch (error) {
+        waitRefusal = reasonOf(error);
+        throw error;
+      }
+    };
     const sentAt = Date.now();
     let handed = false;
+    let confirmed = false;
+    /** The agent is already working on the prompt. Losing this record only leaves the send as uncertain. */
+    const confirm = (update: AgentUpdate): void => {
+      if (confirmed || !workUpdates.has(update.kind)) return;
+      confirmed = true;
+      try { turn.markDispatch?.("confirmed"); } catch { /* it stays as dispatching */ }
+    };
     let result: AgentRunResult;
     try {
+      // Written first: if it cannot be recorded, nothing is sent and no call is counted.
+      turn.markDispatch?.("dispatching");
       result = await runAdapterRecorded({ provider, run: (request) => {
         // From here on the agent may have the prompt, unless it proves otherwise.
         handed = true;
         return adapter.run(request);
       } }, {
-        cwd: scope.path, prompt, model, taskKind: kindOf(step), timeoutMs: left, signal: writes.signal, autonomy: scope.autonomy,
+        cwd: scope.path, prompt, model, taskKind: kindOf(step), timeoutMs: left, timeoutIncludesWait: true, signal: writes.signal, autonomy: scope.autonomy,
         // "scope" only leaves the decision to the policy above; the guard still limits each write to the plan.
         editPolicy: scope.targets.length ? "scope" : "review", ...(scope.worktree ? { managedWorktreeRoots: [scope.worktree.path] } : {}),
         acceptModel: (item) => item.id === model, onPermission: (request) => writes.permission(request),
         onWriteReview: (request) => writes.permission(request),
-        guardRead: (path) => writes.read(path), guardWrite: (item, stage) => writes.guard(item, stage), onUpdate: (update) => { writes.update(update); },
+        guardRead: (path) => writes.read(path), guardWrite: (item, stage) => writes.guard(item, stage), onUpdate: (update) => { confirm(update); writes.update(update); },
+        assertCurrentPolicy: recheck,
         // Also before and after each decision: a lost isolation refuses the action.
         assertAreaScope: assertScope
       }, { origin, projectId, areaId: scope.areaId, callId: attempt.id }, consumption);
@@ -175,7 +210,11 @@ export class LocalGoalStepDispatcher implements GoalStepDispatcher {
     } finally { admission?.release?.(); }
 
     // Text or usage contradicts the proof.
-    if (result.status === "error" && result.notStarted && !result.response && !result.usage) return unsent("O agente não chegou a receber a etapa.");
+    if (result.status === "error" && !result.response && !result.usage && !confirmed) {
+      if (result.notStarted) return unsent(waitRefusal ?? "O agente não chegou a receber a etapa.");
+      // A pause or a suspension while the turn waited for a slot or opened the session.
+      if (result.unprompted && signal.aborted) return unsent("A execução foi interrompida antes de o agente receber a etapa.");
+    }
     // What is on disk decides, whatever the agent answered.
     const problem = await writes.finish();
     const ok = problem === null && result.status === "success" && result.response.trim() !== "";

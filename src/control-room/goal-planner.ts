@@ -326,10 +326,17 @@ export class GoalPlanner {
           // From here on the agent may have the prompt, unless it proves otherwise.
           outcome = { sent: true, tokens: null, progressed: null };
           return adapter.run(request);
-        } }, { cwd, prompt, model: chosen, taskKind: "planning", tools: "deny", timeoutMs: ceiling.maxDurationMinutes * 60_000, signal,
+        } }, { cwd, prompt, model: chosen, taskKind: "planning", tools: "deny", timeoutMs: ceiling.maxDurationMinutes * 60_000, timeoutIncludesWait: true, signal,
+          // After waiting for a slot: the deadline, the goal, the agent and the budgets may have changed.
+          assertCurrentPolicy: () => {
+            this.#planning(goal.id, goal.revision);
+            if (!this.options.registry.preferences(id).enabled || quotaSpent(this.options.quota(id))) throw conflict("O planejador foi desativado ou está sem cota ou orçamento.");
+            const spent = service.store.budgetRefusal?.({ provider: id, projectId });
+            if (spent) throw conflict(spent);
+          },
           acceptModel: (item) => item.id === chosen, onPermission: () => null },
         { origin: "goal_planning", projectId, areaId: areaIds.length === 1 ? areaIds[0]! : null, callId: reservation }, consumption));
-        outcome = result.notStarted ? { sent: false } : { sent: true, tokens: consumptionTokens(result.usage).total, progressed: null };
+        outcome = result.notStarted || (result.unprompted && !result.response && !result.usage) ? { sent: false } : { sent: true, tokens: consumptionTokens(result.usage).total, progressed: null };
       }
     } catch (error) {
       if (error instanceof NotStartedError) outcome = { sent: false };

@@ -197,6 +197,41 @@ describe("Control Room task executor", () => {
     } finally { store.close(); }
   }, 20_000);
 
+  it("depois de uma queda, só o que não foi enviado volta para a fila, e nada recomeça sozinho", async () => {
+    const { directory, service, store, executor, started, finish, project, task } = await queueFixture();
+    try {
+      const sent = task((await project("enviada")).id, "enviada");
+      const waiting = task((await project("esperando")).id, "esperando");
+      const request = { selectedProvider: "codex", reason: "teste", candidates: [], requestedActions: [] };
+      await service.dispatch(sent.id, request);
+      // Never gets a slot, as in a host that ended while it waited.
+      void service.dispatch(waiting.id, request, () => new Promise(() => undefined));
+      await vi.waitFor(() => expect(store.getTask(waiting.id)).toMatchObject({ status: "planning", waitingForSlot: true }));
+
+      const next = new SqliteControlRoomStore(join(directory, ".eleazar", "control-room.sqlite"));
+      try { expect([next.recoverInterruptedExecutions("Host reiniciado"), next.recoverInterruptedExecutions("Host reiniciado")]).toEqual([2, 0]); }
+      finally { next.close(); }
+      expect(store.getTask(sent.id)).toMatchObject({ status: "failed", dispatchLease: null });
+      expect(store.listExecutions(sent.id)).toMatchObject([{ status: "failed", summary: "Host reiniciado" }]);
+      expect(store.getTask(waiting.id)).toMatchObject({ status: "queued", dispatchLease: null });
+      expect(store.getTask(waiting.id)?.waitingForSlot).toBeFalsy();
+      const [unsent] = store.listExecutions(waiting.id);
+      expect(unsent).toMatchObject({ status: "cancelled", startedAt: null, summary: expect.stringContaining("Não enviada") });
+      expect(store.listExecutionEvents(unsent!.id).at(-1)).toMatchObject({ kind: "cancelled", payload: { notSent: true } });
+      expect(store.listTransitions(waiting.id).at(-1)).toMatchObject({ fromStatus: "planning", toStatus: "queued", actor: "startup" });
+      expect(started).toEqual([]);
+
+      await executor.start(waiting.id, "codex");
+      await vi.waitFor(() => expect(started).toEqual(["esperando"]));
+      await expect(executor.start(waiting.id, "codex")).rejects.toThrow();
+      finish.get("esperando")!();
+      await settle(store, waiting.id);
+      await vi.waitFor(() => expect(executor.hasActiveRuns()).toBe(false));
+      expect(started).toEqual(["esperando"]);
+      expect(store.listExecutions(waiting.id).map(({ status }) => status)).toEqual(["completed", "cancelled"]);
+    } finally { store.close(); }
+  }, 20_000);
+
   it("uma tarefa nova espera atrás da mais antiga na mesma pasta, mesmo com outro provedor livre", async () => {
     const { store, executor, started, finish, project, task } = await queueFixture();
     try {

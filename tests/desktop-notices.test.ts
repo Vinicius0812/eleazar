@@ -8,7 +8,7 @@ interface Notices { sync(): void; stop(): void; suspend(): void; resume(): void;
 const { countsLabel, createNotices, createObserver, group } = createRequire(import.meta.url)("../apps/desktop/notices.cjs") as {
   countsLabel(snapshot: unknown): string;
   createNotices(options: Record<string, unknown>): Notices;
-  createObserver(): { work(snapshot: unknown, automations: unknown): Event[]; usage(providers: unknown): Event[] };
+  createObserver(): { work(snapshot: unknown, automations: unknown): Event[]; usage(providers: unknown): Event[]; goals(list: unknown): Event[] };
   group(events: Event[]): Array<{ tag: string; title: string; body: string; hash: string }>;
 };
 
@@ -82,6 +82,18 @@ it("counts tasks for the tray", () => {
   expect(countsLabel(snapshot([]))).toBe("Tarefas: nenhuma em andamento ou pendente");
   expect(countsLabel(snapshot([task("a", "running"), task("b", "planning", { waitingForSlot: true }), task("c", "waiting_approval"), task("d", "failed")])))
     .toBe("Tarefas: 1 em andamento · 1 na fila · 1 aguardando você · 1 com erro");
+});
+
+it("announces a goal once for each reason, without its title", () => {
+  const { goals } = createObserver();
+  const waiting = { goalId: "g1", title: secret, key: "g1:approval:1" };
+  expect(goals([])).toEqual([]);
+  const events = goals([waiting]);
+  expect(events).toEqual([{ kind: "goal", id: "g1", hash: "#/goals/g1" }]);
+  expect(JSON.stringify(group(events))).not.toContain(secret);
+  expect(goals(null)).toEqual([]);
+  expect(goals([waiting])).toEqual([]);
+  expect(kinds(goals([{ ...waiting, key: "g1:delivery:2" }]))).toEqual(["goal"]);
 });
 
 function setup() {

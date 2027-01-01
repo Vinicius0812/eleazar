@@ -3,7 +3,7 @@ import { conflict } from "./errors.js";
 import { goalPermissionMatrix } from "./goal-permissions.js";
 import { orderGoalSteps } from "./goal-plan-analysis.js";
 import type { GoalStep, GoalStepLimits, GoalStepStatus } from "./goal-plan-types.js";
-import type { GoalAttemptState, GoalNextAction, GoalStepAttempt, GoalStepChecks } from "./goal-run-types.js";
+import type { GoalAttemptState, GoalNextAction, GoalSendPhase, GoalSendState, GoalStepAttempt, GoalStepChecks } from "./goal-run-types.js";
 import { evaluateGoalCriteria } from "./goal-state.js";
 import type { Goal, GoalDefinition } from "./goal-types.js";
 
@@ -35,6 +35,25 @@ export function nextGoalAction(steps: readonly GoalStep[], attempts: readonly Go
   const left = remainingStepLimits(step, attempts);
   return left.maxAttempts < 1 || left.maxTokens < 1 || left.maxDurationMinutes <= 0
     ? { ...found, action: "replan", reason: `A etapa ${step.id} esgotou o próprio teto. Peça um novo plano.` } : { ...found, action: "retry" };
+}
+
+/** Without a phase, as in the attempts from before the checkpoints, a cut send is always uncertain. */
+export function goalSendState({ state, tokens, answeredAt }: Pick<GoalStepAttempt, "state" | "tokens" | "answeredAt">, phase: GoalSendPhase | null): GoalSendState {
+  if (state === "not_sent") return "not_started";
+  if (phase === "confirmed" || tokens !== null || answeredAt !== null) return "confirmed";
+  if (state !== "sending" || phase === null) return "uncertain";
+  return phase === "reserved" ? "not_started" : "dispatching";
+}
+
+/** Why the next action is this one, for whoever resumes. */
+export function goalNextReason(next: GoalNextAction): string {
+  switch (next.action) {
+    case "verify": return `A etapa ${next.stepId} já foi respondida. Falta só verificar, sem novo envio.`;
+    case "finish": return "Todas as etapas foram concluídas. Falta só a verificação final.";
+    case "send": return `A etapa ${next.stepId} ainda não foi enviada.`;
+    case "retry": return `A etapa ${next.stepId} terminou sem ser concluída. Repetir exige confirmar a tentativa anterior.`;
+    case "replan": return next.reason;
+  }
 }
 
 /**

@@ -409,10 +409,15 @@ export class ConversationService {
     let endOnAbort!: () => void;
     const aborted = new Promise<void>((resolve) => { endOnAbort = resolve; });
     signal.addEventListener("abort", endOnAbort, { once: true });
-    const timer = setTimeout(() => controller.abort(groupReplyTimeout), this.deps.groupReplyTimeoutMs ?? (reply.provider?.endsWith("-cli") ? 120_000 : 30_000));
-    timer.unref();
+    const startTimer = () => setTimeout(() => controller.abort(groupReplyTimeout), this.deps.groupReplyTimeoutMs ?? (reply.provider?.endsWith("-cli") ? 120_000 : 30_000)).unref();
+    let timer = startTimer();
+    // Waiting for a slot of the host does not spend the time of the answer.
+    const onSlotWait = (waiting: boolean) => {
+      clearTimeout(timer);
+      if (!waiting && !finished) timer = startTimer();
+    };
     try {
-      if (!signal.aborted) await Promise.race([aborted, responder({ ...input, signal, onText, onUsage })]);
+      if (!signal.aborted) await Promise.race([aborted, responder({ ...input, signal, onText, onUsage, onSlotWait })]);
     } catch {
       status = "failed";
     } finally {

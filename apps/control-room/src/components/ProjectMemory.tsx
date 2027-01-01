@@ -127,8 +127,9 @@ function MemoryHistory({ client, item, areas }: { client: ControlRoomClient; ite
 }
 
 /** Explicit choice of approved memories for one plan. The host only returns the ones of this exact scope. */
-export function MemoryPicker({ client, projectId, areaId, selected, disabled = false, onChange }: {
-  client: ControlRoomClient; projectId: string; areaId: string | null; selected: readonly MemoryRef[]; disabled?: boolean; onChange(next: MemoryRef[]): void;
+export function MemoryPicker({ client, projectId, areaId, selected, disabled = false, label = "Memórias aprovadas", target = "neste plano", onChange }: {
+  client: ControlRoomClient; projectId: string; areaId: string | null; selected: readonly MemoryRef[]; disabled?: boolean;
+  /** Name of the region, when a screen has more than one. */ label?: string; /** Where the choice goes, as in "neste plano". */ target?: string; onChange(next: MemoryRef[]): void;
 }) {
   const [items, setItems] = useState<ProjectMemoryView[] | null>(null);
   const [error, setError] = useState("");
@@ -149,13 +150,13 @@ export function MemoryPicker({ client, projectId, areaId, selected, disabled = f
   const isSelected = (item: MemoryRef) => selected.some((ref) => ref.id === item.id && ref.version === item.version);
   const stale = items ? selected.filter((ref) => !items.some((item) => item.id === ref.id && item.version === ref.version)) : [];
   const link = <a href={`#/projects/${encodeURIComponent(projectId)}/brief`}>Memória</a>;
-  return <section className="project-memory-picker" aria-label="Memórias aprovadas">
+  return <section className="project-memory-picker" aria-label={label}>
     <strong>Memórias aprovadas {areaId ? "desta Área" : "do projeto inteiro"}</strong>
     {error && <p role="alert">{error}</p>}
     {!items && !error && <p role="status">Carregando memórias…</p>}
     {items && !items.length && <p>Nenhuma memória aprovada neste escopo. Revise as sugestões em {link}.</p>}
     {items && items.length > 0 && <>
-      <p>Marque o que deve entrar neste plano, até {maxSelected}. O tipo e o texto marcados vão aos provedores que você confirmar; as fontes, não.</p>
+      <p>Marque o que deve entrar {target}, até {maxSelected}. O tipo e o texto marcados vão aos provedores que você confirmar; as fontes, não.</p>
       <ul>{items.map((item) => <li key={item.id}>
         <label className="project-brief-opt-in"><input type="checkbox" checked={isSelected(item)} disabled={disabled || (!isSelected(item) && selected.length >= maxSelected)}
           onChange={(event) => {

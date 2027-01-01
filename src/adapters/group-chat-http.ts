@@ -1,3 +1,4 @@
+import { agentSlots } from "../core/agent-slots.js";
 import { uncachedInput } from "../core/consumption.js";
 import type { TokenUsage } from "../core/contracts.js";
 import type { GroupChatResponder, GroupProvider } from "../core/group-chat.js";
@@ -37,22 +38,24 @@ export function configureGroupApis(env: NodeJS.ProcessEnv, fetcher: typeof fetch
 
   const secrets = [openAiKey, anthropicKey];
   return {
-    codex: Object.assign(responder(openAiUrl, { authorization: `Bearer ${openAiKey}` }, (task) => ({
+    codex: Object.assign(responder("codex", openAiUrl, { authorization: `Bearer ${openAiKey}` }, (task) => ({
       model: openAiModel, input: task, store: false, max_output_tokens: maxOutputTokens, stream: false
     }), openAiText, openAiUsage, fetcher, secrets), { model: openAiModel }),
-    claude: Object.assign(responder(anthropicUrl, { "x-api-key": anthropicKey, "anthropic-version": "2026-10-21" }, (task) => ({
+    claude: Object.assign(responder("claude", anthropicUrl, { "x-api-key": anthropicKey, "anthropic-version": "2026-10-21" }, (task) => ({
       model: anthropicModel, max_tokens: maxOutputTokens, stream: false,
       messages: [{ role: "user", content: task }]
     }), anthropicText, anthropicUsage, fetcher, secrets), { model: anthropicModel })
   };
 }
 
-function responder(url: string, headers: Record<string, string>, body: (task: string) => object,
+function responder(provider: GroupProvider, url: string, headers: Record<string, string>, body: (task: string) => object,
   text: (json: unknown) => string, usage: (json: unknown) => TokenUsage | undefined, fetcher: typeof fetch, secrets: readonly string[]): GroupChatResponder {
-  return async ({ task, signal, onText, onUsage }) => {
+  return async ({ task, signal, onText, onUsage, onSlotWait }) => {
+    let release: (() => void) | undefined;
     try {
       signal.throwIfAborted();
       if (secrets.some((secret) => task.includes(secret))) throw new Error();
+      release = await agentSlots.acquire(provider, { signal, onWait: onSlotWait });
       const response = await fetcher(url, {
         method: "POST", redirect: "error", signal, headers: { ...headers, "content-type": "application/json", accept: "application/json" },
         body: JSON.stringify(body(task))
@@ -72,7 +75,7 @@ function responder(url: string, headers: Record<string, string>, body: (task: st
     } catch {
       // Deliberately omit response bodies, credentials, transport messages and remote headers.
       throw new Error("O participante não retornou uma resposta de texto válida.");
-    }
+    } finally { release?.(); }
   };
 }
 

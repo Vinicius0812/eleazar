@@ -3,6 +3,7 @@
 const childProcess = require("node:child_process");
 const { app, dialog } = require("electron");
 const { join, resolve } = require("node:path");
+const { pathToFileURL } = require("node:url");
 
 const [userData, resources] = process.argv.slice(2);
 if (!process.send || !userData || !resources) {
@@ -19,8 +20,11 @@ const seen = { loads: 0, rendererGone: 0, unresponsive: 0, serverExits: 0, dialo
 // main.cjs takes `spawn` from this module when it is loaded, below.
 const { spawn } = childProcess;
 childProcess.spawn = (command, ...rest) => {
+  const server = command === join(resources, "runtime", "node.exe");
+  // With --goals, only this server gets the simulated Claude. The app itself has no such option.
+  if (server && process.env.ELEAZAR_LAB_JOURNAL) rest[0] = ["--import", pathToFileURL(join(__dirname, "goal-lab-preload.mjs")).href, ...rest[0]];
   const child = spawn(command, ...rest);
-  if (command !== join(resources, "runtime", "node.exe")) return child;
+  if (!server) return child;
   backend = child;
   serverBytes = null;
   child.on("message", message => { if (Number.isFinite(message?.rss)) serverBytes = message.rss; });

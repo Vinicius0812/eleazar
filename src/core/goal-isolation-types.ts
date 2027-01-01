@@ -22,7 +22,26 @@ export interface GoalWorktreeStore {
   getGoalWorktree(goalId: string, directoryId: string): GoalWorktree | null;
   listGoalWorktrees(goalId: string): GoalWorktree[];
   recordGoalWorktree(worktree: GoalWorktree): void;
+  /** Append-only. What was seen around a send is refused once the attempt is no longer being sent. */
+  recordGoalWorktreeState(state: GoalWorktreeState): void;
+  /** Newest one. `trusted`: leaves out the changes that nobody accepted. */
+  latestGoalWorktreeState(goalId: string, directoryId: string, trusted: boolean): GoalWorktreeState | null;
 }
+/**
+ * Digest of every changed file and of the commit at one moment, without names. "changed": found different from the last
+ * trusted one before going on. Only "accepted", an answer of the operator to that exact digest, makes it the new reference.
+ */
+export interface GoalWorktreeState {
+  goalId: string;
+  directoryId: string;
+  runId: string;
+  attemptId: string | null;
+  kind: "before_send" | "after_send" | "changed" | "accepted";
+  digest: string;
+  at: string;
+}
+/** A change made outside of the goal that waits for the operator. */
+export interface GoalWorktreeChange { directoryId: string; digest: string; foundAt: string }
 export interface GoalWorktreeView extends Pick<GoalWorktree, "directoryId" | "path" | "branch" | "baseCommit" | "sourceDirty" | "createdAt"> {
   /** Why the isolation cannot be trusted anymore. Null while it is intact. */
   issue: string | null;

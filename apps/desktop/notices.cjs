@@ -6,6 +6,7 @@ const copy = {
   failed: ["Uma tarefa parou com erro", "Abra o Eleazar para ver o motivo.", "tarefas pararam com erro", "#/inbox"],
   decision: ["Uma decisão aguarda você", "Abra o Eleazar para revisar e decidir.", "decisões aguardam você", "#/inbox"],
   pullRequest: ["Um pull request precisa de você", "Abra o Eleazar para ver o que falta.", "pull requests precisam de você", "#/inbox"],
+  goal: ["Uma meta precisa de você", "Abra o Eleazar para conferir e decidir.", "metas precisam de você", "#/inbox"],
   automationStarted: ["Uma automação começou", "A análise agendada está em andamento.", "automações começaram", "#/automations"],
   automationCompleted: ["Uma automação terminou", "O resultado está no histórico.", "automações terminaram", "#/automations"],
   automationStopped: ["Uma automação não foi concluída", "O motivo está no histórico.", "automações não foram concluídas", "#/automations"],
@@ -66,7 +67,7 @@ const openRun = run => run?.status === "dispatching" || run?.status === "running
  * previous one, so nothing is announced twice after a failure, a restart of the server or a suspension.
  */
 function createObserver() {
-  let tasks, automations, providers;
+  let tasks, automations, providers, goalKeys;
   const automated = new Set(); // tasks created by automations: their end is announced once, as an automation
   const pending = new Map(); // runs seen in progress: a newer one may take their place as the last run
 
@@ -132,7 +133,15 @@ function createObserver() {
     return events;
   }
 
-  return { work, usage };
+  /** The host already decides which goals wait and gives each reason a key. */
+  function goals(list) {
+    if (!Array.isArray(list)) return [];
+    const before = goalKeys;
+    goalKeys = new Set(list.map(({ key }) => key));
+    return before ? list.filter(({ key }) => !before.has(key)).map(({ goalId }) => ({ kind: "goal", id: goalId, hash: "#/goals/" + encodeURIComponent(goalId) })) : [];
+  }
+
+  return { work, usage, goals };
 }
 
 /**
@@ -166,9 +175,9 @@ function createNotices({ enabled, supported, read, create, focused, open, log = 
   const announce = events => { for (const notice of group(events)) show(notice); };
 
   async function check(mine) {
-    const [snapshot, automations] = await Promise.all([read("snapshot", 10000), read("automations", 10000)]);
+    const [snapshot, automations, goals] = await Promise.all([read("snapshot", 10000), read("automations", 10000), read("goals/delivery/attention", 10000)]);
     if (mine !== generation) return;
-    announce(observer.work(snapshot, automations));
+    announce([...observer.work(snapshot, automations), ...observer.goals(goals)]);
     // This one runs the installed CLIs to read their state (never a model), so it is much rarer.
     if (now() - providersAt < providersMs) return;
     providersAt = now();

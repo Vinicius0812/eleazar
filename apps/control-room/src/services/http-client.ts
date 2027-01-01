@@ -1,5 +1,6 @@
 import { controlRoomInstanceHeader, controlRoomProtocolHeader, controlRoomProtocolVersion, type ControlRoomHostInfo } from "../../../../src/core/control-room-host.js";
 import type { CommitSuggestion, GitPreview, HostConnection, ProjectGitHistory } from "./contracts.js";
+import { createGoalClient, isGoalStreamEvent, type GoalStreamEvent, type GoalStreamOptions } from "./goal-client.js";
 import { isLiveExecution, terminalEventKinds, type Approval, type AcpProvider, type CodexConfig, type ProviderConfig, type ExecuteOptions, type EventStreamOptions, type ExecutionEvent, type ControlRoomClient, type ExecutionLimits, type OutboundActionInput, type TaskOutboundAction, type TaskPullRequest, type PullRequestRefresh, type ExplorerRoot, type ExplorerListing, type ExplorerChanges, type ExplorerFile, type ExplorerSearch, type ComparisonStart, type TaskTemplate, type Skill, type AgentProfile, type CatalogImportPreview, type CatalogImportResult, type TerminalEvent, type TerminalSession, ControlRoomSnapshot, CreateTaskInput, ExecutionDetail, ExecutionProvider, Project, ProviderStatus, RegisterProjectInput, Run, Task } from "./contracts.js";
 
 // VITE_CONTROL_ROOM_API points a second copy of the interface at another local host, such as a test database.
@@ -75,7 +76,28 @@ export function createHttpControlRoomClient(baseUrl = apiBase): ControlRoomClien
   const automate = <T = import("./contracts.js").AutomationView>(path: string, input: object = {}) =>
     request<T>(path, { method: "POST", body: JSON.stringify(input) }, "automations");
   const area = (scope: import("./contracts.js").AreaScope) => `${areas(scope.projectId)}/${encodeURIComponent(scope.areaId)}`;
+  async function streamGoal(path: string, options: GoalStreamOptions): Promise<void> {
+    const headers: Record<string, string> = { accept: "text/event-stream" };
+    if (options.afterId) headers["last-event-id"] = options.afterId;
+    const response = await fetch(`${baseUrl}${path}`, { headers, signal: options.signal });
+    if (!response.ok) throw Object.assign(new Error(errorMessage(await response.json().catch(() => ({})), response.status)), { status: response.status });
+    if (!response.body) throw new Error("A API local não retornou um fluxo de eventos.");
+    options.onOpen?.();
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    const parser = createSseParser<GoalStreamEvent>(isGoalStreamEvent);
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        for (const event of parser.push(decoder.decode(value, { stream: true }))) options.onEvent(event);
+      }
+    } finally {
+      await reader.cancel().catch(() => undefined);
+    }
+  }
   return {
+    goals: createGoalClient({ request, stream: streamGoal }),
     checkHost,
     async restartHost() { await request("/host/restart", { method: "POST", body: "{}" }, "restart"); },
     pickPath(options) { return request("/host/pick-path", { method: "POST", body: JSON.stringify(options) }); },
@@ -260,7 +282,9 @@ export function createHttpControlRoomClient(baseUrl = apiBase): ControlRoomClien
       return { blob: await response.blob(), fileName };
     },
     previewCatalogImport(source) { return request<CatalogImportPreview>("/catalog/import/preview", { method: "POST", body: JSON.stringify(source) }); },
-    importCatalog(source, conflicts) { return request<CatalogImportResult>("/catalog/import", { method: "POST", body: JSON.stringify({ ...source, conflicts }) }); },
+    importCatalog(source, conflicts, review) { return request<CatalogImportResult>("/catalog/import", { method: "POST", body: JSON.stringify({ ...source, conflicts, ...review }) }); },
+    previewCatalogUndo() { return request<import("./contracts.js").CatalogUndoPreview>("/catalog/import/undo"); },
+    undoCatalogImport(revision) { return request<import("./contracts.js").CatalogUndoResult>("/catalog/import/undo", { method: "POST", body: JSON.stringify({ revision }) }); },
     createSkill(input) { return request<Skill>("/skills", { method: "POST", body: JSON.stringify(input) }); },
     updateSkill(skillId, input) { return request<Skill>(`/skills/${encodeURIComponent(skillId)}/update`, { method: "POST", body: JSON.stringify(input) }); },
     deleteSkill(skillId) { return request<Skill[]>(`/skills/${encodeURIComponent(skillId)}/delete`, { method: "POST", body: "{}" }); },

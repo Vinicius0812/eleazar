@@ -30,6 +30,7 @@
       "security.cjs",
       "shell.cjs",
       "supervisor.cjs",
+      "conditions.cjs",
       "desktop-log.cjs",
       "smoke-checks.cjs"
     ],

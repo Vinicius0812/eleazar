@@ -10,6 +10,20 @@ import type { ProjectAreas } from "./project-areas.js";
 const sha = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const blocked = () => new Error("A operação contém caminhos ou commits que não puderam ser autorizados nesta Área.");
 
+/** Whether the operation would run a hook found in this folder. Throws when that cannot be known. */
+export function hasActiveHooks(folder: string, kind: "commit" | "push"): boolean {
+  const names = kind === "push" ? ["pre-push"] :
+    ["pre-commit", "prepare-commit-msg", "commit-msg", "post-commit", "post-index-change", "reference-transaction"];
+  return names.some((name) => {
+    try { accessSync(resolve(folder, name), constants.X_OK); return true; }
+    catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" || code === "ENOTDIR" || (code === "EACCES" && process.platform !== "win32")) return false;
+      throw blocked();
+    }
+  });
+}
+
 /** A Git object is always inspected from the repository root, never from a possibly nested repository. */
 export class AreaGit {
   readonly fingerprint: string;
@@ -30,17 +44,7 @@ export class AreaGit {
   async assertPublishable(kind: "commit" | "push") {
     const hooks = (await this.git("rev-parse", "--path-format=absolute", "--git-path", "hooks")).trim();
     if (!hooks || /[\r\n]/.test(hooks)) throw blocked();
-    const names = kind === "push" ? ["pre-push"] :
-      ["pre-commit", "prepare-commit-msg", "commit-msg", "post-commit", "post-index-change", "reference-transaction"];
-    for (const name of names) {
-      try { accessSync(resolve(hooks, name), constants.X_OK); }
-      catch (error) {
-        const code = (error as NodeJS.ErrnoException).code;
-        if (code === "ENOENT" || code === "ENOTDIR" || (code === "EACCES" && process.platform !== "win32")) continue;
-        throw blocked();
-      }
-      throw new Error("Há hooks Git ativos. Use a Central Git do projeto para executar as verificações obrigatórias.");
-    }
+    if (hasActiveHooks(hooks, kind)) throw new Error("Há hooks Git ativos. Use a Central Git do projeto para executar as verificações obrigatórias.");
     this.assertCurrent();
   }
 

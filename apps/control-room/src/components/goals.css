@@ -1,0 +1,25 @@
+.goals-page .goal-status-running, .goals-page .goal-status-ready { border-color: var(--accent); color: var(--text-strong); }
+.goals-page .goal-status-completed { border-color: var(--success); color: var(--success); }
+.goals-page :is(.goal-status-waiting_approval, .goal-status-paused, .goal-status-blocked, .goal-status-expired) { border-color: var(--warning); color: var(--warning); }
+.goals-page .goal-status-failed { border-color: var(--danger); color: var(--danger); }
+.goals-page [role="alert"] { color: var(--danger); }
+.goal-section { padding: 14px 16px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); }
+.goal-section.needs-you { border-color: var(--warning); }
+.goal-objective, .goal-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.goals-page .goal-meters { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); gap: 12px; margin: 0; padding: 0; list-style: none; }
+.goal-meters li { display: grid; align-content: start; gap: 4px; }
+.goal-meters progress { width: 100%; accent-color: var(--accent); }
+.goals-page pre { max-width: 100%; max-height: 22rem; margin: 0; padding: 10px 12px; overflow: auto; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-subtle); color: var(--text); font-size: var(--type-meta); white-space: pre-wrap; overflow-wrap: anywhere; }
+.goal-change { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); gap: 10px; }
+.goal-change > div { display: grid; gap: 4px; min-width: 0; align-content: start; }
+.goal-section label:not(.automation-check) { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; margin: 0; }
+.goals-page code { font-size: var(--type-meta); overflow-wrap: anywhere; }
+.goals-page ul.goal-list { display: grid; gap: 6px; margin: 0; padding-inline-start: 1.2rem; }
+.goals-page dialog form { padding: 0; }
+.goal-memories, .goal-memories > div { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.goal-memories > div > button { justify-self: start; max-width: 100%; text-align: start; white-space: normal; overflow-wrap: anywhere; }
+.goals-page .goal-memories .project-brief-opt-in input { width: auto; margin: 0; accent-color: var(--accent); }
+@media (max-width: 760px) {
+  .goals-page .orchestration-actions > :is(button, a) { flex: 1 1 100%; justify-content: center; }
+  .goal-section, .goals-page .orchestration-item { padding: 12px; }
+}

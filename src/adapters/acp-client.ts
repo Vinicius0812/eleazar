@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 
 import * as acp from "@agentclientprotocol/sdk";
 
+import { agentSlots } from "../core/agent-slots.js";
 import { gitEnvironment } from "../core/git-environment.js";
 import { recordedAutonomy, type EffectiveAutonomy } from "../core/autonomy.js";
 import { agentProcesses, terminateProcessTree } from "./process-tree.js";
@@ -148,7 +149,12 @@ export class AcpClient {
     if (request.acceptModel && !request.model) {
       return { provider: this.provider, status: "error", response: "", durationMs: 0, error: "A política exige um modelo ACP explícito." };
     }
-    const startedAt = Date.now();
+    let startedAt = Date.now();
+    let release: (() => void) | undefined;
+    /** Settles when a process that resisted finally ends. Until then the turn keeps its slot. */
+    let unended = null as Promise<void> | null;
+    const { onProcessUnended } = request;
+    request = { ...request, onProcessUnended: (ended) => { unended = ended; onProcessUnended?.(ended); } };
     let sessionId: string | undefined;
     const response = new ResponseText();
     const observed = new ObservedSettings();
@@ -157,6 +163,16 @@ export class AcpClient {
     const configured = turnLimits();
     const limits: ConnectionLimits = { totalMs: request.timeoutMs ?? configured.totalMs, idleMs: request.idleTimeoutMs ?? configured.idleMs };
     try {
+      // Every turn of every agent passes here, so this is where the limits of the host apply to all of them. Inspections
+      // send no prompt and take no slot.
+      let waited = false;
+      release = await agentSlots.acquire(this.provider, { signal: request.signal, onWait: (waiting) => { waited = true; request.onSlotWait?.(waiting); },
+        ...(request.timeoutIncludesWait && limits.totalMs !== null ? { timeoutMs: limits.totalMs } : {}) });
+      if (waited) {
+        if (request.timeoutIncludesWait && limits.totalMs !== null) limits.totalMs = Math.max(1, limits.totalMs - (Date.now() - startedAt));
+        startedAt = Date.now();
+        request.assertCurrentPolicy?.();
+      }
       const result = await this.withConnection(request, limits, async (agent, state, setActiveSession) => {
         if (request.images?.length && state.capabilities.promptCapabilities?.image !== true) {
           throw new Error("O provedor selecionado não recebe imagens. Escolha um provedor compatível ou envie somente texto.");
@@ -271,8 +287,13 @@ export class AcpClient {
     } catch (error) {
       return { provider: this.provider, status: "error", response: response.text, durationMs: Date.now() - startedAt,
         // A warning here means that the process may still be alive.
-        ...(!turn.prompted && !warnings.length && !request.signal?.aborted ? { notStarted: true as const } : {}),
+        ...(turn.prompted || warnings.length ? {} : request.signal?.aborted ? { unprompted: true as const } : { notStarted: true as const }),
         ...(sessionId ? { sessionId } : {}), ...(turn.usage ? { usage: turn.usage } : {}), ...(warnings.length ? { warnings } : {}), error: error instanceof Error ? error.message : String(error) };
+    } finally {
+      if (release) {
+        if (unended) void unended.then(release, release);
+        else release();
+      }
     }
   }
 
@@ -296,6 +317,8 @@ export class AcpClient {
     };
     const runtime = await this.deps.resolveRuntime();
     const { command, args } = this.deps.launch(runtime);
+    // What a previous host left running is ended before any new agent.
+    if (agentProcesses.ready) await agentProcesses.ready;
     request.assertAreaScope?.();
     agentProcesses.assertOpen();
     const environment = (request.lean && this.deps.leanEnvironment) || this.deps.environment;
@@ -514,15 +537,14 @@ export class AcpClient {
       // The ACP bridge may spawn a native CLI; it was spawned detached (POSIX), so its group is ours.
       // The turn is already decided here, so a process that resists is reported and never replaces its result. It
       // stays in `agentProcesses` until it exits, and the host tries again to end it on shutdown.
-      try { await terminateProcessTree(child, { groupIsolated: process.platform !== "win32" }); }
-      catch (error) {
+      try {
+        await terminateProcessTree(child, { groupIsolated: process.platform !== "win32", ...agentProcesses.guarded(child) });
+        await agentProcesses.confirmEnd(child);
+      } catch (error) {
         const warning = `O processo do agente ${this.provider} pode continuar aberto: ${error instanceof Error ? error.message : String(error)}`;
         warnings.push(warning);
         console.warn(warning);
-        request.onProcessUnended?.(new Promise<void>((resolve) => {
-          if (child.exitCode !== null || child.signalCode !== null) resolve();
-          else child.once("exit", () => resolve());
-        }));
+        request.onProcessUnended?.(agentProcesses.whenEnded(child));
       }
       // Each channel closes even if another one fails.
       for (const close of [() => connection.close(), () => child.stdin.end(), () => child.stdout.destroy(), () => child.stderr.destroy()]) {

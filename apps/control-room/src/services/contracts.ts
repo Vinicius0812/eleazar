@@ -35,12 +35,26 @@ export interface SkillInput { name: string; description?: string; content: strin
 export type CatalogImportSource = { files: Array<{ path: string; text: string }> } | { zipBase64: string };
 export type CatalogImportStatus = "new" | "same" | "conflict";
 export type CatalogConflictChoice = "skip" | "replace" | "duplicate";
+export interface CatalogImportChange {
+  field: "name" | "description" | "content" | "role" | "instructions" | "skills" | "provider" | "model";
+  lines: Array<import("../../../../src/core/text-diff.js").DiffLine>;
+  /** Part of the text looked like a secret and was left out. */
+  redacted: boolean;
+}
+/**
+ * `id`, `changes` and the names of the copy are absent in older hosts, which only take one choice for the whole import.
+ * The copy gets the first of `duplicateNames` not used by an earlier duplicated item; `duplicateName` is the one when all are duplicated.
+ */
+export interface CatalogImportItem { id?: string; name: string; status: CatalogImportStatus; path: string; changes?: CatalogImportChange[]; duplicateName?: string; duplicateNames?: string[]; }
 export interface CatalogImportPreview {
-  skills: Array<{ name: string; origin: SkillSource; status: CatalogImportStatus; path: string }>;
-  agents: Array<{ name: string; status: CatalogImportStatus; path: string; missingSkills: string[] }>;
+  revision?: string;
+  skills: Array<CatalogImportItem & { origin: SkillSource }>;
+  agents: Array<CatalogImportItem & { skills?: string[]; missingSkills: string[] }>;
   ignored: string[];
   warnings: string[];
 }
+/** Decisions by item, valid only for the preview with this revision. */
+export interface CatalogImportReview { revision: string; decisions: Record<string, CatalogConflictChoice>; }
 export interface CatalogImportResult {
   skills: { added: string[]; replaced: string[]; skipped: string[] };
   agents: { added: string[]; replaced: string[]; skipped: string[] };
@@ -48,6 +62,17 @@ export interface CatalogImportResult {
   skillsTotal: number;
   agentsTotal: number;
 }
+export interface CatalogUndoGroup {
+  /** Added by the import. */
+  removed: Array<{ id: string; name: string }>;
+  /** Replaced by the import; `changes` go from the imported version back to the original. */
+  restored: Array<{ id: string; name: string; changes: CatalogImportChange[] }>;
+}
+/** `blocked` lists why it cannot be undone now. The confirmation repeats `revision`. */
+export type CatalogUndoPreview = { available: false } | {
+  available: true; revision: string; importedAt: string; expiresAt: string; blocked: string[]; skills: CatalogUndoGroup; agents: CatalogUndoGroup;
+};
+export interface CatalogUndoResult { skills: { removed: number; restored: number }; agents: { removed: number; restored: number }; }
 export interface AgentProfileInput { name: string; role?: string; instructions?: string; skillIds?: string[]; provider?: string | null; model?: string | null; }
 export interface Run { id: string; taskId: string; provider: string | null; status: ExecutionStatus; startedAt: string | null; finishedAt: string | null; summary: string | null; prompt?: string | null; output?: string | null; usage?: TokenUsage | null; transport?: "acp" | "legacy" | null; model?: string | null; sessionId?: string | null; }
 export interface ExecutionDetail { execution: Run; task: Task; project: Project; logs: LogEntry[]; files: ExecutionFileChange[]; history: Run[]; events?: ExecutionEvent[]; permissions?: ExecutionPermission[]; feedback?: import("../../../../src/core/routing-intelligence-types.js").ExecutionFeedback; }
@@ -190,6 +215,8 @@ export type HostConnection =
 
 export interface BrainContextPreviewData { projectId: string; areaId: string; mode: "preview-only"; bytes: number; digest: string; context: string; items: Array<{ path: string; kind: "note" | "profile" | "skill"; revision: string; bytes: number; content: string }> }
 export interface ControlRoomClient {
+  /** Goals: registration, plans and supervised execution. Absent in an older client. */
+  goals?: import("./goal-client.js").GoalClient;
   previewBrainContext?(scope: AreaScope, references: readonly import("./chat-reference-types.js").ChatReference[]): Promise<BrainContextPreviewData>;
   checkHost?(): Promise<HostConnection>;
   restartHost?(): Promise<void>;
@@ -350,7 +377,10 @@ export interface ControlRoomClient {
   /** The whole catalog as a .zip: skills/<nome>/SKILL.md and agents/<nome>.json. */
   exportCatalog(): Promise<{ blob: Blob; fileName: string }>;
   previewCatalogImport(source: CatalogImportSource): Promise<CatalogImportPreview>;
-  importCatalog(source: CatalogImportSource, conflicts: CatalogConflictChoice): Promise<CatalogImportResult>;
+  importCatalog(source: CatalogImportSource, conflicts: CatalogConflictChoice, review?: CatalogImportReview): Promise<CatalogImportResult>;
+  /** What undoing the last import would do. Reading it changes nothing. */
+  previewCatalogUndo(): Promise<CatalogUndoPreview>;
+  undoCatalogImport(revision: string): Promise<CatalogUndoResult>;
   createSkill(input: SkillInput): Promise<Skill>;
   updateSkill(skillId: string, input: SkillInput): Promise<Skill>;
   deleteSkill(skillId: string): Promise<Skill[]>;

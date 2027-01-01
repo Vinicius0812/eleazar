@@ -8,7 +8,7 @@ import type { GoalDefinition } from "./goal-types.js";
 /** Pure rules of the "night" profile. They only restrict, and the clock comes from the caller. No Node imports here. */
 
 export const goalNightTimeZone = "America/Sao_Paulo";
-/** Lot 10.5 may turn it on. Until then every start needs the confirmation that someone is following it. */
+/** Only an explicit human approval turns it on. Until then every start needs the confirmation that someone is following it. */
 export const goalUnattendedAvailable: boolean = false;
 /** The turn is interrupted before the cutoff, so that its process has already ended by then. */
 const teardownMs = 30_000;

@@ -24,7 +24,8 @@ const oldestVersion = 6;
 const createdTables: ReadonlyArray<readonly [version: number, names: readonly string[]]> = [
   [7, ["goals", "goal_versions", "goal_areas", "goal_events", "goal_reservations"]], [8, ["goal_plans", "goal_plan_decisions"]],
   [9, ["goal_runs", "goal_step_attempts", "goal_run_events"]], [10, ["goal_reviews"]], [12, ["goal_worktrees"]],
-  [13, ["goal_approvals", "goal_approval_decisions"]], [14, ["goal_actions"]]
+  [13, ["goal_approvals", "goal_approval_decisions"]], [14, ["goal_actions"]],
+  [15, ["goal_checkpoints", "goal_send_phases", "goal_worktree_states"]]
 ];
 /** Tables a version still lacks. */
 const missingTables = (from: number) => createdTables.flatMap(([version, names]) => version > from ? names : []).sort();
@@ -121,10 +122,10 @@ async function rehearse(live: string, folder: string, signal?: AbortSignal): Pro
     onlyGoalTablesChanged: final.tables.size === baseline.size && changed.every((name) => goalTableNames.includes(name)),
     planningReservedNothing: !changedByPlans.includes("goal_reservations"),
     planningExecutedNothing: !changedByPlans.some((name) => /^goal_(?:review|run|step)/.test(name)),
-    onlySyntheticPlans: ["goal_plans", "goal_plan_decisions"].every((name) => added(baseline, planned, name) === 3 && added(planned, final.tables, name) === 3),
-    // Three starts of the first goal, with one send, and the start that was cut.
-    onlySyntheticRuns: added(planned, final.tables, "goal_runs") === 4 && added(planned, final.tables, "goal_step_attempts") === 2
-      && added(planned, final.tables, "goal_reservations") === 2 && added(planned, final.tables, "goal_reviews") === 2,
+    onlySyntheticPlans: ["goal_plans", "goal_plan_decisions"].every((name) => added(baseline, planned, name) === 3 && added(planned, final.tables, name) === 5),
+    // Three starts of the first goal, with one send, the start that was cut, and the one cut before the send with its resumption.
+    onlySyntheticRuns: added(planned, final.tables, "goal_runs") === 6 && added(planned, final.tables, "goal_step_attempts") === 4
+      && added(planned, final.tables, "goal_reservations") === 4 && added(planned, final.tables, "goal_reviews") === 2,
     onlySyntheticIsolation: added(baseline, final.tables, "goal_worktrees") === 1 && added(baseline, final.tables, "goal_approvals") === 1
       // The recovery may also have closed what the copied database had pending.
       && added(baseline, final.tables, "goal_approval_decisions") >= 1 && added(baseline, final.tables, "goal_actions") === 3
@@ -155,6 +156,7 @@ function readExistingGoals(copy: string): number | null {
       store.goalRuns.listGoalReviews(id);
       store.goalRuns.listGoalApprovals(id);
       store.goalWorktrees.listGoalWorktrees(id);
+      store.goalRuns.listGoalCheckpoints(id);
       return goal !== null && store.goalActions.listGoalActions(id, everyAction).items.length === 0;
     }) ? ids.length : null;
   } catch { return null; } finally { store.close(); }
@@ -244,7 +246,8 @@ async function exerciseGoals(copy: string, folder: string): Promise<{ checks: Re
 
   // The real executor, verifier and controls. Only the agent is simulated: no process, no network and no consumption record.
   let sends = 0;
-  const withExecution = async <T>(work: (parts: { controls: LocalGoalControls; executor: GoalExecutor; plans: LocalGoalPlanService; goals: LocalGoalService; store: SqliteControlRoomStore }) => T | Promise<T>): Promise<T> => {
+  const withExecution = async <T>(work: (parts: { controls: LocalGoalControls; executor: GoalExecutor; plans: LocalGoalPlanService; goals: LocalGoalService; store: SqliteControlRoomStore }) => T | Promise<T>,
+    now?: () => Date): Promise<T> => {
     const store = new SqliteControlRoomStore(copy);
     try {
       const service = new ControlRoomService(store);
@@ -252,7 +255,7 @@ async function exerciseGoals(copy: string, folder: string): Promise<{ checks: Re
       const goals = new LocalGoalService({ store: store.goals, service, providers });
       const plans = new LocalGoalPlanService({ goals, store: store.goals, service, providers });
       const verifier = new LocalGoalVerifier({ service, runs: store.goalRuns });
-      const executor = new GoalExecutor({ goals: store.goals, runs: store.goalRuns, check: (goal, record, steps) => { plans.assertRunnable(goal, record, steps); }, verifier,
+      const executor = new GoalExecutor({ goals: store.goals, runs: store.goalRuns, check: (goal, record, steps) => { plans.assertRunnable(goal, record, steps); }, verifier, ...(now ? { now } : {}),
         dispatcher: {
           prepare: async () => ({ provider, model: null }),
           send: async () => { sends += 1; return { sent: true, ok: true, tokens: 120, durationMs: 5, model: null, executionId: null, failure: null }; }
@@ -339,8 +342,32 @@ async function exerciseGoals(copy: string, folder: string): Promise<{ checks: Re
     worktrees: store.goalWorktrees.listGoalWorktrees(cutId), approvals: store.goalRuns.listGoalApprovals(cutId), actions: store.goalActions.listGoalActions(cutId, everyAction).items,
     lateRefused: refused(() => { store.goalActions.recordGoalAction({ ...store.goalActions.listGoalActions(cutId, everyAction).items[0]! }); }, 409)
   }));
+  const sendsAfterCut = sends;
+
+  // The host died after the reservation and before handing over the prompt: only this case may be sent, and only when asked.
+  const unsentId = approve("Queda antes do envio");
+  await withExecution(({ goals, plans, store }) => {
+    const { requestId, expectedRevision, planVersion, definitionVersion } = request(goals.get(unsentId));
+    const check: Parameters<typeof store.goalRuns.startGoalRun>[1] = (goal, record, steps) => { plans.assertRunnable(goal, record, steps); };
+    const { run } = store.goalRuns.startGoalRun({ id: requestId, goalId: unsentId, expectedRevision, planVersion, definitionVersion, now: new Date() }, check);
+    store.goalRuns.beginGoalStep({ runId: run.id, stepId: "conferir", provider, model: null, expectedRevision: goals.get(unsentId).revision, now: new Date(), tracked: true }, check);
+  });
+  const unsent = await withExecution(({ controls, executor }) => ({ recovered: executor.recoverInterrupted(), view: controls.view(unsentId) }));
+  const sendsAfterUnsent = sends;
+  const unsentResumed = await withExecution(async ({ controls, executor, goals }) => {
+    controls.resume(unsentId, request(goals.get(unsentId), { confirmResume: true }));
+    await executor.settled(unsentId);
+    return controls.view(unsentId);
+  });
+
+  // Only this goal is started with the later clock: the ones the copied database already had are left alone.
+  const overdueId = approve("Prazo vencido");
+  const start = ({ controls, goals }: { controls: LocalGoalControls; goals: LocalGoalService }) =>
+    refused(() => controls.start(overdueId, request(goals.get(overdueId))), 409) && goals.get(overdueId).status === "expired";
+  const overdueRefused = await withExecution(start, () => new Date(Date.parse(definition.limits.deadline) + 60_000)) && await withExecution(start);
+
   // One statement at a time, over rows that exist: without the trigger it would really change the copy.
-  const immutable = open(copy, (db) => ["goal_worktrees", "goal_approvals", "goal_approval_decisions", "goal_actions"].every((name) =>
+  const immutable = open(copy, (db) => ["goal_worktrees", "goal_approvals", "goal_approval_decisions", "goal_actions", "goal_checkpoints"].every((name) =>
     [`UPDATE ${name} SET rowid = rowid`, `DELETE FROM ${name}`].every((sql) => {
       try { db.exec(sql); return false; } catch (error) { return error instanceof Error && error.message.includes("append-only"); }
     })));
@@ -352,7 +379,12 @@ async function exerciseGoals(copy: string, folder: string): Promise<{ checks: Re
       && isDeepStrictEqual(finished.goal.completion?.checks.map(({ kind }) => kind).sort(), ["file", "operator_review"]),
     executionSentOnce: sentOnce,
     recoveryPausedTheCut: recovery.recovered === 1 && recovery.again === 0 && cut.goal.status === "paused" && cut.run?.status === "paused" && cut.attempts[0]?.state === "interrupted",
-    recoveryResentNothing: recovery.resumeRefused && cut.next?.action === "replan" && sends === 1,
+    recoveryResentNothing: recovery.resumeRefused && cut.next?.action === "replan" && sendsAfterCut === 1,
+    unsentWaitedForOperator: unsent.recovered === 1 && unsent.view.attempts[0]?.state === "not_sent" && unsent.view.goal.usage.attempts === 0 && unsent.view.next?.action === "send" && sendsAfterUnsent === 1,
+    unsentResumedOnce: sends === 2 && unsentResumed.goal.usage.attempts === 1 && isDeepStrictEqual(unsentResumed.attempts.map(({ state }) => state), ["not_sent", "verifying"]),
+    overdueNeverStarted: overdueRefused,
+    checkpointsSurvivedRestart: cut.checkpoint?.moment === "run_ended" && cut.checkpoint.status === "paused" && cut.checkpoint.next?.action === "replan"
+      && cut.checkpoint.approvals.pending === 0 && finished.checkpoint?.status === "completed" && finished.checkpoint.next === null,
     legacyWriteRefused,
     isolationSurvivedRestart: isolated.worktrees.length === 1 && isolated.worktrees[0]!.sourceDirty && isolated.worktrees[0]!.branch === "eleazar/meta-sintetica",
     restartClosedApproval: isolated.approvals.length === 1 && isolated.approvals[0]!.outcome === "cancelled",

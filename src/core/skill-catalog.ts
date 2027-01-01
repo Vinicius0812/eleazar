@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 
-import type { AgentProfile, ControlRoomStore, ControlRoomTask, Skill, SkillSource } from "./control-room.js";
+import type { AgentProfile, CatalogUse, ControlRoomStore, ControlRoomTask, Skill, SkillSource } from "./control-room.js";
 import { isProviderName } from "./contracts.js";
 
 /** A SKILL.md read from another tool's folder, before it becomes an Eleazar skill. */
@@ -20,7 +20,8 @@ export interface SkillInput { name: string; description?: string; content: strin
 export interface AgentProfileInput { name: string; role?: string; instructions?: string; skillIds?: readonly string[]; provider?: string | null; model?: string | null; }
 
 /** Caps keep the prompt reasonable: an agent gets the skill's guidance, not a book. */
-const maxSkillChars = 60_000;
+export const maxSkillChars = 60_000;
+export const maxInstructionChars = 20_000;
 const maxBriefingChars = 120_000;
 
 export function contentHash(content: string): string { return createHash("sha256").update(content).digest("hex"); }
@@ -34,6 +35,21 @@ export class SkillCatalog {
 
   listSkills(): Skill[] { return this.store.listSkills(); }
   listAgents(): AgentProfile[] { return this.store.listAgentProfiles(); }
+  /** All or nothing. */
+  change<T>(operation: () => T): T { return this.store.changeCatalog(operation); }
+
+  /** Tasks and chat messages that name a skill or an agent. */
+  uses(): CatalogUse[] { return this.store.listCatalogUses(); }
+
+  /** Puts originals back exactly as they were, dates included, and removes what was added. The caller checks that it is safe. */
+  revert(change: { skills: readonly Skill[]; agents: readonly AgentProfile[]; addedSkills: readonly string[]; addedAgents: readonly string[] }): void {
+    this.change(() => {
+      for (const skill of change.skills) this.store.saveSkill(skill);
+      for (const agent of change.agents) this.store.saveAgentProfile(agent);
+      for (const id of change.addedAgents) this.store.deleteAgentProfile(id);
+      for (const id of change.addedSkills) this.store.deleteSkill(id);
+    });
+  }
 
   /** `origin` keeps where an imported bundle says the skill came from; it is still the Eleazar's own copy. */
   createSkill(input: SkillInput, origin: SkillSource = "eleazar"): Skill {
@@ -156,7 +172,7 @@ export class SkillCatalog {
   private validAgent(input: AgentProfileInput): Omit<AgentProfile, "id" | "createdAt" | "updatedAt"> {
     const name = input.name.trim();
     if (!name || name.length > 80) throw new Error("Informe um nome de ate 80 caracteres para o agente.");
-    if ((input.instructions ?? "").length > 20_000) throw new Error("As instrucoes do agente passam de 20000 caracteres.");
+    if ((input.instructions ?? "").length > maxInstructionChars) throw new Error(`As instrucoes do agente passam de ${maxInstructionChars} caracteres.`);
     const skillIds = [...new Set(input.skillIds ?? [])];
     if (skillIds.some((id) => !this.store.getSkill(id))) throw new Error("Skill nao encontrada.");
     const provider = input.provider?.trim() || null;

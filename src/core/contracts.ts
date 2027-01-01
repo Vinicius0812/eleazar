@@ -155,7 +155,7 @@ export interface AgentVerification {
 
 export interface AgentRunRequest {
   autonomy?: import("./autonomy.js").EffectiveAutonomy;
-  /** Final host check after asynchronous routing, before handing the turn to an adapter. */
+  /** Final host check after asynchronous routing, before handing the turn to an adapter, and again after waiting for a slot. */
   assertCurrentPolicy?(): void;
   /** Called by the orchestrator once routing is over, immediately before the chosen adapter receives the turn. */
   onDispatch?(provider: ProviderName): void;
@@ -204,6 +204,10 @@ export interface AgentRunRequest {
   signal?: AbortSignal;
   /** Hard limit for the whole turn. */
   timeoutMs?: number;
+  /** The wait for a slot of the host also spends `timeoutMs`, for turns that end at a fixed time. */
+  timeoutIncludesWait?: true;
+  /** Tells when the turn starts and stops waiting for a slot of the host. Nothing was sent meanwhile. */
+  onSlotWait?: (waiting: boolean) => void;
   /** Ends the turn when the agent sends nothing for this long; time spent waiting for the operator does not count. */
   idleTimeoutMs?: number;
   onUpdate?: (update: AgentUpdate) => void;
@@ -262,6 +266,8 @@ export interface AgentRunResult {
    * an unknown turn is never repeated.
    */
   notStarted?: true;
+  /** The same proof for a turn interrupted by the host, which `notStarted` leaves out so that nobody takes it as a refusal. */
+  unprompted?: true;
   /** Problems that did not change the outcome, such as an agent process that did not end in time. */
   warnings?: string[];
 }

@@ -28,10 +28,14 @@ import { isolatedGroup, isolationReader } from "../core/isolation.js";
 import { groupChatDemo } from "./group-chat-demo.js";
 import { AcpConversationAgent } from "../adapters/acp-conversation-agent.js";
 import { createControlRoomBackup } from "../persistence/control-room-backup.js";
+import { HostConditions } from "./host-conditions.js";
 import { controlRoomRestartExitCode, HostMaintenance, scheduleAutomaticBackup } from "./host-maintenance.js";
 import { acquireHostLock, assertPortFree, listenError, type HostLock } from "./host-lock.js";
 import { shutDownHost } from "./host-shutdown.js";
 import { agentProcesses } from "../adapters/process-tree.js";
+import { AgentProcessGuard } from "../adapters/process-guard.js";
+import { containHost, WindowsProcesses } from "../adapters/windows-processes.js";
+import { agentSlots } from "../core/agent-slots.js";
 
 // Snapshot dedicated credentials and immediately scrub the child-process environment.
 const groupLive = configureGroupApis(process.env);
@@ -43,6 +47,10 @@ const databasePath = join(stateDirectory, "control-room.sqlite");
 // Opening the store already migrates, and the recovery below ends every execution on record: only the owner may do it.
 const lock = await claimHost();
 const store = openStore();
+// First of all, so everything this host starts is born contained.
+const processGuard = await guardProcesses();
+// Tasks, chats, coordinations, reviews, automations and goals share the limits of the settings.
+agentSlots.configure(() => store.getExecutionLimits());
 store.recoverInterruptedExecutions("Host local reiniciado; execucao interrompida. Use Retomar para continuar de onde parou.");
 store.failStreamingConversationMessages(restartedAnswerError, new Date().toISOString());
 store.consumption.interruptOpenCalls(new Date().toISOString());
@@ -88,8 +96,19 @@ const goalExecution: GoalExecution = createGoalExecution({ goals, plans: goalPla
   audit: store.goalActions,
   // Turned off, no worktree is created, and a goal that has one still never uses the original folder.
   isolation: { store: store.goalWorktrees, git: runGit, ...(isolate ? { provisioner: new GitWorktreeProvisioner(join(stateDirectory, "goal-worktrees"), runGit) } : {}) },
+  sendIssue: (): string | null => conditions.issue() ?? (host.inMaintenance ? "O Eleazar está em manutenção. Nada foi enviado." : null),
+  availability: (id) => providers.accountAvailability(id),
   onError: (error) => { console.error("Falha ao registrar o fim da execução de uma meta:", error instanceof Error ? error.message : error); } });
 goalExecution.executor.recoverInterrupted();
+// Goals only: tasks, chats and automations keep their own rules. What stops here never goes on by itself.
+const conditions = new HostConditions({
+  onInterrupted: (kind, reason) => {
+    console.warn(kind === "suspended" ? "Suspensão do computador: metas em execução pausadas." : "Mudança do relógio: metas em execução pausadas.");
+    goalExecution.interrupt(reason);
+  },
+  onSteady: expireOverdueGoals
+});
+expireOverdueGoals();
 const automaticBackupHours = Number(process.env.ELEAZAR_CONTROL_ROOM_BACKUP_HOURS ?? "0");
 if (!Number.isInteger(automaticBackupHours) || automaticBackupHours < 0 || automaticBackupHours > 168) {
   throw new Error("ELEAZAR_CONTROL_ROOM_BACKUP_HOURS deve ser um número inteiro entre 0 e 168.");
@@ -133,6 +152,8 @@ const shutdown = () => {
   ending = true;
   const reason = "O Eleazar foi encerrado durante a execução.";
   stopBackups?.();
+  conditions.close();
+  goalExecution.quotaResume.close();
   host.close();
   server.close();
   server.closeAllConnections();
@@ -148,15 +169,17 @@ const shutdown = () => {
       () => terminals.closeAll()
     ],
     endProcesses: (timeoutMs) => agentProcesses.close(timeoutMs),
-    finish: [() => store.close(), () => lock.release()]
+    finish: [() => processGuard?.close(), () => store.close(), () => lock.release()]
   }).then((code) => process.exit(code), () => process.exit(1));
 };
 for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, shutdown);
 // Windows delivers no SIGTERM: the launcher asks by closing the IPC channel, which also closes if the launcher dies.
 process.on("disconnect", shutdown);
 if (process.connected === false) shutdown(); // it closed while this module was loading
-// The desktop app shows how much memory its server uses. The answer is only that number.
+// The desktop app shows how much memory its server uses. The answer is only that number. It also tells when the computer
+// sleeps, wakes up or loses the network.
 process.on("message", (message) => {
+  if (!ending) conditions.receive(message);
   if (message === "eleazar:resources" && process.connected) process.send?.({ rss: process.memoryUsage().rss }, undefined, undefined, () => undefined);
 });
 server.once("error", (error) => {
@@ -167,6 +190,7 @@ server.once("error", (error) => {
 server.listen(port, "127.0.0.1", () => {
   console.log(`Eleazar Control Room API: http://127.0.0.1:${port}`);
   automations.start();
+  if (!ending) conditions.start();
 });
 
 async function claimHost(): Promise<HostLock> {
@@ -175,6 +199,26 @@ async function claimHost(): Promise<HostLock> {
     try { await assertPortFree(port); return owned; }
     catch (error) { owned.release(); throw error; }
   } catch (error) { return refuse(error); }
+}
+/** Only on Windows: elsewhere each agent leads its own process group. ELEAZAR_PROCESS_JOB=off skips the Job Object. */
+async function guardProcesses(): Promise<AgentProcessGuard | null> {
+  if (process.platform !== "win32") return null;
+  const refused = process.env.ELEAZAR_PROCESS_JOB?.toLowerCase() === "off" ? "desligado por ELEAZAR_PROCESS_JOB" : await containHost();
+  if (refused) console.warn(`Contenção de processos inativa (${refused}). Depois de uma queda, só os processos registrados serão encerrados no próximo início.`);
+  const guard = new AgentProcessGuard({ system: new WindowsProcesses(), journalPath: join(stateDirectory, "agent-processes.json"), contained: refused === null });
+  agentProcesses.useGuard(guard, guard.recover().then(({ recorded, ended, survivors, unidentified, verified }) => {
+    if (recorded || unidentified) {
+      console.log(`Processos da execução anterior: ${recorded} registrados, ${ended} encerrados agora, ${survivors.length} ainda abertos` +
+        `${unidentified ? `, ${unidentified} sem identidade confirmada` : ""}${verified ? "." : "; conferência indisponível."}`);
+    }
+    if (survivors.length) console.warn(`Processos de agente da execução anterior resistiram: PID ${survivors.join(", ")}.`);
+  }));
+  return guard;
+}
+/** Never throws: it also runs from a timer, and the database may be busy. The next pass tries again. */
+function expireOverdueGoals(): void {
+  try { goalExecution.executor.expireOverdue(); }
+  catch (error) { console.error("Falha ao encerrar metas vencidas:", error instanceof Error ? error.message : error); }
 }
 /** A failed migration was already rolled back; a newer database was not touched. Either way the operator reads why. */
 function openStore(): SqliteControlRoomStore {

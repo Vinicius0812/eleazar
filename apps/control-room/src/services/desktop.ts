@@ -28,7 +28,7 @@ export function desktopBridge(): DesktopBridge | undefined {
   return (window as Window & { eleazarDesktop?: DesktopBridge }).eleazarDesktop;
 }
 
-const screens = /^#\/(?:tasks(?:\/[\w.~%-]+(?:\/publish)?)?|inbox|automations|providers|settings\/diagnostics)$/;
+const screens = /^#\/(?:tasks(?:\/[\w.~%-]+(?:\/publish)?)?|goals(?:\/[\w.~%-]+)?|inbox|automations|providers|settings\/diagnostics)$/;
 const written = 'textarea, input:not([type="checkbox"]):not([type="radio"]):not([type="search"]), [contenteditable]';
 
 /** Opens the screen of a clicked notice, asking first when something typed on the current one could be lost. */

@@ -87,6 +87,18 @@ describe("Padrões por finalidade", () => {
   });
 });
 
+describe("Metas", () => {
+  it("opens from navigation and says when the server does not have them", async () => {
+    window.location.hash = "#/projects";
+    const user = userEvent.setup();
+    render(<App client={client()} />);
+    await user.click(await screen.findByRole("link", { name: "Metas" }));
+    expect(await screen.findByRole("heading", { name: "Metas", level: 1 })).toBeInTheDocument();
+    expect(screen.getByText("As metas não estão disponíveis neste servidor.")).toBeInTheDocument();
+    expect(window.location.hash).toBe("#/goals");
+  });
+});
+
 describe("Automações", () => {
   it("opens from navigation", async () => {
     window.location.hash = "#/projects";
@@ -861,6 +873,280 @@ describe("Skills and agents", () => {
     expect(await screen.findByText(/Importação concluída/)).toBeInTheDocument();
   });
 
+  const free = { ...skill, id: "s2", slug: "livre", name: "livre", description: "", sourcePath: null };
+
+  it("shows who uses each skill, filters by use and opens the agent and back by keyboard", async () => {
+    window.location.hash = "#/skills";
+    const controlled = client();
+    vi.spyOn(controlled, "listSkills").mockResolvedValue([skill, free]);
+    vi.spyOn(controlled, "listAgents").mockResolvedValue([agent]);
+    const user = userEvent.setup();
+    render(<App client={controlled} />);
+    const list = within(await screen.findByRole("list", { name: "Skills cadastradas" }));
+    expect(await list.findByRole("button", { name: /gerar-prompts.*Usada por 1 agente/ })).toBeInTheDocument();
+    await chooseOption(user, "Filtrar por uso", "unused");
+    expect(list.queryByRole("button", { name: /gerar-prompts/ })).not.toBeInTheDocument();
+    expect(list.getByRole("button", { name: /livre.*Nenhum agente usa/ })).toBeInTheDocument();
+    await user.type(screen.getByLabelText("Buscar skill"), "revisor");
+    expect(screen.getByText(/Nenhuma skill corresponde/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Limpar filtros" }));
+    expect(screen.getByLabelText("Buscar skill")).toHaveFocus();
+    await user.type(screen.getByLabelText("Buscar skill"), "revisor");
+    expect(list.getAllByRole("button")).toHaveLength(1);
+
+    await user.click(list.getByRole("button", { name: /gerar-prompts/ }));
+    expect(screen.getByRole("button", { name: "Salvar skill" })).toHaveAccessibleDescription(/Salvar muda o que eles recebem/);
+    screen.getByRole("link", { name: "Revisor" }).focus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(window.location.hash).toBe("#/agents/a1"));
+    expect(await screen.findByRole("form", { name: "Editar Revisor" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Revisor" })).toHaveFocus();
+    expect(within(screen.getByRole("navigation", { name: "Seções de configurações" })).getByRole("link", { name: "Agentes" })).toHaveAttribute("aria-current", "page");
+    act(() => window.history.back());
+    expect(await screen.findByRole("form", { name: "Editar gerar-prompts" })).toBeInTheDocument();
+  });
+
+  it("keeps the draft when deleting or leaving is cancelled, and closes the editor only after the deletion", async () => {
+    window.location.hash = "#/skills";
+    const controlled = client();
+    const snapshot = await controlled.getSnapshot();
+    vi.spyOn(controlled, "getSnapshot").mockResolvedValue({ ...snapshot, tasks: [...snapshot.tasks, { ...snapshot.tasks[0]!, id: "task-2", status: "queued", skillIds: ["s1"] }] });
+    const listSkills = vi.spyOn(controlled, "listSkills").mockResolvedValue([skill, free]);
+    vi.spyOn(controlled, "listAgents").mockResolvedValue([agent]);
+    const remove = vi.spyOn(controlled, "deleteSkill").mockRejectedValueOnce(new Error("Falha simulada."));
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const user = userEvent.setup();
+    try {
+      render(<App client={controlled} />);
+      await user.click(await screen.findByRole("button", { name: /gerar-prompts/ }));
+      await user.type(screen.getByLabelText("Conteúdo"), " rascunho");
+      await user.click(screen.getByRole("button", { name: "Excluir" }));
+      expect(confirm).toHaveBeenLastCalledWith(expect.stringMatching(/1 agente\(s\): Revisor[\s\S]*1 tarefa\(s\) em aberto[\s\S]*histórico/));
+      await user.click(screen.getByRole("button", { name: /livre/ }));
+      await user.click(screen.getByRole("link", { name: "Revisor" }));
+      expect(confirm).toHaveBeenCalledTimes(3);
+      expect(window.location.hash).toBe("#/skills");
+      expect(remove).not.toHaveBeenCalled();
+      expect(screen.getByLabelText("Conteúdo")).toHaveValue("# Gerar prompts rascunho");
+
+      confirm.mockReturnValue(true);
+      await user.click(screen.getByRole("button", { name: "Excluir" }));
+      expect(await screen.findByRole("alert")).toHaveTextContent("Falha simulada.");
+      expect(screen.getByLabelText("Conteúdo")).toHaveValue("# Gerar prompts rascunho");
+
+      remove.mockResolvedValue([free]);
+      listSkills.mockResolvedValue([free]);
+      await user.click(screen.getByRole("button", { name: "Excluir" }));
+      await waitFor(() => expect(screen.queryByRole("form", { name: /gerar-prompts/ })).not.toBeInTheDocument());
+      expect(screen.getByLabelText("Buscar skill")).toHaveFocus();
+    } finally { confirm.mockRestore(); }
+  });
+
+  it("does not present a skill as unused when the agents could not be read", async () => {
+    window.location.hash = "#/skills";
+    const controlled = client();
+    vi.spyOn(controlled, "listSkills").mockResolvedValue([skill]);
+    const listAgents = vi.spyOn(controlled, "listAgents").mockRejectedValue(new Error("offline"));
+    const user = userEvent.setup();
+    render(<App client={controlled} />);
+    expect(await screen.findByRole("button", { name: /gerar-prompts.*Uso não verificado/ })).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Filtrar por uso" })).toBeDisabled();
+    listAgents.mockResolvedValue([agent]);
+    await user.click(screen.getByRole("button", { name: "Tentar de novo" }));
+    expect(await screen.findByRole("button", { name: /gerar-prompts.*Usada por 1 agente/ })).toBeInTheDocument();
+  });
+
+  it("warns which agents a replacing import affects and cancels without importing", async () => {
+    window.location.hash = "#/skills";
+    const controlled = client();
+    vi.spyOn(controlled, "listSkills").mockResolvedValue([skill]);
+    vi.spyOn(controlled, "listAgents").mockResolvedValue([agent]);
+    vi.spyOn(controlled, "previewCatalogImport").mockResolvedValue({
+      skills: [{ name: "Gerar-Prompts", origin: "claude", status: "conflict", path: "SKILL.md" }], agents: [], ignored: [], warnings: [] });
+    const importCatalog = vi.spyOn(controlled, "importCatalog");
+    const user = userEvent.setup();
+    render(<App client={controlled} />);
+    await screen.findByRole("button", { name: /Usada por 1 agente/ });
+    await user.click(screen.getByRole("button", { name: "Importar" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Importar skills e agentes" }));
+    await user.click(dialog.getByRole("button", { name: /Entendi, escolher arquivos/ }));
+    const file = () => new File(["# Outra"], "SKILL.md", { type: "text/markdown" });
+    await user.upload(dialog.getByLabelText("Pasta do catálogo"), file());
+    expect(await dialog.findByText(/usada por Revisor/)).toBeInTheDocument();
+    expect(dialog.queryByText(/Substituir muda as skills/)).not.toBeInTheDocument();
+    await user.click(dialog.getByLabelText(/Substituir pelos importados/));
+    expect(dialog.getByText(/Substituir muda as skills que 1 agente\(s\).*Revisor/)).toBeInTheDocument();
+    await user.upload(dialog.getByLabelText("Pasta do catálogo"), file());
+    expect(await dialog.findByLabelText(/Manter os atuais/)).toBeChecked();
+    await user.click(dialog.getByRole("button", { name: "Cancelar" }));
+    expect(importCatalog).not.toHaveBeenCalled();
+  });
+
+  it("compares and decides each conflict, sums up the effects and asks for a new preview when the old one is refused", async () => {
+    window.location.hash = "#/skills";
+    const controlled = client();
+    vi.spyOn(controlled, "listSkills").mockResolvedValue([skill]);
+    vi.spyOn(controlled, "listAgents").mockResolvedValue([agent]);
+    const preview = vi.spyOn(controlled, "previewCatalogImport").mockResolvedValue({ revision: "r1", ignored: [], warnings: [],
+      skills: [{ id: "skill:0", name: "gerar-prompts", origin: "claude", status: "conflict", path: "SKILL.md", duplicateName: "gerar-prompts (importada)",
+        changes: [{ field: "content", redacted: false, lines: [{ kind: "removed", text: "# Gerar prompts" }, { kind: "added", text: "<img src=x>" }] }] }],
+      agents: [{ id: "agent:0", name: "Revisor", status: "conflict", path: "agents/revisor.json", duplicateName: "Revisor (importada)", skills: ["gerar-prompts"], missingSkills: [],
+        changes: [{ field: "role", redacted: true, lines: [] }] }] });
+    const importCatalog = vi.spyOn(controlled, "importCatalog").mockRejectedValue(new Error("O catálogo mudou."));
+    const user = userEvent.setup();
+    render(<App client={controlled} />);
+    await user.click(await screen.findByRole("button", { name: "Importar" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Importar skills e agentes" }));
+    await user.click(dialog.getByRole("button", { name: /Entendi, escolher arquivos/ }));
+    await user.upload(dialog.getByLabelText("Pasta do catálogo"), new File(["# Outra"], "SKILL.md", { type: "text/markdown" }));
+    const decision = (name: string) => within(dialog.getByRole("group", { name: `Decisão para ${name}` }));
+    await dialog.findByRole("list", { name: "Prévia da importação" });
+    expect(dialog.getByRole("button", { name: "Nada a importar" })).toBeDisabled();
+    await user.click(dialog.getByText("Ver diferenças de gerar-prompts"));
+    const diff = dialog.getByLabelText("Conteúdo de gerar-prompts: atual e importado");
+    expect(diff).toHaveTextContent("− # Gerar prompts + <img src=x>");
+    expect(diff.querySelector("img")).toBeNull();
+    expect(dialog.getByText(/parecem segredos foram omitidos/)).toBeInTheDocument();
+
+    await user.click(dialog.getByLabelText(/Substituir pelos importados/));
+    await user.click(decision("skill gerar-prompts").getByRole("radio", { name: "Duplicar" }));
+    expect(decision("agente Revisor").getByRole("radio", { name: "Substituir" })).toBeChecked();
+    const summary = dialog.getByRole("region", { name: "Resumo dos efeitos" });
+    expect(summary).toHaveTextContent("Skills: 0 a criar, 0 a substituir, 1 a duplicar, 0 sem mudança.");
+    expect(summary).toHaveTextContent("Agente Revisor usará as skills: gerar-prompts (importada).");
+    expect(importCatalog).not.toHaveBeenCalled();
+    await user.click(dialog.getByRole("button", { name: "Importar 2 item(ns)" }));
+    expect(importCatalog).toHaveBeenCalledWith({ files: [{ path: "SKILL.md", text: "# Outra" }] }, "replace", { revision: "r1", decisions: { "skill:0": "duplicate" } });
+
+    expect(await dialog.findByRole("alert")).toHaveTextContent("O catálogo mudou.");
+    expect(dialog.getByRole("button", { name: "Importar 2 item(ns)" })).toBeDisabled();
+    await user.click(dialog.getByRole("button", { name: "Atualizar prévia" }));
+    await waitFor(() => expect(dialog.getByRole("list", { name: "Prévia da importação" })).toHaveFocus());
+    expect(preview).toHaveBeenCalledTimes(2);
+    expect(dialog.queryByRole("alert")).not.toBeInTheDocument();
+    expect(decision("skill gerar-prompts").getByRole("radio", { name: "Ignorar" })).toBeChecked();
+    await user.click(dialog.getByRole("button", { name: "Cancelar" }));
+    expect(importCatalog).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("previews undoing the last import, changes nothing until confirmed and asks for a new preview when refused", async () => {
+    window.location.hash = "#/skills";
+    const controlled = client();
+    vi.spyOn(controlled, "listSkills").mockResolvedValue([skill]);
+    const ready = { available: true as const, revision: "u1", importedAt: "2026-01-01T12:00:00.000Z", expiresAt: "2026-01-01T12:30:00.000Z", blocked: [] as string[],
+      skills: { removed: [{ id: "s9", name: "nova" }], restored: [{ id: "s1", name: "gerar-prompts", changes: [{ field: "content" as const, redacted: false, lines: [{ kind: "removed" as const, text: "Importado" }, { kind: "added" as const, text: "Original" }] }] }] },
+      agents: { removed: [], restored: [] } };
+    const preview = vi.spyOn(controlled, "previewCatalogUndo").mockResolvedValue(ready);
+    const undo = vi.spyOn(controlled, "undoCatalogImport").mockRejectedValueOnce(new Error("Nada foi desfeito."));
+    const user = userEvent.setup();
+    render(<App client={controlled} />);
+    const openDialog = async () => {
+      await user.click(await screen.findByRole("button", { name: "Desfazer última importação" }));
+      return within(await screen.findByRole("dialog", { name: "Desfazer última importação" }));
+    };
+    let dialog = await openDialog();
+    const list = await dialog.findByRole("list", { name: "Prévia da reversão" });
+    expect(list).toHaveTextContent("Restaurargerar-prompts");
+    expect(list).toHaveTextContent("Removernova");
+    expect(dialog.getByRole("region", { name: "Resumo da reversão" })).toHaveTextContent("Skills: 1 a restaurar, 1 a remover.");
+    await user.click(dialog.getByRole("button", { name: "Cancelar" }));
+    expect(undo).not.toHaveBeenCalled();
+
+    dialog = await openDialog();
+    await user.click(await dialog.findByRole("button", { name: "Desfazer importação" }));
+    expect(undo).toHaveBeenCalledWith("u1");
+    expect(await dialog.findByRole("alert")).toHaveTextContent("Nada foi desfeito.");
+    expect(dialog.getByRole("button", { name: "Desfazer importação" })).toBeDisabled();
+    preview.mockResolvedValueOnce({ ...ready, blocked: ["O catálogo mudou depois da importação."] });
+    await user.click(dialog.getByRole("button", { name: "Atualizar prévia" }));
+    expect(await dialog.findByText(/O catálogo mudou depois da importação/)).toBeInTheDocument();
+    expect(dialog.getByRole("button", { name: "Desfazer importação" })).toBeDisabled();
+    await user.click(dialog.getByRole("button", { name: "Atualizar prévia" }));
+    await waitFor(() => expect(dialog.getByRole("button", { name: "Desfazer importação" })).toBeEnabled());
+    await user.click(dialog.getByRole("button", { name: "Desfazer importação" }));
+    expect(await screen.findByText(/Importação desfeita\. Skills: 1 restaurada\(s\), 1 removida\(s\)/)).toBeInTheDocument();
+
+    preview.mockResolvedValue({ available: false });
+    dialog = await openDialog();
+    expect(await dialog.findByText(/Nenhuma importação para desfazer/)).toBeInTheDocument();
+    expect(dialog.queryByRole("button", { name: "Desfazer importação" })).not.toBeInTheDocument();
+  });
+
+  it("does not undo an import over a draft of an item that would be removed", async () => {
+    window.location.hash = "#/skills";
+    const controlled = client();
+    vi.spyOn(controlled, "listSkills").mockResolvedValue([skill]);
+    vi.spyOn(controlled, "previewCatalogUndo").mockResolvedValue({ available: true, revision: "u1", importedAt: "2026-01-01T12:00:00.000Z", expiresAt: "2026-01-01T12:30:00.000Z", blocked: [],
+      skills: { removed: [{ id: "s1", name: "gerar-prompts" }], restored: [] }, agents: { removed: [], restored: [] } });
+    const user = userEvent.setup();
+    render(<App client={controlled} />);
+    await user.click(await screen.findByRole("button", { name: /gerar-prompts/ }));
+    await user.type(screen.getByLabelText("Conteúdo"), " rascunho");
+    await user.click(screen.getByRole("button", { name: "Desfazer última importação" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Desfazer última importação" }));
+    expect(await dialog.findByRole("alert")).toHaveTextContent("mudanças não salvas");
+    expect(dialog.getByRole("button", { name: "Desfazer importação" })).toBeDisabled();
+    await user.click(dialog.getByRole("button", { name: "Cancelar" }));
+    expect(screen.getByLabelText("Conteúdo")).toHaveValue("# Gerar prompts rascunho");
+  });
+
+  it("shows the name each copy will really get as the decisions about items with the same name change", async () => {
+    window.location.hash = "#/skills";
+    const controlled = client();
+    vi.spyOn(controlled, "listSkills").mockResolvedValue([skill]);
+    vi.spyOn(controlled, "listAgents").mockResolvedValue([agent]);
+    const twin = { name: "gerar-prompts", origin: "claude" as const, status: "conflict" as const, changes: [] };
+    vi.spyOn(controlled, "previewCatalogImport").mockResolvedValue({ revision: "r1", agents: [], ignored: [], warnings: [], skills: [
+      { ...twin, id: "skill:0", path: "a/SKILL.md", duplicateName: "gerar-prompts (importada)", duplicateNames: ["gerar-prompts (importada)"] },
+      { ...twin, id: "skill:1", path: "b/SKILL.md", duplicateName: "gerar-prompts (importada 2)", duplicateNames: ["gerar-prompts (importada)", "gerar-prompts (importada 2)"] },
+    ] });
+    const user = userEvent.setup();
+    render(<App client={controlled} />);
+    await user.click(await screen.findByRole("button", { name: "Importar" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Importar skills e agentes" }));
+    await user.click(dialog.getByRole("button", { name: /Entendi, escolher arquivos/ }));
+    await user.upload(dialog.getByLabelText("Pasta do catálogo"), new File(["# Outra"], "SKILL.md", { type: "text/markdown" }));
+    await user.click(await dialog.findByLabelText(/Manter os dois/));
+    const summary = dialog.getByRole("region", { name: "Resumo dos efeitos" });
+    expect(summary).toHaveTextContent("entra gerar-prompts (importada).");
+    expect(summary).toHaveTextContent("entra gerar-prompts (importada 2).");
+    const first = within(dialog.getAllByRole("group", { name: "Decisão para skill gerar-prompts" })[0]!);
+    for (const choice of ["Ignorar", "Substituir"]) {
+      await user.click(first.getByRole("radio", { name: choice }));
+      expect(summary).toHaveTextContent("entra gerar-prompts (importada).");
+      expect(summary).not.toHaveTextContent("(importada 2)");
+    }
+  });
+
+  it("keeps an agent draft when choosing another one or leaving by the address is refused", async () => {
+    window.location.hash = "#/agents";
+    const controlled = client();
+    vi.spyOn(controlled, "listAgents").mockResolvedValue([agent, { ...agent, id: "a2", name: "Leitor", role: "Lê" }]);
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const user = userEvent.setup();
+    try {
+      render(<App client={controlled} />);
+      const list = within(await screen.findByRole("list", { name: "Agentes cadastrados" }));
+      await user.click(await list.findByRole("button", { name: /Revisor/ }));
+      await user.type(screen.getByLabelText("Função"), " rascunho");
+      await user.click(list.getByRole("button", { name: /Leitor/ }));
+      expect(confirm).toHaveBeenCalledTimes(1);
+      act(() => { window.location.hash = "#/skills"; });
+      await waitFor(() => expect(confirm).toHaveBeenCalledTimes(2));
+      expect(window.location.hash).toBe("#/agents");
+      expect(screen.getByLabelText("Função")).toHaveValue("Revisa código rascunho");
+      const unload = new Event("beforeunload", { cancelable: true });
+      window.dispatchEvent(unload);
+      expect(unload.defaultPrevented).toBe(true);
+
+      confirm.mockReturnValue(true);
+      act(() => { window.location.hash = "#/skills"; });
+      expect(await screen.findByRole("region", { name: "Skills" })).toBeInTheDocument();
+      expect(confirm).toHaveBeenCalledTimes(3);
+    } finally { confirm.mockRestore(); }
+  });
+
   it("creates an agent with skills and a preferred provider", async () => {
     window.location.hash = "#/agents";
     const controlled = client();
@@ -1469,7 +1755,7 @@ describe("Control Room routes", () => {
     expect(await screen.findByText("Modo local · API loopback")).toBeInTheDocument();
     expect(await screen.findByRole("heading", { name: "O que vamos construir?" })).toBeInTheDocument();
     const menu = within(screen.getByRole("navigation", { name: "Navegação principal" }));
-    expect(menu.getAllByRole("link").map((link) => link.textContent)).toEqual(["Início", "Chat", "Tarefas", "Projetos", "Central Git", "Orquestração", "Automações", "Consumo", "Histórico", "Configurações"]);
+    expect(menu.getAllByRole("link").map((link) => link.textContent)).toEqual(["Início", "Chat", "Tarefas", "Projetos", "Central Git", "Orquestração", "Metas", "Automações", "Consumo", "Histórico", "Configurações"]);
     expect(menu.getByRole("link", { name: "Chat" })).toHaveAttribute("aria-current", "location");
     expect(screen.getAllByRole("link", { name: "Nova conversa" }).every((link) => link.getAttribute("href") === "#/chat")).toBe(true);
     expect(screen.queryByRole("heading", { name: "Próximas tarefas" })).not.toBeInTheDocument();
@@ -1821,7 +2107,8 @@ function client(): ControlRoomClient {
     getTaskFile: async (_task, _directory, path) => ({ root: explorerRoot, path, exists: true, size: 6, binary: false, content: "novo\n", tooLarge: false, change: { path, previousPath: null, kind: "modified", additions: 1, deletions: 1 }, diff: `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-velho\n+novo\n`, diffTruncated: false, revision: null, editUnavailable: null }),
     searchTaskFiles: async (_task, _directory, query) => ({ root: explorerRoot, query, paths: ["README.md"], truncated: false }),
     listSkills: async () => [], exportCatalog: async () => ({ blob: new Blob(["zip"]), fileName: "eleazar-catalogo.zip" }), previewCatalogImport: async () => ({ skills: [], agents: [], ignored: [], warnings: [] }),
-    importCatalog: async () => ({ skills: { added: [], replaced: [], skipped: [] }, agents: { added: [], replaced: [], skipped: [] }, warnings: [], skillsTotal: 0, agentsTotal: 0 }), createSkill: async () => { throw new Error("unused"); }, updateSkill: async () => { throw new Error("unused"); }, deleteSkill: async () => [],
+    importCatalog: async () => ({ skills: { added: [], replaced: [], skipped: [] }, agents: { added: [], replaced: [], skipped: [] }, warnings: [], skillsTotal: 0, agentsTotal: 0 }), previewCatalogUndo: async () => ({ available: false }),
+    undoCatalogImport: async () => ({ skills: { removed: 1, restored: 1 }, agents: { removed: 0, restored: 0 } }), createSkill: async () => { throw new Error("unused"); }, updateSkill: async () => { throw new Error("unused"); }, deleteSkill: async () => [],
     listAgents: async () => [], createAgent: async () => { throw new Error("unused"); }, updateAgent: async () => { throw new Error("unused"); }, deleteAgent: async () => [],
     pinTask: async (taskId, pinned) => ({ ...snapshot.tasks[0]!, id: taskId, pinnedAt: pinned ? "2026-01-02T00:00:00.000Z" : null }), deleteTask: async () => undefined,
     ...conversationClient(),

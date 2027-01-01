@@ -186,7 +186,7 @@ Em **Configurações → Sistema → Aplicativo**. A seção só existe no aplic
 - **Trabalho em andamento:** é interrompido e não recomeça sozinho. Use **Retomar** na tarefa. Horários de automação já registrados não se repetem.
 - **Sem resposta:** um servidor que continua aberto, mas não responde, é apenas avisado. O aplicativo não o encerra, porque pode haver trabalho em andamento.
 - **Outros programas:** o aplicativo só controla o servidor que ele mesmo iniciou. Se outro programa ocupar a porta, a recuperação falha e avisa.
-- **Suspensão:** as verificações param e voltam com o computador. O Eleazar não impede a suspensão, e horários de automação perdidos ficam no histórico como perdidos.
+- **Suspensão:** as verificações param e voltam com o computador. O Eleazar não impede a suspensão, e horários de automação perdidos ficam no histórico como perdidos. Uma meta em execução é pausada e só continua quando você a retomar.
 - **Diagnóstico:** **Configurações → Aplicativo** mostra o estado, os reinícios e a memória aproximada ao abrir a tela. O registro guarda a mesma linha a cada hora.
 
 ### Como atualizar

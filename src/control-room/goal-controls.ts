@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from "node:util";
+
 import { z } from "zod";
 
 import { hasSecret } from "../core/coordination-review.js";
@@ -5,7 +7,7 @@ import { conflict, statusError } from "../core/errors.js";
 import { goalNightOf, goalNightSettings, goalNightView, goalUnattendedAvailable, type GoalNightView } from "../core/goal-night.js";
 import type { GoalPlanStore } from "../core/goal-plan-types.js";
 import { nextGoalAction } from "../core/goal-run.js";
-import type { GoalAnswerView, GoalNextAction, GoalRun, GoalRunStore, GoalRunView, GoalStepAttempt } from "../core/goal-run-types.js";
+import type { GoalAnswerView, GoalCheckpoint, GoalNextAction, GoalRun, GoalRunStore, GoalRunView, GoalStepAttempt } from "../core/goal-run-types.js";
 import { isTerminalGoalStatus } from "../core/goal-state.js";
 import type { Goal } from "../core/goal-types.js";
 import { goalFields, invalid } from "../core/goal.js";
@@ -19,7 +21,9 @@ import type { LocalGoalService } from "./goals.js";
 const { id, key, line, version } = goalFields;
 const reason = line(500).refine((value) => !hasSecret(value)).nullable().default(null);
 /** The rest goes to the executor, which refuses any other field. */
-const resumeSchema = z.looseObject({ confirmResume: z.literal(true), retryAttemptId: id.nullable().default(null) });
+const resumeSchema = z.looseObject({ confirmResume: z.literal(true), retryAttemptId: id.nullable().default(null),
+  /** Digests of the changes the operator saw in the worktrees. */
+  acceptChanges: z.array(z.string().regex(/^[a-f0-9]{64}$/)).max(20).default([]) });
 const cancelSchema = z.strictObject({ reason });
 const reviewSchema = z.strictObject({
   requestId: z.string().regex(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i), expectedRevision: version,
@@ -36,7 +40,7 @@ function read<T>(schema: z.ZodType<T>, input: unknown): T {
 function attended({ definition }: Goal, input: unknown): unknown {
   if (goalUnattendedAvailable || !goalNightSettings(definition) || typeof input !== "object" || input === null) return input;
   const { confirmAttended, ...request } = input as Record<string, unknown>;
-  if (confirmAttended !== true) throw conflict("A Madrugada sem acompanhamento só será liberada na 10.5. Para iniciar agora, confirme em confirmAttended que você vai acompanhar.");
+  if (confirmAttended !== true) throw conflict("A Madrugada sem acompanhamento está desligada até uma aprovação humana. Para iniciar agora, confirme em confirmAttended que você vai acompanhar.");
   return request;
 }
 
@@ -51,7 +55,7 @@ export interface LocalGoalControlsOptions {
   answers: { answer(attemptId: string): GoalAnswerView };
   /** Memories chosen in each start. Without it, a request that brings any is refused. */
   memories?: Pick<GoalStepMemories, "check" | "use">;
-  worktrees?: Pick<GoalWorktrees, "view"> | undefined;
+  worktrees?: Pick<GoalWorktrees, "view" | "changes" | "accept"> | undefined;
   now?: () => Date;
 }
 interface Progress { planVersion: number; next: GoalNextAction; found: GoalCriterionInspection[]; attemptId: string | null; stepId: string | null }
@@ -76,8 +80,17 @@ export class LocalGoalControls {
         attemptId: progress!.attemptId, stepId: progress!.stepId, source, criterionId: criterion.id, description: criterion.description, kind: criterion.kind, hostIssue
       })),
       reviews: runs.listGoalReviews(goalId), worktrees: this.options.worktrees?.view(goalId) ?? [],
+      checkpoint: runs.latestGoalCheckpoint(goalId), changes: this.options.worktrees?.changes(goalId) ?? [],
       approvals: runs.listGoalApprovals(goalId).filter(({ outcome }) => outcome === null), night: run && this.#night(goal, run)
     };
+  }
+
+  /** Oldest first. `next` is the `after` of the following page. */
+  checkpoints(goalId: string, after: number, limit: number): { items: GoalCheckpoint[]; next: number | null } {
+    this.options.goals.get(goalId);
+    const items = this.options.runs.listGoalCheckpoints(goalId, after, limit);
+    const last = items.at(-1);
+    return { items, next: last && this.options.runs.listGoalCheckpoints(goalId, last.sequence, 1).length ? last.sequence : null };
   }
 
   #night({ id: goalId, definition, definitionVersion }: Goal, run: GoalRun): GoalNightView | null {
@@ -96,10 +109,13 @@ export class LocalGoalControls {
 
   /** Continues a paused goal. Sending a step again also needs the id of the attempt the operator saw. */
   resume(goalId: string, input: unknown): GoalRun {
-    const { confirmResume: _confirmed, retryAttemptId, ...request } = read(resumeSchema, input);
-    const goal = this.options.goals.get(goalId);
+    const { confirmResume: _confirmed, retryAttemptId, acceptChanges, ...request } = read(resumeSchema, input);
+    const { goals, worktrees } = this.options;
+    const goal = goals.get(goalId);
     // The executor compares the revision again, so nothing below can be about another moment.
-    if (!this.#repeated(request)) {
+    const repeated = this.#repeated(request);
+    const changes = repeated ? [] : worktrees?.changes(goalId) ?? [];
+    if (!repeated) {
       if (goal.status !== "paused" && goal.status !== "blocked") throw conflict("Só uma meta pausada pode ser retomada.");
       const progress = this.#progress(goal);
       if (!progress) throw conflict("Esta versão do plano não está aprovada. Peça um novo plano.");
@@ -109,8 +125,15 @@ export class LocalGoalControls {
         throw conflict(next.action === "retry" ? `Repetir a etapa ${next.stepId} envia o conteúdo dela de novo. Confirme a tentativa anterior.` : "Não há tentativa para repetir. Recarregue antes de continuar.");
       }
       if (found.some(({ check }) => check === null)) throw conflict("Há critérios aguardando a sua decisão.");
+      if (!isDeepStrictEqual([...new Set(changes.map(({ digest }) => digest))].sort(), [...new Set(acceptChanges)].sort())) {
+        throw conflict(changes.length ? "A worktree mudou fora do Eleazar. Confira os arquivos e envie em acceptChanges o resumo de cada mudança."
+          : "Não há mudança externa para aceitar. Recarregue antes de continuar.");
+      }
     }
-    return this.#launch(goal, request);
+    const run = this.#launch(goal, request);
+    // The executor only begins to work after this method returned. If this fails, its first check pauses the goal again.
+    if (changes.length) worktrees!.accept(goalId, run.id, changes);
+    return run;
   }
 
   /** Interrupts the ACP turn. The goal becomes paused when the turn ends, with its consumption recorded. */

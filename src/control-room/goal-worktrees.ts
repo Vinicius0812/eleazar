@@ -1,11 +1,12 @@
+import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 import type { TaskWorktree } from "../core/control-room.js";
 import type { ControlRoomService } from "../core/control-room-service.js";
-import { conflict } from "../core/errors.js";
+import { conflict, statusError } from "../core/errors.js";
 import type { GitRunner, GitWorktreeProvisioner } from "../core/git-worktree-provisioner.js";
-import type { GoalWorktree, GoalWorktreeStore, GoalWorktreeView } from "../core/goal-isolation-types.js";
+import type { GoalWorktree, GoalWorktreeChange, GoalWorktreeState, GoalWorktreeStore, GoalWorktreeView } from "../core/goal-isolation-types.js";
 import type { Goal } from "../core/goal-types.js";
 import { checkedPath } from "./file-explorer.js";
 
@@ -83,6 +84,20 @@ export class GoalWorktrees {
     }
   }
 
+  /** The recorded checkout, proven to be the same one and with its history. */
+  async intact(goalId: string, directoryId: string): Promise<GoalWorktree> {
+    const worktree = this.locate(goalId, directoryId);
+    if (!worktree) throw statusError("Esta meta não tem worktree nesta pasta.", 404);
+    await this.#assertHistory(worktree);
+    return worktree;
+  }
+
+  /** Whether it is as the goal last recorded it. Null without a record. Unlike `assertUnchanged`, it writes nothing. */
+  async matchesRecord(worktree: GoalWorktree): Promise<boolean | null> {
+    const trusted = this.options.store.latestGoalWorktreeState(worktree.goalId, worktree.directoryId, true);
+    return trusted && trusted.digest === digestOf(await this.snapshot(worktree));
+  }
+
   view(goalId: string): GoalWorktreeView[] {
     return this.options.store.listGoalWorktrees(goalId).map((worktree) => {
       const { directoryId, path, branch, baseCommit, sourceDirty, createdAt } = worktree;
@@ -106,6 +121,52 @@ export class GoalWorktrees {
     return found;
   }
 
+  /** Before going on with a goal: each checkout must be as the last send, or the operator, left it. Sends and changes nothing. */
+  async assertUnchanged(goalId: string, runId: string): Promise<void> {
+    for (const worktree of this.options.store.listGoalWorktrees(goalId)) this.#compare(worktree, runId, digestOf(await this.snapshot(worktree)));
+  }
+
+  /** What was seen right before or after a send becomes the reference. Before it, a change nobody accepted refuses the send. */
+  observed(worktree: GoalWorktree, { runId, attemptId }: { runId: string; attemptId: string }, kind: "before_send" | "after_send", snapshot: WorktreeSnapshot): void {
+    const digest = digestOf(snapshot);
+    if (kind === "before_send") this.#compare(worktree, runId, digest);
+    this.#record(worktree, { runId, attemptId, kind, digest });
+  }
+
+  /** Changes found and not accepted yet. */
+  changes(goalId: string): GoalWorktreeChange[] {
+    const { store } = this.options;
+    return store.listGoalWorktrees(goalId).flatMap(({ directoryId }) => {
+      const last = store.latestGoalWorktreeState(goalId, directoryId, false);
+      return last?.kind === "changed" ? [{ directoryId, digest: last.digest, foundAt: last.at }] : [];
+    });
+  }
+
+  /** The operator looked at exactly these changes. Anything different by the next check is another change. */
+  accept(goalId: string, runId: string, changes: readonly GoalWorktreeChange[]): void {
+    for (const { directoryId, digest } of changes) this.#record({ goalId, directoryId }, { runId, attemptId: null, kind: "accepted", digest });
+  }
+
+  #compare(worktree: GoalWorktree, runId: string, digest: string): void {
+    const { goalId, directoryId } = worktree;
+    const { store } = this.options;
+    const trusted = store.latestGoalWorktreeState(goalId, directoryId, true);
+    // Goals from before the checkpoints have no reference until their next send.
+    if (!trusted) return;
+    const last = store.latestGoalWorktreeState(goalId, directoryId, false)!;
+    if (trusted.digest === digest) {
+      // It went back to the reference: nothing is left to accept.
+      if (last.kind === "changed") this.#record(worktree, { runId, attemptId: null, kind: "accepted", digest });
+      return;
+    }
+    if (last.kind !== "changed" || last.digest !== digest) this.#record(worktree, { runId, attemptId: null, kind: "changed", digest });
+    throw conflict("A worktree da meta mudou fora do Eleazar desde o último ponto registrado. Nada foi enviado nem desfeito. Confira os arquivos e aceite a mudança ao retomar.");
+  }
+
+  #record({ goalId, directoryId }: Pick<GoalWorktree, "goalId" | "directoryId">, state: Omit<GoalWorktreeState, "goalId" | "directoryId" | "at">): void {
+    this.options.store.recordGoalWorktreeState({ goalId, directoryId, ...state, at: (this.options.now?.() ?? new Date()).toISOString() });
+  }
+
   async #assertHistory({ path, baseCommit }: GoalWorktree, signal?: AbortSignal): Promise<void> {
     try { await this.options.git(path, ["merge-base", "--is-ancestor", baseCommit, "HEAD"], signal); }
     catch { throw lost(); }
@@ -116,6 +177,9 @@ export class GoalWorktrees {
 export function changedPaths(before: WorktreeSnapshot, after: WorktreeSnapshot): string[] {
   return [...new Set([...before.keys(), ...after.keys()])].filter((path) => before.get(path) !== after.get(path));
 }
+
+/** One value for the whole checkout, so no name of a file is stored. */
+const digestOf = (snapshot: WorktreeSnapshot) => createHash("sha256").update(JSON.stringify([...snapshot].sort(([a], [b]) => a < b ? -1 : 1))).digest("hex");
 
 function assertPhysical({ path, branch, repository, identity }: GoalWorktree): void {
   let found: ReturnType<typeof inspect>;

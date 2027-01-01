@@ -55,7 +55,31 @@ function GitProject({ client, projects, project, directoryId, areaId, revision }
       : !directory.isGitRepository ? <p className="empty">Esta pasta não é um repositório Git.</p>
       : <Repository key={JSON.stringify([project.id, directory.id, areaId, revision])}
           client={client} projectId={project.id} directoryId={directory.id} areaId={area?.id} />}
+    {!areaId && <GoalDeliveries client={client} projectId={project.id} revision={revision} />}
   </div>;
+}
+
+/** The work of a goal is in its own worktree, so it never shows among the local changes above. */
+function GoalDeliveries({ client, projectId, revision }: { client: ControlRoomClient; projectId: string; revision: number }) {
+  const [goals, setGoals] = useState<Array<{ id: string; title: string }>>([]);
+  const [failed, setFailed] = useState(false);
+  const api = client.goals;
+  useEffect(() => {
+    if (!api) return;
+    let current = true;
+    setGoals([]);
+    void api.list({ projectId, statuses: ["completed"], limit: 20 }).then(
+      (items) => { if (current) { setGoals(items.map(({ id, definition }) => ({ id, title: definition.title }))); setFailed(false); } },
+      () => { if (current) setFailed(true); });
+    return () => { current = false; };
+  }, [api, projectId, revision]);
+  if (failed) return <p role="alert">Não foi possível consultar as metas concluídas.</p>;
+  if (!goals.length) return null;
+  return <section aria-labelledby="git-goals">
+    <h2 id="git-goals">Entregas de metas</h2>
+    <p>O trabalho de cada meta fica em uma worktree separada. Abra a meta para revisar o diff e aprovar commit ou push.</p>
+    <ul>{goals.map(({ id, title }) => <li key={id}><a href={`#/goals/${encodeURIComponent(id)}`}>{title}</a></li>)}</ul>
+  </section>;
 }
 
 function Repository({ client, projectId, directoryId, areaId }: { client: ControlRoomClient; projectId: string; directoryId: string; areaId?: string | undefined }) {

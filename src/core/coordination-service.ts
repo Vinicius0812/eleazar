@@ -502,9 +502,14 @@ export class CoordinationService {
     const signal = parent ? AbortSignal.any([controller.signal, parent]) : controller.signal;
     const limit = new AbortController();
     const current = AbortSignal.any([signal, limit.signal]);
-    const timer = setTimeout(() => limit.abort(timedOut), this.deps.turnTimeoutMs ?? 120_000);
-    timer.unref();
+    const startTimer = () => setTimeout(() => limit.abort(timedOut), this.deps.turnTimeoutMs ?? 120_000).unref();
+    let timer = startTimer();
     let settled = false;
+    // Waiting for a slot of the host does not spend the time of the answer.
+    const onSlotWait = (waiting: boolean) => {
+      clearTimeout(timer);
+      if (!waiting && !settled) timer = startTimer();
+    };
     let received = false;
     const reported: Pick<Outcome, "usage"> = {};
     let refusal: string | null = null;
@@ -521,7 +526,7 @@ export class CoordinationService {
         refusal = admission?.refusal ?? null;
       }
       if (!current.aborted && !refusal) {
-        await Promise.race([aborted, this.#acp().respond({ ...participant, ...input, signal: current, onUsage: (usage) => { if (settled) this.#lateUsage(callId, usage); else reported.usage = usage; }, onText: (chunk) => {
+        await Promise.race([aborted, this.#acp().respond({ ...participant, ...input, signal: current, onSlotWait, onUsage: (usage) => { if (settled) this.#lateUsage(callId, usage); else reported.usage = usage; }, onText: (chunk) => {
           if (settled || current.aborted || !chunk) return;
           received ||= Boolean(chunk.trim());
           onText(chunk);

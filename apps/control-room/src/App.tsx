@@ -13,6 +13,7 @@ import {
   ArrowLeft,
   Download,
   Upload,
+  Undo2,
   ArrowRight,
   Bell,
   BookOpen,
@@ -52,6 +53,7 @@ import {
   ShieldCheck,
   Terminal,
   Sun,
+  Target,
   Workflow,
   X,
 } from "lucide-react";
@@ -74,12 +76,14 @@ import { ProjectTerminal } from "./components/ProjectTerminal.js";
 import { ProjectList } from "./components/ProjectList.js";
 import { TaskSidePanel } from "./components/TaskSidePanel.js";
 import { SkillsPage } from "./components/SkillsPage.js";
+import { deletionWarning } from "./services/skill-usage.js";
 import { SettingsNavigation, SettingsPage, settingsSection } from "./components/SettingsPage.js";
 import { GitPage } from "./components/GitPage.js";
 import { BudgetAlerts } from "./components/Budgets.js";
 import { OrchestrationPage } from "./components/OrchestrationPage.js";
 import { AutomationsPage } from "./components/AutomationsPage.js";
 import { ConsumptionPage } from "./components/ConsumptionPage.js";
+import { GoalsPage, goalRoute } from "./components/GoalsPage.js";
 import { HomePage } from "./components/HomePage.js";
 import { WorkspaceSplitter, useCompactPanel, usePanelPreference, usePanelWidth } from "./components/WorkspaceSplitter.js";
 import { HostDiagnostics, useHostDiagnostics } from "./components/HostDiagnostics.js";
@@ -87,6 +91,8 @@ import { InterfaceWelcome, WorkspaceGuide, useInterfacePreference, type Interfac
 import { ChatPage, chatHash, chatRoute, preferredChatHash } from "./components/ChatPage.js";
 import { AgentsPage } from "./components/AgentsPage.js";
 import { CatalogImportDialog } from "./components/CatalogImportDialog.js";
+import { CatalogUndoDialog } from "./components/CatalogUndoDialog.js";
+import { mayOpenAddress } from "./services/catalog-draft.js";
 import { TaskFollowUp } from "./components/TaskFollowUp.js";
 import { useAutonomy } from "./services/autonomy.js";
 import { MoreMenu } from "./components/MoreMenu.js";
@@ -100,7 +106,8 @@ import { pinnedFirst, placeTask } from "./services/board.js";
 import { needsYou } from "./services/inbox.js";
 import { NeedsYouInbox } from "./components/NeedsYouInbox.js";
 import { resolveShortcut, shortcutList, type ShortcutAction } from "./services/shortcuts.js";
-import { announce, notificationSupport, notificationsBetween } from "./services/notifications.js";
+import { useGoalAttention } from "./services/goal-attention.js";
+import { announce, goalNotificationsBetween, notificationSupport, notificationsBetween } from "./services/notifications.js";
 import { desktopBridge, followDesktop } from "./services/desktop.js";
 import { isStartupPage, lastChatHash, lastChatKey, startupPageKey, type StartupPage } from "./services/startup.js";
 import markUrl from "./assets/icons/eleazar-mark.svg";
@@ -134,6 +141,7 @@ const navigation: ReadonlyArray<{ id: PageRoute; label: string; icon: typeof Act
   { id: "projects", label: "Projetos", icon: FolderGit2, pages: ["projects"] },
   { id: "git", label: "Central Git", icon: GitBranch, pages: ["git"] },
   { id: "orchestration", label: "Orquestração", icon: Workflow, pages: ["orchestration"] },
+  { id: "goals", label: "Metas", icon: Target, pages: ["goals"] },
   { id: "automations", label: "Automações", icon: Clock3, pages: ["automations"] },
   { id: "consumption", label: "Consumo", icon: Gauge, pages: ["consumption"] },
   { id: "executions", label: "Histórico", icon: Activity, pages: ["executions", "logs"] },
@@ -154,6 +162,7 @@ type DialogState =
   | { kind: "project" }
   | { kind: "edit-project"; project: Project }
   | { kind: "catalog-import" }
+  | { kind: "catalog-undo" }
   | { kind: "execute"; task: Task }
   | { kind: "related"; task: Task }
   | { kind: "approval"; approval: Approval }
@@ -196,7 +205,7 @@ function message(reason: unknown) {
     ? reason.message
     : "Não foi possível concluir a operação.";
 }
-function routeId(hash: string, page: "executions" | "tasks"): string | null {
+function routeId(hash: string, page: "executions" | "tasks" | "skills" | "agents"): string | null {
   const [section, id, ...remaining] = hash.replace(/^#\/?/, "").split("/");
   if (section !== page || !id || remaining.length) return null;
   try {
@@ -205,7 +214,7 @@ function routeId(hash: string, page: "executions" | "tasks"): string | null {
     return null;
   }
 }
-type PageRoute = "git" | "orchestration" | "automations" | "consumption" | "chat" | "settings" | "overview" | "inbox" | "skills" | "agents" | "projects" | "tasks" | "executions" | "approvals" | "providers" | "logs" | "not-found";
+type PageRoute = "git" | "orchestration" | "goals" | "automations" | "consumption" | "chat" | "settings" | "overview" | "inbox" | "skills" | "agents" | "projects" | "tasks" | "executions" | "approvals" | "providers" | "logs" | "not-found";
 type Theme = "light" | "dark";
 
 const narrowScreen = "(max-width: 760px)";
@@ -218,7 +227,7 @@ function preferredTheme(): Theme {
 
 function pageFromHash(hash: string): PageRoute {
   const value = hash.replace(/^#\/?/, "").split("?")[0]!.split("/")[0] || "chat";
-  return ["git", "orchestration", "automations", "consumption", "chat", "settings", "overview", "inbox", "skills", "agents", "projects", "tasks", "executions", "approvals", "providers", "logs"].includes(value) ? value as PageRoute : "not-found";
+  return ["git", "orchestration", "goals", "automations", "consumption", "chat", "settings", "overview", "inbox", "skills", "agents", "projects", "tasks", "executions", "approvals", "providers", "logs"].includes(value) ? value as PageRoute : "not-found";
 }
 /** Records rendered at a time in Registros. */
 const logPageSize = 200;
@@ -265,7 +274,8 @@ export function App({ client }: { client: ControlRoomClient }) {
   // Discard (not just hide) a notice from a previous route so it cannot reappear on return.
   useEffect(() => { setNoticeState((current) => current.hash === hash ? current : { text: "", hash: "" }); }, [hash]);
   const active = pageFromHash(hash);
-  const setting = settingsSection(hash);
+  // An open skill or agent (`#/skills/<id>`) still belongs to its section.
+  const setting = settingsSection(hash.replace(/^(#\/(?:skills|agents))\/.*$/, "$1"));
   const inSettings = active === "settings" || active in settingsPages;
   const host = useHostDiagnostics(client, active === "settings", () => {
     void client.getSnapshot().then((snapshot) => { setData(snapshot); setError(""); }).catch((reason) => setError(message(reason)));
@@ -278,6 +288,7 @@ export function App({ client }: { client: ControlRoomClient }) {
   const comparisonId = comparisonRoute(hash);
   const chatView = chatRoute(hash);
   const projectView = projectRoute(hash);
+  const goalId = goalRoute(hash);
   const [projectDirectories, setProjectDirectories] = useState<Array<{ id?: string; name: string; path: string }>>([{ name: "", path: "" }]);
   const [executionDetail, setExecutionDetail] = useState<ExecutionDetail | null>(null);
   const [executionLoading, setExecutionLoading] = useState(false);
@@ -363,8 +374,12 @@ export function App({ client }: { client: ControlRoomClient }) {
     window.history.replaceState(null, "", next);
     setHash(next);
   }, [hash]);
+  const shownHash = useRef(hash);
+  shownHash.current = hash;
   useEffect(() => {
     const onHashChange = () => {
+      // Menu, shortcuts and Back land here. Refusing to lose a draft puts its address back, without dropping history.
+      if (!mayOpenAddress(window.location.hash)) { window.history.pushState(null, "", shownHash.current); return; }
       setHash(window.location.hash);
       setResumedHash((resumed) => resumed === window.location.hash ? resumed : null);
       setNarrowCollapsed(true);
@@ -397,20 +412,24 @@ export function App({ client }: { client: ControlRoomClient }) {
     window.localStorage.setItem("eleazar.theme", theme);
   }, [theme]);
   useEffect(() => {
-    if (active !== "overview" && active !== "chat" && projectView?.section !== "chat" && active !== "settings" && active !== "providers" && active !== "agents" && active !== "automations" && active !== "consumption" && dialog?.kind !== "execute" && !taskRoute) return;
+    if (active !== "overview" && active !== "chat" && projectView?.section !== "chat" && active !== "settings" && active !== "providers" && active !== "agents" && active !== "goals" && active !== "automations" && active !== "consumption" && dialog?.kind !== "execute" && !taskRoute) return;
     let alive = true;
     setProvidersLoading(true); setProvidersError("");
     client.getProviderStatuses(false, active === "providers").then((items) => { if (alive) setProviders(items); }).catch((reason) => { if (alive) setProvidersError(message(reason)); }).finally(() => { if (alive) setProvidersLoading(false); });
     return () => { alive = false; };
-  }, [active, client, dialog?.kind, Boolean(taskRoute), projectView?.section === "chat", active === "automations" || active === "consumption" ? gitRevision : 0]);
+  }, [active, client, dialog?.kind, Boolean(taskRoute), projectView?.section === "chat", active === "goals" || active === "automations" || active === "consumption" ? gitRevision : 0]);
   const [templates, setTemplates] = useState<TaskTemplate[]>([]);
   const [skills, setSkills] = useState<Skill[]>([]);
   const [agentProfiles, setAgentProfiles] = useState<AgentProfile[]>([]);
+  /** False until the agents are read, or when reading fails: an unknown link is not shown as "not used". */
+  const [agentsKnown, setAgentsKnown] = useState(false);
   const reloadCatalog = useCallback(() => {
     void client.listSkills().then(setSkills).catch(() => undefined);
-    void client.listAgents().then(setAgentProfiles).catch(() => undefined);
+    void client.listAgents().then((items) => { setAgentProfiles(items); setAgentsKnown(true); }).catch(() => setAgentsKnown(false));
   }, [client]);
-  useEffect(() => { reloadCatalog(); }, [reloadCatalog]);
+  const inCatalog = active === "skills" || active === "agents";
+  // Read again on entering the catalog, so the impact shown there is current.
+  useEffect(() => { reloadCatalog(); if (inCatalog) setFormError(""); }, [reloadCatalog, inCatalog]);
   const composing = taskRoute === "new";
   useEffect(() => {
     if (!composing) return;
@@ -456,6 +475,15 @@ export function App({ client }: { client: ControlRoomClient }) {
     if (!notificationsOn || (document.visibilityState === "visible" && document.hasFocus())) return;
     void announce(notificationsBetween(previous, data), desktopBridge());
   }, [data, notificationsOn]);
+  const goalAttention = useGoalAttention(client, gitRevision);
+  const previousGoals = useRef<typeof goalAttention>(null);
+  useEffect(() => {
+    if (!goalAttention) return;
+    const previous = previousGoals.current;
+    previousGoals.current = goalAttention;
+    if (!notificationsOn || (document.visibilityState === "visible" && document.hasFocus())) return;
+    void announce(goalNotificationsBetween(previous, goalAttention), desktopBridge());
+  }, [goalAttention, notificationsOn]);
   // After a recovery the page reconnects to the new server in place, so nothing being written is lost.
   const reconnect = useRef(host.recheck);
   reconnect.current = host.recheck;
@@ -505,7 +533,7 @@ export function App({ client }: { client: ControlRoomClient }) {
     setBusy(true);
     setError("");
     try {
-      if (active === "git" || active === "orchestration" || active === "automations" || active === "consumption") {
+      if (active === "git" || active === "orchestration" || active === "goals" || active === "automations" || active === "consumption") {
         setData(await client.getSnapshot());
         setGitRevision((revision) => revision + 1);
         return;
@@ -608,6 +636,7 @@ export function App({ client }: { client: ControlRoomClient }) {
   const catalogActions = <>
     <button type="button" className="secondary" disabled={busy} onClick={() => void exportCatalog()}><Download size={15} aria-hidden="true" /> Exportar</button>
     <button type="button" className="secondary" disabled={busy} onClick={() => open({ kind: "catalog-import" })}><Upload size={15} aria-hidden="true" /> Importar</button>
+    <button type="button" className="secondary" disabled={busy} onClick={() => open({ kind: "catalog-undo" })}><Undo2 size={15} aria-hidden="true" /> Desfazer última importação</button>
   </>;
   async function untilPreparing(taskId: string, request: Promise<unknown>): Promise<void> {
     let settled = false;
@@ -745,6 +774,8 @@ export function App({ client }: { client: ControlRoomClient }) {
   const placed = (task: Task) => placeTask(task, data?.runs ?? [], data?.actions ?? [], data?.pullRequests ?? []);
   const projectsWithTasks = projects.map((project) => ({ project, cards: tasks.filter((task) => task.projectId === project.id).map(placed) }));
   const inbox = data ? needsYou(data) : [];
+  const waitingGoals = goalAttention ?? [];
+  const waitingCount = inbox.length + waitingGoals.length;
   const [permissionVersion, setPermissionVersion] = useState(0);
   // Polled only where they can be answered, so the host is not asked for every live run all the time.
   const pendingPermissions = usePendingPermissions(client, active === "inbox" && !taskRoute ? data?.runs ?? [] : [], tasks, 3_000, permissionVersion);
@@ -768,6 +799,7 @@ export function App({ client }: { client: ControlRoomClient }) {
   const pageTitle: Record<Exclude<PageRoute, "not-found">, [string, string]> = {
     git: ["Central Git", "Consulte as alterações locais e os últimos 30 commits da pasta original do projeto."],
     orchestration: ["Orquestração", "Acompanhe as coordenações de modelos, o que espera por você e o histórico."],
+    goals: ["Metas", "Planeje objetivos maiores e acompanhe cada etapa, com você no controle."],
     automations: ["Automações", "Agende análises somente leitura e acompanhe cada execução."],
     consumption: ["Central de Consumo", "Tokens registrados pelo Eleazar e, à parte, as cotas das suas contas."],
     chat: ["Chat", ""], settings: ["Configurações", ""], overview: ["Início", ""], inbox: ["Precisa de você", "Tudo o que espera uma decisão sua, em todos os projetos: permissões, pastas, entregas e erros."], skills: ["Skills", "Instruções reutilizáveis que qualquer agente pode seguir."], agents: ["Agentes", "Defina a função, as instruções e as skills que acompanham cada tarefa."], projects: ["Projetos", "Cadastre e acompanhe as pastas do workspace."], tasks: ["Fila de tarefas", "Priorize, execute e acompanhe o próximo trabalho."], executions: ["Histórico", "Cada rodada de um agente numa tarefa, com o resultado."], approvals: ["Precisa de você", ""], providers: ["Provedores", "Conecte suas contas, consulte versões e escolha quem participa do Automático."], logs: ["Histórico", "Registros recentes do núcleo local."]
@@ -780,7 +812,7 @@ export function App({ client }: { client: ControlRoomClient }) {
     { id: "action-new-conversation", group: "Ações", label: "Nova conversa", hint: "N", keywords: "chat coordenador pedido", icon: Plus, run: () => { window.location.hash = newConversationHash(); } },
     { id: "action-new-general-chat", group: "Ações", label: "Nova conversa (Chat)", keywords: "chat geral", icon: Plus, run: () => { window.location.hash = "/chat?space=chat"; } },
     { id: "action-new-task", group: "Ações", label: "Tarefa detalhada", hint: "Formulário completo", keywords: "nova tarefa formulario", icon: ListTodo, run: () => { window.location.hash = "/tasks/new"; } },
-    { id: "page-inbox", group: "Ir para", label: "Precisa de você", hint: inbox.length ? `${inbox.length} item(ns)` : undefined, keywords: "aprovacoes permissoes", icon: Inbox, run: () => navigate("inbox") },
+    { id: "page-inbox", group: "Ir para", label: "Precisa de você", hint: waitingCount ? `${waitingCount} item(ns)` : undefined, keywords: "aprovacoes permissoes", icon: Inbox, run: () => navigate("inbox") },
     { id: "action-new-project", group: "Ações", label: "Cadastrar projeto", hint: "Adicionar pastas do workspace", icon: FolderGit2, run: () => open({ kind: "project" }) },
     { id: "action-shortcuts", group: "Ações", label: "Atalhos de teclado", hint: "?", keywords: "teclado ajuda", icon: Keyboard, run: () => setShortcutsOpen(true) },
     { id: "action-notifications", group: "Ações", label: notificationsOn ? "Desativar notificações" : "Ativar notificações do navegador", keywords: "avisos alerta", icon: notificationsOn ? BellOff : Bell, run: () => void toggleNotifications() },
@@ -814,6 +846,7 @@ export function App({ client }: { client: ControlRoomClient }) {
     : settingsPages[active] ? [{ label: "Configurações", href: "#/settings" }, { label: settingsPages[active]! }]
     : active === "settings" && setting.id !== "interface" ? [{ label: "Configurações", href: "#/settings" }, { label: setting.label }]
     : active === "inbox" ? [{ label: "Precisa de você" }]
+    : goalId ? [{ label: "Metas", href: "#/goals" }, { label: "Meta" }]
     : [{ label: navigation.find((item) => item.pages.includes(active))?.label ?? "" }];
   blocksShortcuts.current = Boolean(dialog) || paletteOpen || shortcutsOpen;
   onShortcut.current = (action) => {
@@ -865,10 +898,10 @@ export function App({ client }: { client: ControlRoomClient }) {
           <Plus size={19} aria-hidden="true" />
           <span>Nova conversa</span>
         </a>
-        <a className={`sidebar-inbox ${active === "inbox" ? "active" : ""} ${inbox.length ? "has-items" : ""}`} href="#/inbox" aria-label="Precisa de você" aria-current={active === "inbox" ? "location" : undefined} title={collapsed ? "Precisa de você" : undefined}>
+        <a className={`sidebar-inbox ${active === "inbox" ? "active" : ""} ${waitingCount ? "has-items" : ""}`} href="#/inbox" aria-label="Precisa de você" aria-current={active === "inbox" ? "location" : undefined} title={collapsed ? "Precisa de você" : undefined}>
           <Inbox size={17} aria-hidden="true" />
           <span>Precisa de você</span>
-          {inbox.length > 0 && <b className="nav-count" aria-label={`${inbox.length} item(ns)`}>{inbox.length}</b>}
+          {waitingCount > 0 && <b className="nav-count" aria-label={`${waitingCount} item(ns)`}>{waitingCount}</b>}
         </a>
         <nav aria-label="Navegação principal">
           <div className="sidebar-group">
@@ -1134,15 +1167,17 @@ export function App({ client }: { client: ControlRoomClient }) {
               {error}
             </div>
           )}
+          {inCatalog && formError && !dialog && <div className="error" role="alert">{formError}</div>}
           {!data ? (
             error
               ? <div className="empty">O painel está indisponível. Tente atualizar novamente.</div>
               : <div className="loading-area page"><LoadingOverlay label="Carregando sala de controle…" /></div>
           ) : (
             <>
-              {active === "overview" ? <HomePage client={client} snapshot={data} inbox={inbox} providers={providers} providersLoading={providersLoading} providersError={providersError} newChat={newConversationHash()} />
+              {active === "overview" ? <HomePage client={client} snapshot={data} inbox={inbox} goalsWaiting={waitingGoals.length} providers={providers} providersLoading={providersLoading} providersError={providersError} newChat={newConversationHash()} />
               : active === "git" ? <GitPage client={client} projects={projects} revision={gitRevision} />
               : active === "orchestration" ? <OrchestrationPage client={client} projects={projects} revision={gitRevision} />
+              : active === "goals" ? <GoalsPage client={client} goalId={goalId} projects={projects} providers={providers} providersError={providersError} revision={gitRevision} />
               : active === "automations" ? <AutomationsPage client={client} projects={projects} providers={providers} providersLoading={providersLoading} providersError={providersError} revision={gitRevision} />
               : active === "consumption" ? <ConsumptionPage client={client} revision={gitRevision} providers={providers} providersLoading={providersLoading} providersError={providersError} />
               : inSettings ? <SettingsNavigation current={setting.id}>
@@ -1151,11 +1186,11 @@ export function App({ client }: { client: ControlRoomClient }) {
                 interfacePreference={interfacePreference} onInterfacePreference={setInterfacePreference}
                 onToggleTheme={() => setTheme((value) => value === "dark" ? "light" : "dark")}
                 startup={startup} onStartup={setStartup} />
-              : active === "skills" ? <SkillsPage skills={skills} busy={busy} catalogActions={catalogActions}
+              : active === "skills" ? <SkillsPage skills={skills} agents={agentsKnown ? agentProfiles : null} tasks={data.tasks} skillId={routeId(hash, "skills")} busy={busy} catalogActions={catalogActions} onReload={reloadCatalog}
                 onCreate={(input) => void mutate(() => client.createSkill(input), "Skill criada.", reloadCatalog)}
                 onUpdate={(id, input) => void mutate(() => client.updateSkill(id, input), "Skill salva. O arquivo original, se houver, não foi alterado.", reloadCatalog)}
-                onDelete={(skill) => { if (window.confirm(`Excluir a skill "${skill.name}" do Eleazar? Ela sai dos agentes que a usam. ${skill.sourcePath ? "O arquivo original não é apagado." : ""}`)) void mutate(() => client.deleteSkill(skill.id), "Skill excluída.", reloadCatalog); }} />
-              : active === "agents" ? <AgentsPage agents={agentProfiles} skills={skills} providers={providers} busy={busy} catalogActions={catalogActions}
+                onDelete={(skill) => { if (window.confirm(deletionWarning(skill, agentsKnown ? agentProfiles : null, data.tasks))) void mutate(() => client.deleteSkill(skill.id), "Skill excluída.", reloadCatalog); }} />
+              : active === "agents" ? <AgentsPage agents={agentProfiles} agentId={routeId(hash, "agents")} skills={skills} providers={providers} busy={busy} catalogActions={catalogActions}
                 onCreate={(input) => void mutate(() => client.createAgent(input), "Agente criado. Escolha-o ao criar uma tarefa.", reloadCatalog)}
                 onUpdate={(id, input) => void mutate(() => client.updateAgent(id, input), "Agente salvo.", reloadCatalog)}
                 onDelete={(agent) => { if (window.confirm(`Excluir o agente "${agent.name}"? As tarefas que já o usaram mantêm o histórico.`)) void mutate(() => client.deleteAgent(agent.id), "Agente excluído.", reloadCatalog); }} />
@@ -1167,9 +1202,9 @@ export function App({ client }: { client: ControlRoomClient }) {
               </SettingsNavigation> :
               <div className={`dashboard-grid page-${active}`}>
                 <div className="primary-column">
-                  {active === "inbox" && <Panel id="inbox" title="Decisões pendentes" eyebrow="PRECISA DE VOCÊ" action={<span className="count-badge amber">{inbox.length}</span>}>
+                  {active === "inbox" && <Panel id="inbox" title="Decisões pendentes" eyebrow="PRECISA DE VOCÊ" action={<span className="count-badge amber">{waitingCount}</span>}>
                     {pendingPermissions.error && <div className="error" role="alert">{pendingPermissions.error}</div>}
-                    <NeedsYouInbox items={inbox} projectName={projectName} permissions={pendingPermissions.waiting} busy={busy} onPermission={answerPermission} onScope={decideScope} />
+                    <NeedsYouInbox items={inbox} goals={waitingGoals} projectName={projectName} permissions={pendingPermissions.waiting} busy={busy} onPermission={answerPermission} onScope={decideScope} />
                   </Panel>}
                   {active === "projects" &&
                   <Panel
@@ -1411,13 +1446,15 @@ export function App({ client }: { client: ControlRoomClient }) {
               ? "Editar projeto"
               : dialog.kind === "catalog-import"
               ? "Importar skills e agentes"
+              : dialog.kind === "catalog-undo"
+              ? "Desfazer última importação"
                : dialog.kind === "execute"
                  ? "Executar tarefa"
                  : dialog.kind === "related"
                    ? "Criar tarefa relacionada"
                    : "Revisar aprovação"
           }
-          onClose={() => setDialog(null)}
+          onClose={() => { setDialog(null); if (dialog.kind === "catalog-import" || dialog.kind === "catalog-undo") setFormError(""); }}
           busy={busy}
         >
           {busy && <LoadingOverlay label="Aguarde…" />}
@@ -1427,8 +1464,14 @@ export function App({ client }: { client: ControlRoomClient }) {
             </div>
           )}
           {dialog.kind === "catalog-import" && (
-            <CatalogImportDialog client={client} busy={busy} onCancel={() => setDialog(null)}
-              onImport={(source, conflicts) => void mutate(() => client.importCatalog(source, conflicts), (result) => importSummary(result), reloadCatalog)} />
+            <CatalogImportDialog client={client} skills={skills} agents={agentsKnown ? agentProfiles : null} busy={busy} failed={Boolean(formError)}
+              onCancel={() => { setDialog(null); setFormError(""); }} onReview={() => { setFormError(""); reloadCatalog(); }}
+              onImport={(source, conflicts, review) => void mutate(() => review ? client.importCatalog(source, conflicts, review) : client.importCatalog(source, conflicts), (result) => importSummary(result), reloadCatalog)} />
+          )}
+          {dialog.kind === "catalog-undo" && (
+            <CatalogUndoDialog client={client} busy={busy} failed={Boolean(formError)} onCancel={() => { setDialog(null); setFormError(""); }} onReview={() => setFormError("")}
+              onUndo={(revision) => void mutate(() => client.undoCatalogImport(revision), ({ skills: undone, agents }) =>
+                `Importação desfeita. Skills: ${undone.restored} restaurada(s), ${undone.removed} removida(s); agentes: ${agents.restored} restaurado(s), ${agents.removed} removido(s).`, reloadCatalog)} />
           )}
           {(dialog.kind === "project" || dialog.kind === "edit-project") && (
             <form onSubmit={submitProject}>

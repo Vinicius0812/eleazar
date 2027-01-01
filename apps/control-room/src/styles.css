@@ -2846,6 +2846,8 @@ a.secondary, a.primary { text-decoration: none; }
 .diff-add .diff-sign { color: var(--success); }
 .diff-del { background: color-mix(in srgb, var(--danger) 13%, transparent); }
 .diff-del .diff-sign { color: var(--danger); }
+/* The muted gray falls below AA over the tinted rows. */
+.diff-add .diff-number, .diff-del .diff-number { color: var(--text); }
 .diff-hunk { background: var(--accent-soft); color: var(--accent-strong); }
 .diff-hunk .diff-text, .diff-meta .diff-text { font-style: italic; }
 .diff-meta { color: var(--text-muted); }
@@ -2856,11 +2858,11 @@ a.secondary, a.primary { text-decoration: none; }
 .explorer-editor label { color: var(--text-strong); font-weight: 600; font-size: var(--type-support); overflow-wrap: anywhere; }
 .explorer-editor p { margin: 0; color: var(--text-muted); font-size: var(--type-meta); }
 .explorer-editor > textarea { flex: 1; width: 100%; min-height: 300px; resize: vertical; padding: 12px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--surface-subtle); color: var(--text); font: 13px/1.6 ui-monospace, "Cascadia Code", Consolas, monospace; tab-size: 4; white-space: pre; overflow: auto; }
-.syntax-comment { color: #687764; font-style: italic; }
-.syntax-string { color: #986018; }
-.syntax-keyword, .syntax-tag { color: #8250b6; }
+.syntax-comment { color: #55634f; font-style: italic; }
+.syntax-string { color: #854f0e; }
+.syntax-keyword, .syntax-tag { color: #7442a8; }
 .syntax-number { color: #096b80; }
-.syntax-variable { color: #006da3; }
+.syntax-variable { color: #005f8f; }
 [data-theme="dark"] .syntax-comment { color: #99ad90; }
 [data-theme="dark"] .syntax-string { color: #e6b778; }
 [data-theme="dark"] .syntax-keyword, [data-theme="dark"] .syntax-tag { color: #c7a4ed; }
@@ -3341,6 +3343,16 @@ dialog.command-palette:not([open]) { display: none; }
 .catalog-form { display: grid; gap: 12px; padding: 18px; border: 1px solid var(--border); border-radius: 14px; background: var(--surface); }
 .catalog-form h2 { margin: 0; font-size: 16px; overflow-wrap: anywhere; }
 .catalog-origin { margin: 0; color: var(--text-muted); font-size: var(--type-meta); overflow-wrap: anywhere; }
+.catalog-usage-filter { width: 100%; }
+.catalog-impact { display: grid; gap: 8px; min-width: 0; padding: 12px 14px; border: 1px solid var(--border); border-left: 4px solid var(--accent); border-radius: 10px; background: var(--surface-subtle); font-size: var(--type-support); line-height: 1.5; }
+.catalog-impact[role="alert"] { border-left-color: var(--warning); justify-items: start; }
+.catalog-impact strong { color: var(--text-strong); }
+.catalog-impact p { margin: 0; color: var(--text); }
+.catalog-impact ul { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.catalog-impact li { min-width: 0; max-width: 100%; }
+.catalog-impact a { display: inline-block; max-width: 100%; padding: 4px 10px; border: 1px solid var(--border-strong); border-radius: 999px; background: var(--surface); color: var(--text-strong); font-weight: 600; overflow-wrap: anywhere; }
+.catalog-impact a:hover { background: var(--surface-hover); }
+.catalog-impact a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .catalog-content { font: 13px/1.5 ui-monospace, "Cascadia Code", Consolas, monospace; }
 .catalog-skills { min-width: 0; }
 .catalog-skills .explorer-filter { margin: 0; }
@@ -3399,8 +3411,28 @@ dialog.command-palette:not([open]) { display: none; }
 .catalog-import-notice ul { display: grid; gap: 6px; margin: 0; padding-left: 18px; }
 .catalog-import-notice code { overflow-wrap: anywhere; }
 .catalog-import-pickers { display: flex; flex-wrap: wrap; gap: 8px; }
-.catalog-import-list { display: grid; gap: 6px; max-height: 260px; margin: 0; padding: 0; overflow: auto; list-style: none; }
-.catalog-import-list li { display: flex; gap: 10px; align-items: center; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; }
+dialog:has(.catalog-import-list) { width: min(760px, calc(100% - 32px)); }
+.catalog-import > *, .catalog-import-list > li { min-width: 0; }
+.catalog-import-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; margin: 0; padding: 0; list-style: none; }
+.catalog-import-list > li { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; }
+.catalog-import-item { display: flex; gap: 10px; align-items: center; min-width: 0; }
+.catalog-import-item > :last-child { min-width: 0; overflow-wrap: anywhere; }
+.catalog-import-decision { display: flex; flex-wrap: wrap; gap: 6px 16px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.catalog-import-decision .scope-option { min-height: 28px; }
+.catalog-import .scope-option input { flex: none; width: auto; margin: 0; }
+.catalog-diff { min-width: 0; }
+.catalog-diff summary { cursor: pointer; color: var(--text-strong); font-weight: 600; overflow-wrap: anywhere; }
+.catalog-diff > div { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; margin-top: 8px; }
+.catalog-diff pre { max-height: 260px; margin: 0; padding: 8px 0; overflow: auto; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-subtle); color: var(--text); }
+.catalog-diff pre:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.catalog-diff pre span { display: block; padding: 0 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.catalog-diff .diff-removed { background: var(--danger-soft); color: var(--danger); }
+.catalog-diff .diff-added { background: var(--success-soft); color: var(--success); }
+.catalog-diff .diff-gap { color: var(--text-muted); }
+.catalog-import-summary { display: grid; gap: 6px; padding: 12px 14px; border: 1px solid var(--border); border-left: 4px solid var(--accent); border-radius: 10px; background: var(--surface-subtle); font-size: var(--type-support); line-height: 1.5; overflow-wrap: anywhere; }
+.catalog-import-summary p { margin: 0; }
+.catalog-import-summary ul { display: grid; gap: 4px; margin: 0; padding-left: 18px; }
+.catalog-import-summary ul:empty { display: none; }
 .catalog-import-list small { color: var(--text-muted); }
 .catalog-import .chip { padding: 1px 8px; border-radius: 999px; font-size: var(--type-meta); font-weight: 700; background: var(--surface-hover); color: var(--text-muted); }
 .chip.status-new { background: var(--success-soft); color: var(--success); }

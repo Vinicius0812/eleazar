@@ -1,6 +1,7 @@
 /**
  * Long run of the real desktop process, server and interface in the local Electron, with simulated agents and disposable
  * data. The server is ended on purpose in the first third; the memory is judged in the rest. No model is called.
+ * `--goals` also runs goals through the real engine, with a simulated Claude, and cuts one in each crash.
  */
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, statSync, symlinkSync, unlinkSync } from "node:fs";
@@ -9,16 +10,18 @@ import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 
 import { hasExited, terminateProcessTree } from "../src/adapters/process-tree.js";
-import { crashTimes, createLab, descendants, expect, growth, inspectLab, integerOption, labEnvironment, LabFailure, LabHost, listProcesses, portAvailable, projectsUntouched, readJournal, removeLab,
+import { goalCuts, goalExercises, GoalLab, inspectGoals, type GoalEvidence } from "./goal-lab.js";
+import { crashTimes, createLab, descendants, expect, growth, inspectLab, integerOption, labEnvironment, LabFailure, LabHost, listProcesses, placeSimulatedClaude, portAvailable, projectsUntouched, readJournal, removeLab,
   repositoryRoot, survivors, waitFor, type LabEvidence, type Launched, type Scenario } from "./operations-lab.js";
 
 const { values } = parseArgs({ options: { minutes: { type: "string" }, "sample-seconds": { type: "string" }, "task-seconds": { type: "string" }, crashes: { type: "string" },
-  "max-growth-mb": { type: "string" }, keep: { type: "boolean" }, verbose: { type: "boolean" }, json: { type: "boolean" } } });
+  "max-growth-mb": { type: "string" }, goals: { type: "boolean" }, keep: { type: "boolean" }, verbose: { type: "boolean" }, json: { type: "boolean" } } });
 const minutes = integerOption("minutes", values.minutes, 10, 5, 480);
 const sampleMs = integerOption("sample-seconds", values["sample-seconds"], 30, 10, 300) * 1_000;
 const taskMs = integerOption("task-seconds", values["task-seconds"], 20, 5, 600) * 1_000;
 const crashes = integerOption("crashes", values.crashes, 1, 0, 10);
 const maxGrowthMb = integerOption("max-growth-mb", values["max-growth-mb"], 150, 10, 2_000);
+const withGoals = values.goals === true;
 const planned = crashTimes(minutes, crashes);
 // The supervisor gives up at the fourth end within 10 minutes; that limit is not what this run measures.
 if (crashes > 1 && planned[0]! < 4 * 60_000) throw new Error(`Com ${crashes} quedas, use --minutes ${12 * (crashes + 1)} ou mais.`);
@@ -29,7 +32,7 @@ const conclusiveMinutes = 60;
 interface AppSample { loads: number; rendererGone: number; unresponsive: number; serverExits: number; dialogs: number; serverBytes: number | null; processes: number; appBytes: number }
 interface Sample { minute: number; appMb: number; serverMb: number | null; treeProcesses: number; treeMb: number; running: number }
 const report = { formatVersion: 1, ok: false, reason: null as string | null, detail: null as string | null, minutes, crashesPlanned: crashes, crashesRecovered: 0, recoveryMs: [] as number[],
-  commandsLeftAfterCrash: [] as number[], turnsStarted: 0, turnsCancelled: 0, app: null as AppSample | null,
+  commandsLeftAfterCrash: [] as number[], turnsStarted: 0, turnsCancelled: 0, goals: null as (GoalLab["counts"] & { evidence: GoalEvidence | null }) | null, app: null as AppSample | null,
   memory: { conclusive: minutes >= conclusiveMinutes, limitMb: maxGrowthMb, appGrowthMb: null as number | null, serverGrowthMb: null as number | null, processGrowth: null as number | null },
   samples: [] as Sample[], closeMs: null as number | null, evidence: null as LabEvidence | null, folderRemoved: null as boolean | null };
 
@@ -46,6 +49,7 @@ const electron = join(repositoryRoot, "apps", "desktop", "node_modules", "electr
 const lab = createLab();
 const link = join(lab.root, "resources", "runtime");
 let app: ChildProcess | undefined;
+let goals: GoalLab | undefined;
 
 try {
   assertCurrentStage();
@@ -53,14 +57,20 @@ try {
   for (const port of [4173, 4317]) expect(await portAvailable(port), "port_busy", `A porta ${port} está em uso. Feche o Eleazar aberto e repita.`);
   mkdirSync(join(lab.root, "resources"));
   symlinkSync(stage, link, "junction");
+  if (withGoals) placeSimulatedClaude(lab);
 
-  const child = app = spawn(electron, [join(repositoryRoot, "scripts", "endurance-electron.cjs"), lab.data, join(lab.root, "resources")], { cwd: lab.root, env: labEnvironment(lab),
+  const child = app = spawn(electron, [join(repositoryRoot, "scripts", "endurance-electron.cjs"), lab.data, join(lab.root, "resources")], { cwd: lab.root, env: labEnvironment(lab, withGoals),
     stdio: ["ignore", "ignore", values.verbose ? "inherit" : "ignore", "ipc"] });
   const ask = commander(child);
   const api = new LabHost(4317, lab, signal);
   await waitFor(async () => await api.instance() !== null && (await ask<AppSample>("sample").catch(() => null))?.loads === 1, 90_000, "app_timeout", "O aplicativo não ficou pronto em 90 s.", signal);
   await ask("mark");
   await api.prepare();
+  if (withGoals) {
+    goals = new GoalLab(api, lab);
+    await goals.prepare();
+    await goals.reserveSlot();
+  }
   say(`Aplicativo pronto. ${minutes} min, ${crashes} queda(s) provocada(s). Não use nem feche a janela.`);
 
   const startedAt = Date.now();
@@ -74,6 +84,8 @@ try {
     if (Date.now() >= nextTask) {
       nextTask = Date.now() + taskMs;
       await activity(api, cycle += 1);
+      // One short goal every third cycle, one kind after the other. It ends before the loop goes on.
+      if (goals && cycle % 3 === 0) await goals.exercise(goalExercises[(cycle / 3 - 1) % goalExercises.length]!);
     }
     if (Date.now() >= nextSample) {
       nextSample = Date.now() + sampleMs;
@@ -83,6 +95,7 @@ try {
   }
 
   // The last exit happens with work in progress, by the same path of the operator.
+  await goals?.hold();
   const last = await api.fillQueue();
   const closingAt = Date.now();
   await ask("quit");
@@ -90,19 +103,21 @@ try {
   report.closeMs = Date.now() - closingAt;
   expect(child.exitCode === 0, "close_code", `O aplicativo encerrou com o código ${child.exitCode}.`);
   await delay(1_000);
-  const recent = readJournal(lab.journal).filter(({ at }) => Date.parse(at) > startedAt + minutes * 60_000 / 3);
-  const left = survivors(await listProcesses(), recent);
+  const left = survivors(await listProcesses(), readJournal(lab.journal));
   expect(left.agents + left.commands === 0, "close_left_process", "O encerramento deixou um agente ou comando aberto.");
   expect(api.promptsOf(last) === 3, "prompt_after_close", "Um turno em espera foi enviado durante o encerramento.");
 
   report.evidence = inspectLab(lab);
-  expect(!report.evidence.problems.length, "evidence_differs", `Divergências: ${report.evidence.problems.join(", ")}.`);
-  expect(projectsUntouched(lab), "project_changed", "Um projeto sintético foi alterado.");
+  if (goals) report.goals = { ...goals.counts, evidence: inspectGoals(lab) };
+  const problems = [...report.evidence.problems, ...report.goals?.evidence?.problems ?? []];
+  expect(!problems.length, "evidence_differs", `Divergências: ${problems.join(", ")}.`);
+  expect(projectsUntouched(lab) && (!goals || await goals.repositoryUntouched()),"project_changed", "Um projeto sintético foi alterado.");
   judgeMemory();
 } catch (error) {
   const cause: unknown = signal.aborted ? signal.reason : error;
   report.reason = cause instanceof LabFailure ? cause.reason : "error";
   report.detail = cause instanceof LabFailure ? cause.message : `Falha inesperada (${cause instanceof Error ? cause.name : "desconhecida"}).`;
+  if (goals) report.goals ??= { ...goals.counts, evidence: null };
   if (values.verbose) console.error(cause);
 } finally {
   clearTimeout(limit);
@@ -178,6 +193,7 @@ async function activity(api: LabHost, cycle: number): Promise<void> {
 }
 
 async function crash(api: LabHost, ask: ReturnType<typeof commander>): Promise<void> {
+  const cut = await goals?.beginCut(goalCuts[report.crashesRecovered % goalCuts.length]!);
   const tasks = await api.fillQueue();
   const previous = await api.instance();
   const at = Date.now();
@@ -187,6 +203,7 @@ async function crash(api: LabHost, ask: ReturnType<typeof commander>): Promise<v
   const page = await ask<{ kept: boolean; instance: string }>("page");
   expect(page.kept && page.instance === await api.instance(), "page_not_reconnected", "A página foi recarregada ou não alcança o servidor novo.");
   report.commandsLeftAfterCrash.push((await api.checkRecovery(tasks, at)).commandsLeft);
+  if (cut) await goals!.checkCut(cut);
   report.crashesRecovered += 1;
   say(`Queda ${report.crashesRecovered} recuperada em ${report.recoveryMs.at(-1)} ms.`);
 }

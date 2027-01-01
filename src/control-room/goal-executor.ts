@@ -7,6 +7,7 @@ import { nextGoalStep, remainingStepLimits } from "../core/goal-run.js";
 import type {
   GoalRun, GoalRunCheck, GoalRunEnd, GoalRunStore, GoalStepAnswer, GoalStepDispatcher, GoalStepTurn, GoalVerifier
 } from "../core/goal-run-types.js";
+import { goalLimitReached, transitionGoal } from "../core/goal-state.js";
 import type { Goal, GoalStore } from "../core/goal-types.js";
 import { goalFields, invalid } from "../core/goal.js";
 
@@ -21,19 +22,26 @@ const startSchema = z.strictObject({
 });
 
 export interface GoalExecutorOptions {
-  goals: Pick<GoalStore, "getGoal"> & Pick<GoalPlanStore, "getGoalPlan" | "goalPlanApproval">;
+  goals: Pick<GoalStore, "getGoal" | "listGoals" | "replaceGoal"> & Pick<GoalPlanStore, "getGoalPlan" | "goalPlanApproval">;
   runs: GoalRunStore;
   /** From `LocalGoalPlanService.assertRunnable`: registrations, policies and limits as they are now. */
   check: GoalRunCheck;
   dispatcher: GoalStepDispatcher;
   verifier: GoalVerifier;
+  /** Before each step and each verification. Throws when the work of the goal is not as it was left. */
+  guard?: ((run: GoalRun) => Promise<void>) | undefined;
   /** Only for defects that prevented the end from being recorded. The run stays open until `recoverInterrupted`. */
   onError?: (error: unknown) => void;
-  /** How often the clock is compared with the cutoff of the night profile. */
+  /** Why nothing may be sent now, such as a suspension or a lost connection. What was already answered is still verified. */
+  sendIssue?: (() => string | null) | undefined;
+  /** How often the clock is compared with the deadline and with the cutoff of the night profile. */
   tickMs?: number;
   now?: () => Date;
 }
 interface Active { stop: AbortController; work: Promise<void> }
+/** How much older than the last record of the goal the clock may be. */
+const clockToleranceMs = 60_000;
+const deadlineReason = "O prazo da meta terminou.";
 
 /**
  * Runs an approved plan, only when the operator asks, one step at a time. Any failure, doubt or interruption
@@ -52,7 +60,10 @@ export class GoalExecutor {
     const { requestId, expectedRevision, planVersion, definitionVersion } = parsed.data;
     const id = requestId.toLowerCase();
     const { runs, check } = this.options;
-    if (this.#active.size && !runs.getGoalRun(id)) throw conflict("Já existe uma meta em execução. Aguarde ou pause antes de iniciar.");
+    if (!runs.getGoalRun(id)) {
+      if (this.#active.size) throw conflict("Já existe uma meta em execução. Aguarde ou pause antes de iniciar.");
+      this.#assertClock(goalId);
+    }
     const { run, created } = runs.startGoalRun({ id, goalId, expectedRevision, planVersion, definitionVersion, now: this.#now() }, check);
     if (!created) return run;
     const stop = new AbortController();
@@ -72,6 +83,18 @@ export class GoalExecutor {
     const active = this.#active.get(goalId);
     active?.stop.abort(reason === undefined ? undefined : conflict(reason));
     return active !== undefined;
+  }
+
+  pauseAll(reason: string): void { for (const goalId of [...this.#active.keys()]) this.pause(goalId, reason); }
+
+  /**
+   * Ends the approved goals that are stopped past their deadline, for good: turning the clock back later does not bring
+   * them back. Goals still being written or reviewed are left alone. Returns how many.
+   */
+  expireOverdue(): number {
+    const { goals } = this.options;
+    const now = this.#now();
+    return goals.listGoals({ statuses: ["ready", "paused", "blocked"], limit: 500 }).filter((goal) => !this.#active.has(goal.id) && this.#expire(goal, now)).length;
   }
 
   /** Resolves when nothing of the goal is running anymore. */
@@ -100,13 +123,32 @@ export class GoalExecutor {
     }
   }
 
-  /** Interrupts the run at the cutoff of the night, by the clock and not by a single timer: the computer may sleep. */
+  /** False before the deadline, or when the goal changed meanwhile. */
+  #expire(goal: Goal, now: Date): boolean {
+    if (goalLimitReached(goal, now) !== "deadline") return false;
+    return this.options.goals.replaceGoal(transitionGoal(goal, { to: "expired", actor: "host", expectedRevision: goal.revision, reason: deadlineReason }, now), goal.revision);
+  }
+
+  /** Before a new run of an approved goal. The other refusals belong to the store. */
+  #assertClock(goalId: string): void {
+    const goal = this.options.goals.getGoal(goalId);
+    if (!goal || (goal.status !== "ready" && goal.status !== "paused" && goal.status !== "blocked")) return;
+    const now = this.#now();
+    if (this.#expire(goal, now)) throw conflict(`${deadlineReason} Ela não pode ser reiniciada.`);
+    // Otherwise a clock turned back would give time to a goal that has none.
+    if (now.getTime() < Date.parse(goal.updatedAt) - clockToleranceMs) throw conflict("O relógio do computador está atrás do último registro da meta. Corrija a data e a hora antes de continuar.");
+  }
+
+  /** Interrupts the run at the deadline and at the cutoff of the night, by the clock and not by a single timer: the computer may sleep. */
   #watch(run: GoalRun, stop: AbortController): () => void {
     const goal = this.options.goals.getGoal(run.goalId);
-    const night = goal && goalNightOf(goal.definition, run);
-    if (!night) return () => undefined;
+    if (!goal) return () => undefined;
+    const night = goalNightOf(goal.definition, run);
+    const deadline = Date.parse(goal.definition.limits.deadline);
     const timer = setInterval(() => {
-      if (this.#now().getTime() >= goalNightInterruptAt(night.window)) stop.abort(conflict(goalNightCutReason(night)));
+      const now = this.#now().getTime();
+      if (now >= deadline) stop.abort(conflict(deadlineReason));
+      else if (night && now >= goalNightInterruptAt(night.window)) stop.abort(conflict(goalNightCutReason(night)));
     }, this.options.tickMs ?? 1_000);
     timer.unref();
     return () => { clearInterval(timer); };
@@ -122,6 +164,10 @@ export class GoalExecutor {
       const night = goalNightOf(goal.definition, run);
       const closed = night && goalNightClosedIssue(night, this.#now());
       if (closed) return paused(closed);
+      if (this.options.guard) {
+        await this.options.guard(run);
+        if (signal.aborted) break;
+      }
 
       // Already answered: only the verification is missing, also after an interruption.
       const answered = attempts.find(({ state }) => state === "verifying");
@@ -142,18 +188,29 @@ export class GoalExecutor {
       }
       const early = night && goalNightStepIssue(night, step.id, attempts, this.#now());
       if (early) return paused(early);
+      const issue = this.options.sendIssue?.();
+      if (issue) return paused(issue);
       const scope = { run, goal, step, signal };
       const { provider, model } = await dispatcher.prepare(scope);
       if (signal.aborted) break;
       const now = this.#now();
       // Choosing the agent takes time too.
-      const late = night && goalNightStepIssue(night, step.id, attempts, now);
+      const sendIssue = () => this.options.sendIssue?.() ?? (night && goalNightStepIssue(night, step.id, attempts, this.#now()));
+      const late = sendIssue();
       if (late) return paused(late);
       // The revision read before choosing the agent: any change meanwhile refuses the attempt.
-      const attempt = runs.beginGoalStep({ runId: run.id, stepId: step.id, provider, model, expectedRevision: goal.revision, now }, check);
+      const attempt = runs.beginGoalStep({ runId: run.id, stepId: step.id, provider, model, expectedRevision: goal.revision, now,
+        ...(dispatcher.marksDispatch ? { tracked: true as const } : {}) }, check);
       const timeoutMs = Math.max(1, Math.floor(Math.min(remainingStepLimits(step, attempts).maxDurationMinutes * 60_000,
         Date.parse(goal.definition.limits.deadline) - now.getTime(), night ? goalNightInterruptAt(night.window) - now.getTime() : Infinity)));
-      const { state, failure } = runs.answerGoalStep(attempt.id, await this.#send({ ...scope, attempt, timeoutMs, assertCurrent: () => { this.#assertCurrent(run); } }), this.#now());
+      const { state, failure } = runs.answerGoalStep(attempt.id, await this.#send({ ...scope, attempt, timeoutMs, assertCurrent: () => { this.#assertCurrent(run); },
+        // Also after waiting for a slot. The attempts read above leave out the one being sent.
+        assertSendable: () => {
+          this.#assertCurrent(run);
+          const refusal = sendIssue();
+          if (refusal) throw conflict(refusal);
+        },
+        markDispatch: (phase) => { runs.markGoalDispatch(attempt.id, phase, this.#now()); } }), this.#now());
       if (state !== "verifying" && !signal.aborted) {
         return paused(`${state === "not_sent" ? `A etapa ${step.id} não foi enviada.` : `A etapa ${step.id} falhou.`} ${failure ?? ""}`);
       }
@@ -178,7 +235,9 @@ export class GoalExecutor {
   /** The dispatcher works between the reservation and the prompt, and the operator may cancel meanwhile. */
   #assertCurrent(run: GoalRun): void {
     const { goalId, planVersion, definitionVersion } = run;
-    const night = goalNightOf(this.#goal(goalId).definition, run);
+    const { definition } = this.#goal(goalId);
+    if (this.#now().getTime() >= Date.parse(definition.limits.deadline)) throw conflict(deadlineReason);
+    const night = goalNightOf(definition, run);
     const closed = night && goalNightClosedIssue(night, this.#now());
     if (closed) throw conflict(closed);
     const approval = this.options.goals.goalPlanApproval(goalId);

@@ -1,3 +1,4 @@
+import type { GoalAttention } from "../../../../src/core/goal-delivery-types.js";
 import type { ControlRoomSnapshot } from "./contracts.js";
 import type { DesktopBridge } from "./desktop.js";
 import { needsYou, type InboxReason } from "./inbox.js";
@@ -29,6 +30,19 @@ export function notificationsBetween(previous: Facts | null, next: Facts): Pendi
     tag: `${task.id}:completed`, title: "Pronta para revisar", body: `${task.title} · o agente terminou`, href: `#/tasks/${encodeURIComponent(task.id)}`,
   }));
   return [...fresh, ...finished];
+}
+
+const goalTitle: Record<GoalAttention["reason"], string> = {
+  plan: "Plano de meta aguarda você", approval: "Meta pede uma permissão", decision: "Meta aguarda sua conferência", stopped: "Uma meta parou", delivery: "Meta concluída: confira a entrega"
+};
+
+/** The same rule for the goals: a first reading announces nothing. */
+export function goalNotificationsBetween(previous: readonly GoalAttention[] | null, next: readonly GoalAttention[]): PendingNotification[] {
+  if (!previous) return [];
+  const known = new Set(previous.map(({ key }) => key));
+  return next.filter(({ key }) => !known.has(key)).map(({ goalId, reason, title, fact }) => ({
+    tag: `goal:${goalId}`, title: goalTitle[reason], body: `${title} · ${fact}`, href: `#/goals/${encodeURIComponent(goalId)}`
+  }));
 }
 
 export type NotificationSupport = "unsupported" | NotificationPermission;

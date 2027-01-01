@@ -32,7 +32,7 @@ export interface GoalStepWritesOptions {
   targets: readonly string[];
   /** Null only for a step that reads the original folder. */
   worktree: GoalWorktree | null;
-  worktrees: Pick<GoalWorktrees, "snapshot"> | undefined;
+  worktrees: Pick<GoalWorktrees, "snapshot" | "observed"> | undefined;
   approvals: GoalActionApprovals | undefined;
   audit: GoalActionAudit | undefined;
   /** Throws when the goal, its approval, the policy or the folder of the step is no longer the same. */
@@ -71,8 +71,12 @@ export class GoalStepWrites {
 
   /** Right before sending. */
   async open(): Promise<void> {
-    const { worktree, worktrees } = this.options;
-    if (worktree && worktrees) this.#before = await worktrees.snapshot(worktree);
+    const { worktree, worktrees, context } = this.options;
+    if (!worktree || !worktrees) return;
+    const before = await worktrees.snapshot(worktree);
+    // Without this reference a later change could not be told apart, so a failure here also refuses the send.
+    worktrees.observed(worktree, context, "before_send", before);
+    this.#before = before;
   }
 
   /** Call it with what a check of the scope threw. Only a lost isolation ends the turn; anything else just refuses the action. */
@@ -209,6 +213,8 @@ export class GoalStepWrites {
       this.scopeFailed(error);
       return "O isolamento da meta não pôde ser confirmado depois do turno. O trabalho parcial foi mantido.";
     }
+    // Not recorded: the reference stays the one from before the send, and going on asks the operator.
+    try { worktrees.observed(worktree, this.options.context, "after_send", after); } catch { /* the next check finds the difference */ }
     let undue = 0;
     for (const path of changedPaths(this.#before, after)) {
       const key = fold(path);

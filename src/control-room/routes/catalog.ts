@@ -1,8 +1,18 @@
 import { createZip, readZip } from "../../adapters/zip.js";
-import { applyImport, exportBundle, parseBundle, previewImport, type BundleFile, type ConflictChoice } from "../../core/catalog-bundle.js";
+import { exportBundle, parseBundle, previewImport, type BundleFile, type ConflictChoice, type ImportReview } from "../../core/catalog-bundle.js";
+import { CatalogUndo } from "../../core/catalog-undo.js";
+import type { ControlRoomService } from "../../core/control-room-service.js";
 import { SkillCatalog } from "../../core/skill-catalog.js";
 import { arrayOfStrings, json, optionalString, readBody, stringField, type JsonBody } from "../http.js";
 import type { RouteContext } from "./context.js";
+
+/** The last import of each host, in memory only. It goes away with the service of the host. */
+const undos = new WeakMap<ControlRoomService, CatalogUndo>();
+function undoOf(service: ControlRoomService): CatalogUndo {
+  const undo = undos.get(service) ?? new CatalogUndo();
+  undos.set(service, undo);
+  return undo;
+}
 
 /** Skills and agent profiles of the Eleazar, usable with any provider, one by one or as a .zip (see catalog-bundle.ts). */
 export async function routeCatalog(context: RouteContext): Promise<boolean> {
@@ -12,7 +22,13 @@ export async function routeCatalog(context: RouteContext): Promise<boolean> {
   return false;
 }
 
-async function transfer({ request, response, method, url }: RouteContext, catalog: SkillCatalog): Promise<boolean> {
+async function transfer({ service, request, response, method, url }: RouteContext, catalog: SkillCatalog): Promise<boolean> {
+  if (url.pathname === "/api/control-room/catalog/import/undo") {
+    if (method === "GET") return json(response, 200, undoOf(service).preview(catalog));
+    if (method !== "POST") return false;
+    const revision = stringField(await readBody(request), "revision");
+    return json(response, 200, undoOf(service).apply(catalog, revision));
+  }
   if (method === "GET" && url.pathname === "/api/control-room/catalog/export") {
     const files = exportBundle(catalog.listSkills(), catalog.listAgents());
     const zip = createZip(files.map((file) => ({ path: `eleazar-catalogo/${file.path}`, data: Buffer.from(file.text, "utf8") })));
@@ -24,9 +40,22 @@ async function transfer({ request, response, method, url }: RouteContext, catalo
   const body = await readBody(request, 40_000_000);
   const bundle = parseBundle(bundleFiles(body));
   if (url.pathname.endsWith("/preview")) return json(response, 200, previewImport(catalog, bundle));
-  const choice = optionalString(body, "conflicts") ?? "skip";
-  if (choice !== "skip" && choice !== "replace" && choice !== "duplicate") throw new Error("Escolha invalida para conflitos.");
-  return json(response, 200, { ...applyImport(catalog, bundle, choice as ConflictChoice), skillsTotal: catalog.listSkills().length, agentsTotal: catalog.listAgents().length });
+  const choice = conflictChoice(optionalString(body, "conflicts") ?? "skip");
+  return json(response, 200, { ...undoOf(service).import(catalog, bundle, choice, importReview(body)), skillsTotal: catalog.listSkills().length, agentsTotal: catalog.listAgents().length });
+}
+
+function conflictChoice(value: unknown): ConflictChoice {
+  if (value !== "skip" && value !== "replace" && value !== "duplicate") throw new Error("Escolha invalida para conflitos.");
+  return value;
+}
+
+/** Absent in older clients. A decision names an item of one preview, so it means nothing without its revision. */
+function importReview(body: JsonBody): ImportReview | undefined {
+  const { revision, decisions } = body;
+  if (revision === undefined && decisions === undefined) return undefined;
+  if (typeof revision !== "string" || !revision) throw new Error("Informe a revisao da previa para decidir cada conflito.");
+  if (decisions !== undefined && (!decisions || typeof decisions !== "object" || Array.isArray(decisions))) throw new Error("Decisoes invalidas.");
+  return { revision, decisions: new Map(Object.entries(decisions ?? {}).map(([id, value]) => [id, conflictChoice(value)])) };
 }
 
 async function items({ request, response, method, url }: RouteContext, catalog: SkillCatalog): Promise<boolean> {

@@ -198,6 +198,14 @@ export class ProviderStatusService {
     return { windows: account?.windows?.length ? account.windows : null, budgetUsedPercent: quotaFor(null, budget, today)?.usedPercent ?? null };
   }
 
+  /** Fresh reading of the account, without a prompt. Null when the provider does not report it: a local budget proves nothing about it. */
+  async accountAvailability(provider: ProviderName): Promise<{ windows: QuotaWindow[] | null; credits: ProviderCredits | null } | null> {
+    const { registry } = this.orchestrator;
+    if (this.#updating || provider !== "codex" || !registry.get(provider) || !registry.preferences(provider).enabled) return null;
+    const account = await this.readAccount();
+    return account && { windows: account.windows ?? null, credits: account.credits ?? null };
+  }
+
   async startAntigravityLogin(): Promise<void> {
     if (this.#updating || this.#preparingLogin || this.login.active) throw new Error("Já existe uma operação do CLI em andamento.");
     const provider = "antigravity";

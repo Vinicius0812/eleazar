@@ -1,6 +1,6 @@
 import type { GoalApproval, GoalApprovalClose, GoalApprovalRequest } from "../core/goal-approval-types.js";
 import type {
-  GoalReview, GoalReviewRequest, GoalRun, GoalRunCheck, GoalRunEnd, GoalRunEvent, GoalRunStart, GoalRunStore, GoalStepAnswer, GoalStepAttempt, GoalStepBegin, GoalStepChecks
+  GoalCheckpoint, GoalReview, GoalReviewRequest, GoalRun, GoalRunCheck, GoalRunEnd, GoalRunEvent, GoalRunStart, GoalRunStore, GoalStepAnswer, GoalStepAttempt, GoalStepBegin, GoalStepChecks
 } from "../core/goal-run-types.js";
 
 /**
@@ -36,6 +36,10 @@ export class GoalRunFeed implements GoalRunStore {
   }
   beginGoalStep(request: GoalStepBegin, check: GoalRunCheck): GoalStepAttempt { return this.#announced(this.runs.beginGoalStep(request, check)); }
   answerGoalStep(attemptId: string, answer: GoalStepAnswer, now: Date): GoalStepAttempt { return this.#announced(this.runs.answerGoalStep(attemptId, answer, now)); }
+  /** Not announced: it has no event. */
+  markGoalDispatch(attemptId: string, phase: "dispatching" | "confirmed", now: Date): void { this.runs.markGoalDispatch(attemptId, phase, now); }
+  listGoalCheckpoints(goalId: string, after?: number, limit?: number): GoalCheckpoint[] { return this.runs.listGoalCheckpoints(goalId, after, limit); }
+  latestGoalCheckpoint(goalId: string): GoalCheckpoint | null { return this.runs.latestGoalCheckpoint(goalId); }
   verifyGoalStep(attemptId: string, checks: GoalStepChecks, now: Date): GoalStepAttempt { return this.#announced(this.runs.verifyGoalStep(attemptId, checks, now)); }
   recordGoalReview(request: GoalReviewRequest): GoalReview { return this.#announced(this.runs.recordGoalReview(request)); }
   listGoalApprovals(goalId: string): GoalApproval[] { return this.runs.listGoalApprovals(goalId); }

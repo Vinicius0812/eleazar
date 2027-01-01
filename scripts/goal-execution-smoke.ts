@@ -171,6 +171,9 @@ export async function smokeGoalExecution({ registration, endProcesses, signal, t
 
     const after = connect();
     checks.completionSurvivedRestart = after.execution.executor.recoverInterrupted() === 0 && after.goals.get(id).status === "completed";
+    const checkpoints = after.db.goalRuns.listGoalCheckpoints(id);
+    checks.checkpointsSurvivedRestart = checkpoints.filter(({ moment }) => moment === "step_dispatching").length === 1
+      && checkpoints.find(({ moment }) => moment === "step_answered")?.send === "confirmed" && checkpoints.at(-1)?.status === "completed" && checkpoints.at(-1)?.next === null;
     checks.nothingElseCreated = after.service.listTasks().length === 0 && after.db.consumption.list().length === 1
       && after.db.goals.listGoalReservations(id).every(({ state }) => state === "settled") && report.promptsSent === 1;
   } catch (error) {

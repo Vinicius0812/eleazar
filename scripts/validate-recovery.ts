@@ -1,4 +1,4 @@
-/** Queue, cancellation, crash, resume and shutdown of the real host with simulated agents, over disposable data. No model is called. */
+/** Queue, cancellation, crash, resume and shutdown of the real host with simulated agents, for tasks and goals, over disposable data. No model is called. */
 import { spawn, type ChildProcess } from "node:child_process";
 import { createRequire } from "node:module";
 import { join } from "node:path";
@@ -7,19 +7,20 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
 import { hasExited, terminateProcessTree } from "../src/adapters/process-tree.js";
-import { createLab, expect, inspectLab, integerOption, labEnvironment, LabFailure, LabHost, listProcesses, portAvailable, projectsUntouched, readJournal, removeLab, repositoryRoot, survivors, waitFor,
-  type LabEvidence, type Launched } from "./operations-lab.js";
+import { goalCuts, goalExercises, GoalLab, inspectGoals, type GoalEvidence } from "./goal-lab.js";
+import { createLab, expect, inspectLab, integerOption, labEnvironment, LabFailure, LabHost, listProcesses, placeSimulatedClaude, portAvailable, projectsUntouched, readJournal, removeLab, repositoryRoot,
+  survivors, waitFor, type LabEvidence, type Launched } from "./operations-lab.js";
 
 const { values } = parseArgs({ options: { rounds: { type: "string" }, keep: { type: "boolean" }, verbose: { type: "boolean" }, json: { type: "boolean" } } });
 const rounds = integerOption("rounds", values.rounds, 5, 1, 100);
 if (process.platform !== "win32") throw new Error("Este ensaio confere processos do Windows.");
 
 const report = { formatVersion: 1, ok: false, reason: null as string | null, detail: null as string | null, checks: [] as string[], rounds,
-  commandsLeftAfterCrash: null as number | null, shutdownMs: null as number | null, evidence: null as LabEvidence | null, folderRemoved: null as boolean | null };
+  commandsLeftAfterCrash: null as number | null, shutdownMs: null as number | null, evidence: null as LabEvidence | null, goals: null as GoalEvidence | null, folderRemoved: null as boolean | null };
 const abort = new AbortController();
 const { signal } = abort;
 const interrupt = () => abort.abort(new LabFailure("interrupted", "Interrompido pelo operador."));
-const limit = setTimeout(() => abort.abort(new LabFailure("timeout", "O ensaio passou do limite.")), (10 + rounds) * 60_000);
+const limit = setTimeout(() => abort.abort(new LabFailure("timeout", "O ensaio passou do limite.")), (20 + rounds) * 60_000);
 process.on("SIGINT", interrupt);
 
 const lab = createLab();
@@ -31,10 +32,12 @@ try {
   const api = new LabHost(port, lab, signal);
   // Direct child, without the tsx launcher in between: ending it is really ending the host.
   const loader = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href;
+  const preload = pathToFileURL(join(repositoryRoot, "scripts", "goal-lab-preload.mjs")).href;
+  placeSimulatedClaude(lab);
   const start = async () => {
-    const child = spawn(process.execPath, ["--import", loader, join(repositoryRoot, "src", "control-room", "serve.ts")], { cwd: lab.data, windowsHide: true,
+    const child = spawn(process.execPath, ["--import", loader, "--import", preload, join(repositoryRoot, "src", "control-room", "serve.ts")], { cwd: lab.data, windowsHide: true,
       stdio: ["ignore", "ignore", values.verbose ? "inherit" : "ignore", "ipc"],
-      env: { ...labEnvironment(lab), ELEAZAR_CONTROL_ROOM_PORT: String(port), ELEAZAR_CONTROL_ROOM_DATA_DIR: join(lab.data, ".eleazar") } });
+      env: { ...labEnvironment(lab, true), ELEAZAR_CONTROL_ROOM_PORT: String(port), ELEAZAR_CONTROL_ROOM_DATA_DIR: join(lab.data, ".eleazar") } });
     child.on("error", () => undefined); // reported below as a host that did not start
     hosts.push(child);
     await waitFor(async () => {
@@ -46,8 +49,12 @@ try {
 
   let host = await start();
   await api.prepare();
+  const goals = new GoalLab(api, lab);
+  await goals.prepare();
   const first = await api.fillQueue();
   passed("queue-limit");
+  await goals.checkSlotWait();
+  passed("goal-waits-for-slot");
 
   // Cancelling the turn that started a command must end both and let the oldest waiting turn in.
   await api.cancel(first[0]!);
@@ -64,14 +71,28 @@ try {
   expect((await api.statuses(first)).every((status) => status === "cancelled"), "cancel_not_recorded", "Um cancelamento não ficou registrado.");
   passed("cancel-running-and-waiting");
 
-  const active = await api.fillQueue();
-  const previous = await api.instance();
-  const crashedAt = Date.now();
-  host.kill();
-  await waitFor(() => hasExited(host), 10_000, "crash_failed", "O servidor do ensaio não encerrou.", signal);
-  host = await start();
-  expect(await api.instance() !== previous, "same_instance", "A instância não mudou depois da queda.");
-  report.commandsLeftAfterCrash = (await api.checkRecovery(active, crashedAt)).commandsLeft;
+  await goals.reserveSlot();
+  for (const kind of goalExercises) {
+    await goals.exercise(kind);
+    passed(`goal-${kind}`);
+  }
+
+  // Each crash cuts a full queue together with a goal, once with a file already written and once with a pending approval.
+  report.commandsLeftAfterCrash = 0;
+  for (const kind of goalCuts) {
+    const cut = await goals.beginCut(kind);
+    const active = await api.fillQueue();
+    const previous = await api.instance();
+    const crashedAt = Date.now();
+    const ending = host;
+    ending.kill();
+    await waitFor(() => hasExited(ending), 10_000, "crash_failed", "O servidor do ensaio não encerrou.", signal);
+    host = await start();
+    expect(await api.instance() !== previous, "same_instance", "A instância não mudou depois da queda.");
+    report.commandsLeftAfterCrash += (await api.checkRecovery(active, crashedAt)).commandsLeft;
+    await goals.checkCut(cut);
+    passed(`goal-crash-${kind}`);
+  }
   passed("crash-recovery-and-resume");
 
   for (let round = 0; round < rounds; round += 1) {
@@ -82,6 +103,7 @@ try {
   }
   passed("parallel-rounds");
 
+  await goals.hold();
   const last = await api.fillQueue();
   const stoppedAt = Date.now();
   host.disconnect();
@@ -89,15 +111,16 @@ try {
   report.shutdownMs = Date.now() - stoppedAt;
   expect(host.exitCode === 0, "shutdown_code", `O servidor encerrou com o código ${host.exitCode}.`);
   await delay(1_000);
-  // The command left by the crash above is another matter, already reported.
-  const left = survivors(await listProcesses(), readJournal(lab.journal).filter(({ at }) => Date.parse(at) > crashedAt));
+  const left = survivors(await listProcesses(), readJournal(lab.journal));
   expect(left.agents + left.commands === 0, "shutdown_left_process", "O encerramento deixou um agente ou comando aberto.");
   expect(api.promptsOf(last) === 3, "prompt_after_shutdown", "Um turno em espera foi enviado durante o encerramento.");
   passed("orderly-shutdown");
 
   report.evidence = inspectLab(lab);
-  expect(!report.evidence.problems.length, "evidence_differs", `Divergências: ${report.evidence.problems.join(", ")}.`);
-  expect(projectsUntouched(lab), "project_changed", "Um projeto sintético foi alterado.");
+  report.goals = inspectGoals(lab);
+  const problems = [...report.evidence.problems, ...report.goals.problems];
+  expect(!problems.length, "evidence_differs", `Divergências: ${problems.join(", ")}.`);
+  expect(projectsUntouched(lab) && await goals.repositoryUntouched(), "project_changed", "Um projeto sintético foi alterado.");
   passed("integrity");
 } catch (error) {
   const cause: unknown = signal.aborted ? signal.reason : error;

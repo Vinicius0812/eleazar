@@ -5,8 +5,11 @@ export const groupProviders = [{ id: "claude", label: "Claude" }, { id: "codex",
 export type GroupChatMode = "demo" | "live" | "cli";
 export type GroupProvider = typeof groupProviders[number]["id"];
 export interface GroupChatResponder {
-  /** `onUsage` receives what the provider reported for this turn, also when the turn fails. It may never be called. */
-  (input: { text: string; task: string; signal: AbortSignal; onText(text: string): void; onUsage?(usage: TokenUsage): void }): Promise<void>;
+  /**
+   * `onUsage` receives what the provider reported for this turn, also when the turn fails. It may never be called.
+   * `onSlotWait` tells when the turn starts and stops waiting for a slot of the host, which is not time of the answer.
+   */
+  (input: { text: string; task: string; signal: AbortSignal; onText(text: string): void; onUsage?(usage: TokenUsage): void; onSlotWait?(waiting: boolean): void }): Promise<void>;
   /** Model fixed by the host configuration, for participants the operator does not choose a model for. */
   readonly model?: string;
 }

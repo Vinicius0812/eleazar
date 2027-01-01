@@ -24,6 +24,7 @@ import type {
   TaskTemplate,
   Skill,
   AgentProfile,
+  CatalogUse,
   TaskWorktree,
   TaskTransition
 } from "../core/control-room.js";
@@ -58,7 +59,7 @@ import { SqliteGoalRunStore } from "./sqlite-goal-run-store.js";
 import { SqliteGoalStore } from "./sqlite-goal-store.js";
 import { SqliteGoalWorktreeStore } from "./sqlite-goal-worktree-store.js";
 import type { BudgetTurn } from "../core/budget-admission.js";
-import { assertSupportedSchema, automationLeanContext, automationTables, consumptionRecords, executionPreferences, goalActionTables, goalApprovalTables, goalPermissionRecords, goalPlanTables, goalReviewTables, goalRunTables, goalTables, goalWorktreeTables, lookupIndexes, migrateSchema, type Migration } from "./control-room-migrations.js";
+import { assertSupportedSchema, automationLeanContext, automationTables, consumptionRecords, executionPreferences, goalActionTables, goalApprovalTables, goalCheckpointTables, goalPermissionRecords, goalPlanTables, goalReviewTables, goalRunTables, goalTables, goalWorktreeTables, lookupIndexes, migrateSchema, type Migration } from "./control-room-migrations.js";
 import {
   groupRows, isPresent, mapAgentProfile, mapConversation, mapConversationMessage, mapDelegation, mapDirectory, mapEvent, mapExecution, mapExecutionFileChange, mapExecutionSummary,
   mapFeedback, mapLog, mapOutboundAction, mapPermission, mapPreferences, mapProject, mapSkill, mapTask, mapTransition, nullableString, parseUsage, stringValue, type Row
@@ -104,7 +105,7 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
       if (mirror) this.consumption.record([mirror]);
     });
     try {
-      const migrations: Migration[] = [{ version: 1, up: () => this.#createBaseSchema() }, lookupIndexes, executionPreferences, automationTables, automationLeanContext, consumptionRecords, goalTables, goalPlanTables, goalRunTables, goalReviewTables, goalPermissionRecords, goalWorktreeTables, goalApprovalTables, goalActionTables];
+      const migrations: Migration[] = [{ version: 1, up: () => this.#createBaseSchema() }, lookupIndexes, executionPreferences, automationTables, automationLeanContext, consumptionRecords, goalTables, goalPlanTables, goalRunTables, goalReviewTables, goalPermissionRecords, goalWorktreeTables, goalApprovalTables, goalActionTables, goalCheckpointTables];
       assertSupportedSchema(this.#db, migrations);
       this.#db.pragma("journal_mode = WAL");
       this.#db.pragma("foreign_keys = ON");
@@ -717,6 +718,7 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
       const active = this.#db.prepare("SELECT * FROM executions WHERE status IN ('planned', 'running')").all().map(mapExecution).filter(isPresent);
       const at = new Date().toISOString();
       for (const execution of active) {
+        if (this.#returnUnsent(execution, actor, at)) continue;
         this.#db.prepare("UPDATE executions SET status = 'failed', finished_at = ?, summary = ? WHERE id = ?")
           .run(at, reason, execution.id);
         const task = this.getTask(execution.taskId);
@@ -733,6 +735,29 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
       }
       return active.length;
     }).immediate();
+  }
+  /**
+   * An execution only becomes "running" before its prompt, so a planned one provably sent nothing: its task goes back to
+   * where it was, and the attempt is closed as never started. False when that is not the case, or when an automation or a
+   * coordination owns the task and closes it by itself. It starts nothing: a new start takes a new lease.
+   */
+  #returnUnsent(execution: TaskExecution, actor: "startup" | "shutdown", at: string): boolean {
+    const task = this.getTask(execution.taskId);
+    if (execution.status !== "planned" || execution.startedAt !== null || !execution.leaseId || task?.status !== "planning" || task.dispatchLease !== execution.leaseId
+      || task.coordinationRunId || this.isAutomationTask(task.id)) return false;
+    const from = this.#db.prepare("SELECT from_status FROM task_transitions WHERE task_id = ? AND to_status = 'planning' ORDER BY rowid DESC LIMIT 1")
+      .pluck().get(task.id) as string | undefined;
+    // A message to a finished task never makes its previous turn look undone.
+    const toStatus = from === "completed" || from === "failed" ? from : "queued" as const;
+    const reason = `Não enviada: o Eleazar foi encerrado antes do início, e nada chegou ao provedor. ${toStatus === "queued" ? "A tarefa voltou para a fila; execute-a quando quiser." : "Envie a mensagem de novo."}`;
+    // Without a checkout on record, the next start decides the isolation again.
+    this.#db.prepare(`UPDATE tasks SET status = ?, dispatch_lease = NULL, waiting_for_slot = 0, updated_at = ?,
+      uses_worktree = EXISTS (SELECT 1 FROM task_isolations i WHERE i.task_id = tasks.id) WHERE id = ? AND dispatch_lease = ?`).run(toStatus, at, task.id, execution.leaseId);
+    this.#db.prepare("UPDATE executions SET status = 'cancelled', finished_at = ?, summary = ? WHERE id = ?").run(at, reason, execution.id);
+    this.recordTransition({ id: randomUUID(), taskId: task.id, fromStatus: task.status, fromDispatchLease: execution.leaseId, toStatus, actor, reason, createdAt: at });
+    this.#insertEvent(execution.id, "cancelled", { reason, notSent: true });
+    this.#recordExecution(execution.id);
+    return true;
   }
 
   listTaskWorktrees(taskId: string): TaskWorktree[] { return this.#checkouts("task_worktrees", taskId); }
@@ -860,6 +885,21 @@ export class SqliteControlRoomStore implements ControlRoomStore, ConversationSto
     return result.changes === 1 ? this.getOutboundAction(id) : null;
   }
 
+  /** Immediate, so what `operation` reads cannot be changed by another writer before it writes. */
+  changeCatalog<T>(operation: () => T): T { return this.#db.transaction(operation).immediate(); }
+  listCatalogUses(): CatalogUse[] {
+    const active = "(t.dispatch_lease IS NOT NULL OR t.status IN ('planning', 'running', 'waiting_approval'))";
+    const named = "r.type = 'object' AND json_extract(r.value, '$.kind') IN ('skill', 'profile')";
+    // One damaged message must not stop the catalog from working.
+    const valid = (column: string, empty: string) => `CASE WHEN json_valid(${column}) THEN ${column} ELSE '${empty}' END`;
+    const rows = this.#db.prepare(`
+      SELECT 'task' AS source, t.id AS source_id, t.agent_profile_id AS item_id, ${active} AS active FROM tasks t WHERE t.agent_profile_id IS NOT NULL
+      UNION ALL SELECT 'task', t.id, s.value, ${active} FROM tasks t, json_each(t.skill_ids_json) s
+      UNION ALL SELECT 'message', m.id, json_extract(r.value, '$.id'), 0 FROM conversation_messages m, json_each(${valid("m.context_json", "{}")}, '$.references') r WHERE ${named}
+      UNION ALL SELECT 'proposal', json_extract(p.value, '$.id'), json_extract(r.value, '$.id'), 0
+        FROM conversation_messages m, json_each(${valid("m.proposals_json", "[]")}) p, json_each(CASE WHEN p.type = 'object' THEN p.value ELSE '{}' END, '$.references') r WHERE ${named}`).all() as Array<{ source: CatalogUse["source"]; source_id: string; item_id: string; active: number }>;
+    return rows.map((row) => ({ source: row.source, sourceId: row.source_id, itemId: row.item_id, active: Boolean(row.active) }));
+  }
   saveSkill(skill: Skill): void {
     this.#db.prepare(`INSERT INTO skills (id, slug, name, description, content, source, source_path, support_files_json, imported_hash, created_at, updated_at)
       VALUES (@id, @slug, @name, @description, @content, @source, @sourcePath, @supportFilesJson, @importedHash, @createdAt, @updatedAt)

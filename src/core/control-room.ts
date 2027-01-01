@@ -515,6 +515,15 @@ export interface AgentProfile {
   updatedAt: string;
 }
 
+/** A task, chat message or proposal that names a skill or an agent profile by id. */
+export interface CatalogUse {
+  source: "task" | "message" | "proposal";
+  sourceId: string;
+  itemId: string;
+  /** A task being carried out, or waiting for a permission in the middle of it. */
+  active: boolean;
+}
+
 /** A request the operator runs often, saved to start new tasks from it. */
 export interface TaskTemplate {
   id: string;
@@ -621,7 +630,7 @@ export interface ControlRoomStore extends ProjectMemoryStore, UsageHistoryStore,
   listExecutionPermissions(executionId: string): ExecutionPermission[];
   decideExecutionPermission(permissionId: string, optionId: string): { permission: ExecutionPermission; event: ExecutionEvent } | null;
   cancelActiveExecution(executionId: string, reason: string): { execution: TaskExecution; event: ExecutionEvent } | null;
-  /** Closes every active or waiting execution as interrupted. `actor` tells a startup recovery from a host shutdown. */
+  /** Closes every active execution as interrupted, and returns to the queue what provably was not sent. Nothing is started. `actor` tells a startup recovery from a host shutdown. */
   recoverInterruptedExecutions(reason: string, actor?: "startup" | "shutdown"): number;
   listTaskWorktrees(taskId: string): TaskWorktree[];
   /** Forgets one removed checkout. What `listTaskIsolations` returns stays, so a later turn never falls back to the user's folder. */
@@ -649,6 +658,9 @@ export interface ControlRoomStore extends ProjectMemoryStore, UsageHistoryStore,
   listActiveOutboundActions(): TaskOutboundAction[];
   /** Compare-and-set on the status so two decisions cannot both win. */
   setTaskPinned(taskId: string, pinnedAt: string | null): ControlRoomTask | null;
+  /** Runs a change of several skills and agents as one: when `operation` throws, nothing it wrote stays. */
+  changeCatalog<T>(operation: () => T): T;
+  listCatalogUses(): CatalogUse[];
   saveSkill(skill: Skill): void;
   getSkill(id: string): Skill | null;
   listSkills(): Skill[];

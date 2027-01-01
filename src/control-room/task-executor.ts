@@ -17,7 +17,8 @@ import type { ProviderRegistry } from "../core/provider-registry.js";
 import { resolvePurpose, validatePurposeChoice } from "../core/purpose-defaults.js";
 import { ControlRoomService, UnrecordedFailure } from "../core/control-room-service.js";
 import { describeError, PendingWrites } from "../core/pending-writes.js";
-import { defaultProviderExecutionLimit, type ControlRoomTask, type DelegationCandidate, type ExecutionLimits, type ExecutionPermission, type LocalProjectDirectory, type NewTask, type TaskImageInput } from "../core/control-room.js";
+import { providerLimit } from "../core/agent-slots.js";
+import { type ControlRoomTask, type DelegationCandidate, type ExecutionLimits, type ExecutionPermission, type LocalProjectDirectory, type NewTask, type TaskImageInput } from "../core/control-room.js";
 import type { AgentImage } from "../core/conversation-attachments.js";
 
 export interface ComparisonStart {
@@ -1247,9 +1248,6 @@ function assertSeparateRoots(directories: LocalProjectDirectory[]): void {
 
 function canonicalRoot(path: string): string { try { return comparablePath(realpathSync.native(path)); } catch { return comparablePath(path); } }
 
-function providerLimit(limits: ExecutionLimits, provider: ProviderName): number {
-  return Object.hasOwn(limits.providers, provider) ? limits.providers[provider]! : defaultProviderExecutionLimit;
-}
 function validLimit(value: unknown): value is number { return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 100; }
 
 function toDelegationCandidate(candidate: RouteDecision["candidates"][number]): DelegationCandidate {

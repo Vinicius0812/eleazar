@@ -26,7 +26,7 @@ export function hasExited(child: ChildProcess): boolean {
  * It only ever targets `child.pid`: `taskkill /PID <pid> /T /F` on Windows, or the child's own
  * isolated process group on POSIX. It never kills by name or port. Calling it again is harmless.
  *
- * Limits (deliberate, no PID enumeration is attempted):
+ * Limits (the agents of the host on Windows go through `AgentTreeGuard`, which does not have them):
  * - A child that already exited is a no-op. Descendants it left behind are NOT reached: Windows
  *   `/T` needs the parent to exist, and on POSIX the group may outlive its leader.
  * - Success is confirmed for the child itself. Descendants are covered by `/T` or the group kill
@@ -49,6 +49,25 @@ export async function terminateProcessTree(child: ChildProcess, options: Termina
   }
 }
 
+/** How the end of an agent and of everything it started was checked. */
+export interface TreeEnd {
+  /** False when the processes could not be read, so nothing is known about the descendants. */
+  verified: boolean;
+  /** Processes of the agent still running after every attempt. */
+  survivors: number[];
+}
+
+/** Follows each agent and its descendants by PID and creation time, which a reused PID never repeats. */
+export interface AgentTreeGuard {
+  /** The operating system ends everything this host started when the host ends, even by a crash. */
+  readonly contained: boolean;
+  track(child: ChildProcess): void;
+  /** Ends what is left of the agent and checks it. Safe to repeat, also after the agent exited. */
+  end(child: ChildProcess): Promise<TreeEnd>;
+}
+
+const survivorRetryMs = 5_000;
+
 /**
  * Agent processes alive in this host, whoever started them (task, chat, coordination, catalog). The host
  * closes it on shutdown, so none keeps writing after it, including callers that stopped waiting for the agent.
@@ -56,8 +75,47 @@ export async function terminateProcessTree(child: ChildProcess, options: Termina
 export class ProcessRegistry {
   readonly #children = new Map<ChildProcess, boolean>();
   #closed = false;
+  #guard: AgentTreeGuard | null = null;
+  #ready: Promise<unknown> | null = null;
 
   get size(): number { return this.#children.size; }
+
+  /** No agent starts before `ready`: what a previous host left behind is dealt with first. */
+  useGuard(guard: AgentTreeGuard | null, ready: Promise<unknown> | null = null): void {
+    this.#guard = guard;
+    if (!ready) { this.#ready = null; return; }
+    const pending: Promise<unknown> = ready.catch(() => undefined).then(() => { if (this.#ready === pending) this.#ready = null; });
+    this.#ready = pending;
+  }
+
+  /** Null when there is nothing to wait for. */
+  get ready(): Promise<unknown> | null { return this.#ready; }
+
+  /** Options for `terminateProcessTree`. Without a guard, the platform action is used. */
+  guarded(child: ChildProcess): Pick<TerminateOptions, "killTree"> {
+    const guard = this.#guard;
+    if (!guard) return {};
+    // On shutdown there is no time to enumerate: the system ends the descendants together with this process.
+    if (this.#closed && guard.contained) return { killTree: async () => { child.kill(); } };
+    return { killTree: async (target, pid, groupIsolated, timeoutMs) => {
+      if (!(await guard.end(target)).verified && !hasExited(target)) await killTree(target, pid, groupIsolated, timeoutMs);
+    } };
+  }
+
+  /** After the agent exited: throws while something it started is still running. */
+  async confirmEnd(child: ChildProcess): Promise<void> {
+    if (!this.#guard || (this.#closed && this.#guard.contained)) return;
+    const { survivors } = await this.#guard.end(child);
+    if (survivors.length) throw new Error(`Processos iniciados pelo agente não encerraram: PID ${survivors.join(", ")}.`);
+  }
+
+  /** Settles when the agent and what it started are gone, however long they resist. */
+  async whenEnded(child: ChildProcess): Promise<void> {
+    if (!hasExited(child)) await new Promise<void>((resolve) => { child.once("exit", () => resolve()); });
+    while (this.#guard && (await this.#guard.end(child)).survivors.length) {
+      await new Promise<void>((resolve) => { setTimeout(resolve, survivorRetryMs).unref(); });
+    }
+  }
 
   /** Called right before spawning: a process created after the close would escape it. */
   assertOpen(): void {
@@ -69,13 +127,16 @@ export class ProcessRegistry {
     const forget = () => { this.#children.delete(child); };
     child.once("exit", forget);
     child.once("error", () => { if (!child.pid) forget(); }); // it never started
+    this.#guard?.track(child);
   }
 
   /** Ends every tracked tree and returns the PIDs that did not confirm their exit in time. */
   async close(timeoutMs = defaultTimeoutMs): Promise<number[]> {
     this.#closed = true;
     const children = [...this.#children];
-    const results = await Promise.allSettled(children.map(([child, groupIsolated]) => terminateProcessTree(child, { groupIsolated, timeoutMs })));
+    // Without containment the platform action is used: checking every descendant may not fit in the time of a shutdown.
+    const action = (child: ChildProcess) => this.#guard?.contained ? this.guarded(child) : {};
+    const results = await Promise.allSettled(children.map(([child, groupIsolated]) => terminateProcessTree(child, { groupIsolated, timeoutMs, ...action(child) })));
     return results.flatMap((result, index) => result.status === "rejected" ? [children[index]![0].pid ?? 0] : []);
   }
 }
